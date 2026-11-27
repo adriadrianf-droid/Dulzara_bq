@@ -1,11 +1,47 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+import sitemapHandler from './api/sitemap';
+
+function dynamicSitemapDevPlugin(): Plugin {
+  return {
+    name: 'dulzara-dynamic-sitemap-dev',
+    configureServer(server) {
+      server.middlewares.use('/sitemap.xml', (req, res, next) => {
+        if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
+          next();
+          return;
+        }
+        let statusCode = 200;
+        const headers: Record<string, string> = {};
+        const apiRes = {
+          status(code: number) {
+            statusCode = code;
+            return apiRes;
+          },
+          setHeader(name: string, value: string) {
+            headers[name] = value;
+          },
+          send(body: string) {
+            res.statusCode = statusCode;
+            for (const [key, val] of Object.entries(headers)) {
+              res.setHeader(key, val);
+            }
+            res.end(body);
+          },
+        };
+        sitemapHandler({ method: req.method, url: req.url }, apiRes).catch(() => {
+          next();
+        });
+      });
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
     base: '/',
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), dynamicSitemapDevPlugin()],
     build: {
       chunkSizeWarningLimit: 600,
       rollupOptions: {

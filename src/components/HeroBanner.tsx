@@ -99,7 +99,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
       </span>
 
       {/* Balanced vertical spacing for mobile, tablet, and all computer viewports */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-9 md:py-11 lg:py-16 relative z-10">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8 md:py-10 lg:py-12 relative z-10">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-7 md:gap-7 lg:gap-12 items-center">
           
           {/* Left Text Column */}

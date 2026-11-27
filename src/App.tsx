@@ -1,15 +1,28 @@
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import {
-  ArrowUpDown,
   MessageCircle,
   Truck,
   ShieldCheck,
   Gift,
   Sparkles,
-  ShoppingBag
+  ShoppingBag,
+  ChevronRight,
+  Layers,
+  Percent,
 } from 'lucide-react';
 
-import { Product, CartItem, Order, StoreSettings, SelectedShade, OFFICIAL_CATEGORIES } from './types/store';
+import {
+  Product,
+  Brand,
+  CategoryItem,
+  CatalogSortOption,
+  CartItem,
+  Order,
+  StoreSettings,
+  SelectedShade,
+  ProductInventoryRecord,
+  OFFICIAL_CATEGORIES,
+} from './types/store';
 import { storeService } from './services/storeService';
 import { authService, AdminUser } from './services/authService';
 import {
@@ -20,16 +33,29 @@ import {
   getVariantLabel,
 } from './utils/formatters';
 import {
+  isCatalogProductAvailable,
+  getMaxOrderQuantity,
+} from './utils/availability';
+import {
   getProductSlug,
   getCategorySlug,
+  getSubcategorySlug,
+  getBrandSlug,
+  findBrandBySlug,
+  findProductBySlug,
+  findCategoryBySlug,
+  findSubcategoryBySlug,
   parseStorePath,
   updatePageSEO,
   CATEGORY_SEO_MAP,
+  StoreView,
 } from './utils/seo';
 
 import { Navbar } from './components/Navbar';
 import { HeroBanner } from './components/HeroBanner';
+import { HomeBrandsShowcase } from './components/HomeBrandsShowcase';
 import { CategoryFilter } from './components/CategoryFilter';
+import { CatalogFilterBar } from './components/CatalogFilterBar';
 import { ProductCard } from './components/ProductCard';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { CartDrawer } from './components/CartDrawer';
@@ -37,7 +63,19 @@ import { CheckoutModal } from './components/CheckoutModal';
 import { OrderConfirmationModal } from './components/OrderConfirmationModal';
 import { Footer } from './components/Footer';
 
-// Lazy load heavy admin-only modules to optimize mobile shopping performance
+// Lazy load standalone route views & admin modules to keep initial mobile JS bundle lean
+const BrandsView = lazy(() =>
+  import('./components/BrandsView').then((m) => ({ default: m.BrandsView }))
+);
+const BrandDetailView = lazy(() =>
+  import('./components/BrandDetailView').then((m) => ({ default: m.BrandDetailView }))
+);
+const CategoriesView = lazy(() =>
+  import('./components/CategoriesView').then((m) => ({ default: m.CategoriesView }))
+);
+const ProductPageView = lazy(() =>
+  import('./components/ProductPageView').then((m) => ({ default: m.ProductPageView }))
+);
 const AdminLoginModal = lazy(() =>
   import('./components/AdminLoginModal').then((m) => ({ default: m.AdminLoginModal }))
 );
@@ -45,33 +83,73 @@ const AdminPanel = lazy(() =>
   import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel }))
 );
 
+const PageLoaderFallback = () => (
+  <div className="py-20 flex flex-col items-center justify-center text-xs text-[#382A30]/70 gap-2.5">
+    <span className="w-6 h-6 border-2 border-[#B9788B] border-t-transparent rounded-full animate-spin" />
+    <span>Cargando sección...</span>
+  </div>
+);
+
 export default function App() {
-  // Store Data state (initialized synchronously so deep links /productos/:slug resolve on first paint)
+  // Store Data state (initialized synchronously so deep links resolve on first paint)
   const [products, setProducts] = useState<Product[]>(() => storeService.getProducts());
+  const [hasLoadedCatalog, setHasLoadedCatalog] = useState<boolean>(
+    () => storeService.getProducts().length > 0
+  );
+  const [brands, setBrands] = useState<Brand[]>(() => storeService.getBrands());
+  const [categories, setCategories] = useState<CategoryItem[]>(() => storeService.getCategories());
+  const [hasLoadedBrands, setHasLoadedBrands] = useState<boolean>(() =>
+    storeService.getHasLoadedBrands()
+  );
   const [orders, setOrders] = useState<Order[]>([]);
+  const [inventoryMap, setInventoryMap] = useState<Record<string, ProductInventoryRecord>>(() =>
+    storeService.getInventoryMap()
+  );
   const [settings, setSettings] = useState<StoreSettings>(storeService.getSettings());
 
-  // Customer-visible catalog: products with stock <= 0 are NEVER deleted from Firestore or Admin Panel,
-  // they simply stop appearing in the customer storefront until restocked.
+  // Customer-visible purchasable catalog (disabled/out-of-stock products are never offered for purchase)
   const customerProducts = useMemo(
-    () => products.filter((p) => p.stock > 0),
+    () => products.filter((p) => isCatalogProductAvailable(p)),
     [products]
   );
 
-  // Only show categories in customer navigation & filters that currently have at least 1 available product
-  const availableCategories = useMemo(
-    () =>
-      OFFICIAL_CATEGORIES.filter((cat) =>
-        customerProducts.some((p) => p.category === cat)
-      ),
-    [customerProducts]
-  );
+  const brandById = useMemo(() => {
+    const map = new Map<string, Brand>();
+    for (const b of brands) {
+      map.set(b.id, b);
+    }
+    return map;
+  }, [brands]);
 
-  // Resolve initial deep link (/productos/:slug or /categoria/:slug) immediately
+  // Dynamic ordered categories that currently have at least 1 available product
+  const availableCategories = useMemo(() => {
+    const orderedNames =
+      categories.length > 0
+        ? categories.map((c) => c.name)
+        : [...OFFICIAL_CATEGORIES];
+    const active = orderedNames.filter((catName) =>
+      customerProducts.some((p) => p.category === catName)
+    );
+    for (const p of customerProducts) {
+      if (p.category && !active.includes(p.category)) {
+        active.push(p.category);
+      }
+    }
+    return active;
+  }, [categories, customerProducts]);
+
+  // Resolve initial deep link immediately
   const initialRouteMatch = useMemo(() => {
-    if (typeof window === 'undefined') return { product: null, category: null };
-    const availableInitial = storeService.getProducts().filter((p) => p.stock > 0);
-    return parseStorePath(window.location.pathname, availableInitial);
+    if (typeof window === 'undefined') {
+      return parseStorePath('/', [], '', [], []);
+    }
+    return parseStorePath(
+      window.location.pathname,
+      storeService.getProducts(),
+      window.location.search,
+      storeService.getBrands(),
+      storeService.getCategories()
+    );
   }, []);
 
   // User Cart State
@@ -84,82 +162,341 @@ export default function App() {
     }
   });
 
-  // Navigation & Filtering
+  // Navigation & Combinable Filtering
+  const [activeView, setActiveView] = useState<StoreView>(() => initialRouteMatch.view);
+  const [activeBrandSlug, setActiveBrandSlug] = useState<string | null>(
+    () => initialRouteMatch.brandSlug
+  );
+  const [activeProductSlug, setActiveProductSlug] = useState<string | null>(
+    () => initialRouteMatch.productSlug
+  );
+  const [activeCategorySlug, setActiveCategorySlug] = useState<string | null>(
+    () => initialRouteMatch.categorySlug
+  );
+  const [activeSubcategorySlug, setActiveSubcategorySlug] = useState<string | null>(
+    () => initialRouteMatch.subcategorySlug
+  );
   const [activeCategory, setActiveCategory] = useState<string | null>(
     () => initialRouteMatch.category
   );
-  const [searchQuery, setSearchQuery] = useState('');
-  const [sortBy, setSortBy] = useState<'all' | 'price-asc' | 'price-desc'>('all');
-  const [onlyFeatured, setOnlyFeatured] = useState(false);
-
-  // Modals & Panels state
-  const [selectedProduct, setSelectedProduct] = useState<Product | null>(
-    () => initialRouteMatch.product
+  const [activeSubcategory, setActiveSubcategory] = useState<string | null>(
+    () => initialRouteMatch.subcategory
   );
+  const [selectedBrandFilter, setSelectedBrandFilter] = useState<string | null>(null);
+  const [minPrice, setMinPrice] = useState<string>('');
+  const [maxPrice, setMaxPrice] = useState<string>('');
+  const [isDiscountsActive, setIsDiscountsActive] = useState(false);
+  const [searchQuery, setSearchQuery] = useState<string>(
+    () => initialRouteMatch.searchParam || ''
+  );
+  const [sortBy, setSortBy] = useState<CatalogSortOption>('all');
+
+  // Optional Desktop Quick-View Modal (independent from standalone /productos/:slug page)
+  const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(null);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
-  const [completedOrder, setCompletedOrder] = useState<{ order: Order; whatsappUrl: string } | null>(null);
+  const [completedOrder, setCompletedOrder] = useState<{
+    order: Order;
+    whatsappUrl: string;
+  } | null>(null);
 
   // Admin View State
   const [adminUser, setAdminUser] = useState<AdminUser | null>(authService.getCurrentUser());
   const [isAdminLoginOpen, setIsAdminLoginOpen] = useState(false);
   const [isAdminPanelActive, setIsAdminPanelActive] = useState(false);
 
+  // Canonicalize legacy URLs on mount (/categoria/:slug -> /categorias/:slug, /producto/:slug -> /productos/:slug, etc.)
+  useEffect(() => {
+    if (initialRouteMatch.shouldRedirectTo && typeof window !== 'undefined') {
+      try {
+        window.history.replaceState(
+          { view: initialRouteMatch.view },
+          '',
+          initialRouteMatch.shouldRedirectTo
+        );
+      } catch {
+        // Ignored in restricted iframe contexts
+      }
+    }
+  }, [initialRouteMatch]);
+
+  // Resolve current standalone entities reactively as Firestore loads
+  const selectedBrand = useMemo(() => {
+    if (activeView !== 'brand-detail' || !activeBrandSlug) return null;
+    return findBrandBySlug(activeBrandSlug, brands);
+  }, [activeView, activeBrandSlug, brands]);
+
+  const activeProduct = useMemo(() => {
+    if (activeView !== 'product-detail' || !activeProductSlug) return null;
+    return findProductBySlug(activeProductSlug, products);
+  }, [activeView, activeProductSlug, products]);
+
+  const activeProductBrand = useMemo(() => {
+    if (!activeProduct || !activeProduct.isRecognizedBrand || !activeProduct.brandId) {
+      return null;
+    }
+    return brandById.get(activeProduct.brandId) || null;
+  }, [activeProduct, brandById]);
+
+  const quickViewProductBrand = useMemo(() => {
+    if (!quickViewProduct || !quickViewProduct.isRecognizedBrand || !quickViewProduct.brandId) {
+      return null;
+    }
+    return brandById.get(quickViewProduct.brandId) || null;
+  }, [quickViewProduct, brandById]);
+
+  // Resolve category & subcategory names from slugs when Firestore finishes loading on deep link
+  useEffect(() => {
+    if (activeView !== 'category-detail') return;
+    if (activeCategorySlug && !activeCategory) {
+      const resolvedCat = findCategoryBySlug(activeCategorySlug, categories, products);
+      if (resolvedCat) {
+        setActiveCategory(resolvedCat);
+        if (activeSubcategorySlug) {
+          const resolvedSub = findSubcategoryBySlug(
+            activeSubcategorySlug,
+            resolvedCat,
+            categories,
+            products
+          );
+          if (resolvedSub) setActiveSubcategory(resolvedSub);
+        }
+      }
+    } else if (activeCategory && activeSubcategorySlug && !activeSubcategory) {
+      const resolvedSub = findSubcategoryBySlug(
+        activeSubcategorySlug,
+        activeCategory,
+        categories,
+        products
+      );
+      if (resolvedSub) setActiveSubcategory(resolvedSub);
+    }
+  }, [
+    activeView,
+    activeCategorySlug,
+    activeSubcategorySlug,
+    activeCategory,
+    activeSubcategory,
+    categories,
+    products,
+  ]);
+
   // Toast / notification feedback
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const hasResolvedInitialRouteRef = useRef<boolean>(
-    Boolean(
-      typeof window !== 'undefined' &&
-        (((window.location.pathname.replace(/\/+$/, '') || '/') === '/' &&
-          !window.location.search) ||
-          initialRouteMatch.product ||
-          initialRouteMatch.category)
-    )
-  );
 
-  const handleSelectCategory = (category: string | null) => {
-    setActiveCategory(category);
-    setSelectedProduct(null);
-    const nextPath = category ? `/categoria/${getCategorySlug(category)}` : '/';
+  const pushPath = (nextPath: string, state: Record<string, unknown>) => {
     try {
-      if (window.location.pathname !== nextPath || window.location.search) {
-        window.history.pushState({ category }, '', nextPath);
+      if (window.location.pathname + window.location.search !== nextPath) {
+        window.history.pushState(state, '', nextPath);
       }
     } catch {
       // Ignored in restricted iframe contexts
     }
   };
 
-  const handleSelectProduct = (product: Product | null) => {
-    setSelectedProduct(product);
-    try {
-      if (product) {
-        const nextPath = `/productos/${getProductSlug(product)}`;
-        if (window.location.pathname !== nextPath || window.location.search) {
-          window.history.pushState({ productSlug: getProductSlug(product) }, '', nextPath);
-        }
-      } else {
-        const fallbackPath = activeCategory
-          ? `/categoria/${getCategorySlug(activeCategory)}`
-          : '/';
-        if (window.location.pathname !== fallbackPath || window.location.search) {
-          window.history.pushState({ category: activeCategory }, '', fallbackPath);
-        }
-      }
-    } catch {
-      // Ignored in restricted iframe contexts
+  const clearDiscountsFilter = () => {
+    setIsDiscountsActive(false);
+  };
+
+  // Standalone Route Navigation Handlers
+  const handleNavigateHome = () => {
+    setActiveView('home');
+    setActiveBrandSlug(null);
+    setActiveProductSlug(null);
+    setActiveCategorySlug(null);
+    setActiveSubcategorySlug(null);
+    setActiveCategory(null);
+    setActiveSubcategory(null);
+    clearDiscountsFilter();
+    setQuickViewProduct(null);
+    setSearchQuery('');
+    pushPath('/', { view: 'home' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleNavigateCatalog = (initialSearch?: string) => {
+    setActiveView('catalog');
+    setActiveBrandSlug(null);
+    setActiveProductSlug(null);
+    setActiveCategorySlug(null);
+    setActiveSubcategorySlug(null);
+    setActiveCategory(null);
+    setActiveSubcategory(null);
+    clearDiscountsFilter();
+    setQuickViewProduct(null);
+    const trimmed = typeof initialSearch === 'string' ? initialSearch.trim() : '';
+    if (typeof initialSearch === 'string') {
+      setSearchQuery(trimmed);
     }
+    const nextPath = trimmed ? `/catalogo?q=${encodeURIComponent(trimmed)}` : '/catalogo';
+    pushPath(nextPath, { view: 'catalog' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleNavigateCategories = () => {
+    setActiveView('categories');
+    setActiveBrandSlug(null);
+    setActiveProductSlug(null);
+    setActiveCategorySlug(null);
+    setActiveSubcategorySlug(null);
+    setActiveCategory(null);
+    setActiveSubcategory(null);
+    clearDiscountsFilter();
+    setQuickViewProduct(null);
+    setSearchQuery('');
+    pushPath('/categorias', { view: 'categories' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleToggleDiscounts = () => {
+    setIsDiscountsActive((prev) => !prev);
+  };
+
+  const handleSelectCategory = (
+    category: string | null,
+    subcategory: string | null = null,
+    opts?: { stayOnHomeIfNull?: boolean; scrollTop?: boolean; preserveFilters?: boolean }
+  ) => {
+    if (!opts?.preserveFilters) {
+      setIsDiscountsActive(false);
+    }
+    setActiveBrandSlug(null);
+    setActiveProductSlug(null);
+    setQuickViewProduct(null);
+
+    if (!category) {
+      setActiveCategory(null);
+      setActiveCategorySlug(null);
+      setActiveSubcategory(null);
+      setActiveSubcategorySlug(null);
+      if (opts?.stayOnHomeIfNull && activeView === 'home') {
+        pushPath('/', { view: 'home' });
+      } else {
+        setActiveView('catalog');
+        pushPath('/catalogo', { view: 'catalog' });
+      }
+      if (opts?.scrollTop) window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    const catSlug = getCategorySlug(category, categories);
+    const subSlug = subcategory
+      ? getSubcategorySlug(subcategory, category, categories)
+      : null;
+
+    setActiveView('category-detail');
+    setActiveCategory(category);
+    setActiveCategorySlug(catSlug);
+    setActiveSubcategory(subcategory);
+    setActiveSubcategorySlug(subSlug);
+
+    const nextPath = subSlug
+      ? `/categorias/${catSlug}/${subSlug}`
+      : `/categorias/${catSlug}`;
+    pushPath(nextPath, { view: 'category-detail', category, subcategory });
+    if (opts?.scrollTop !== false) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const handleSelectSubcategory = (subcategory: string | null) => {
+    if (!activeCategory) {
+      setActiveSubcategory(subcategory);
+      return;
+    }
+    const catSlug = getCategorySlug(activeCategory, categories);
+    const subSlug = subcategory
+      ? getSubcategorySlug(subcategory, activeCategory, categories)
+      : null;
+
+    setActiveSubcategory(subcategory);
+    setActiveSubcategorySlug(subSlug);
+
+    if (activeView === 'category-detail') {
+      const nextPath = subSlug
+        ? `/categorias/${catSlug}/${subSlug}`
+        : `/categorias/${catSlug}`;
+      pushPath(nextPath, {
+        view: 'category-detail',
+        category: activeCategory,
+        subcategory,
+      });
+    }
+  };
+
+  const handleNavigateBrands = () => {
+    setActiveView('brands');
+    setActiveBrandSlug(null);
+    setActiveProductSlug(null);
+    setActiveCategorySlug(null);
+    setActiveSubcategorySlug(null);
+    setActiveCategory(null);
+    setActiveSubcategory(null);
+    clearDiscountsFilter();
+    setQuickViewProduct(null);
+    setSearchQuery('');
+    pushPath('/marcas', { view: 'brands' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleNavigateBrand = (brand: Brand) => {
+    const slug = getBrandSlug(brand);
+    setActiveView('brand-detail');
+    setActiveBrandSlug(slug);
+    setActiveProductSlug(null);
+    setActiveCategorySlug(null);
+    setActiveSubcategorySlug(null);
+    setActiveCategory(null);
+    setActiveSubcategory(null);
+    clearDiscountsFilter();
+    setQuickViewProduct(null);
+    setSearchQuery('');
+    pushPath(`/marcas/${slug}`, { view: 'brand-detail', brandSlug: slug });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenProductPage = (product: Product) => {
+    const slug = getProductSlug(product);
+    setActiveView('product-detail');
+    setActiveProductSlug(slug);
+    setActiveBrandSlug(null);
+    setActiveCategory(product.category);
+    setActiveCategorySlug(getCategorySlug(product.category, categories));
+    setActiveSubcategory(product.subcategory || null);
+    setActiveSubcategorySlug(
+      product.subcategory
+        ? getSubcategorySlug(product.subcategory, product.category, categories)
+        : null
+    );
+    clearDiscountsFilter();
+    setQuickViewProduct(null);
+    pushPath(`/productos/${slug}`, { view: 'product-detail', productSlug: slug });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   // Real-time synchronization with Firestore
   useEffect(() => {
     const unsubscribeProducts = storeService.onProductsChange((updated) => {
       setProducts(updated);
+      setHasLoadedCatalog(true);
+    });
+
+    const unsubscribeBrands = storeService.onBrandsChange((updatedBrands) => {
+      setBrands(updatedBrands);
+      setHasLoadedBrands(storeService.getHasLoadedBrands());
+    });
+
+    const unsubscribeCategories = storeService.onCategoriesChange((updatedCategories) => {
+      setCategories(updatedCategories);
     });
 
     const unsubscribeOrders = storeService.onOrdersChange((updated) => {
       setOrders(updated);
+    });
+
+    const unsubscribeInventory = storeService.onInventoryChange((updatedInventory) => {
+      setInventoryMap(updatedInventory);
     });
 
     const unsubscribeSettings = storeService.onSettingsChange((updatedSettings) => {
@@ -177,7 +514,10 @@ export default function App() {
 
     return () => {
       unsubscribeProducts();
+      unsubscribeBrands();
+      unsubscribeCategories();
       unsubscribeOrders();
+      unsubscribeInventory();
       unsubscribeSettings();
       unsubscribeAuth();
       if (toastTimerRef.current !== null) {
@@ -186,35 +526,14 @@ export default function App() {
     };
   }, []);
 
-  // Synchronize open ProductDetailModal, initial URL route (/productos/:slug or /categoria/:slug for newly added Firestore items), & Cart items with live product updates
+  // Keep quickViewProduct and Cart synchronized with live Firestore updates
   useEffect(() => {
     if (products.length === 0) return;
 
-    if (!hasResolvedInitialRouteRef.current) {
-      const currentPath = window.location.pathname.replace(/\/+$/, '') || '/';
-      if (currentPath === '/' && !window.location.search) {
-        hasResolvedInitialRouteRef.current = true;
-      } else {
-        const initialRoute = parseStorePath(currentPath, customerProducts, window.location.search);
-        if (initialRoute.product && initialRoute.product.stock > 0) {
-          hasResolvedInitialRouteRef.current = true;
-          setSelectedProduct(initialRoute.product);
-          setActiveCategory(initialRoute.product.category);
-        } else if (
-          initialRoute.category &&
-          availableCategories.includes(initialRoute.category as (typeof OFFICIAL_CATEGORIES)[number])
-        ) {
-          hasResolvedInitialRouteRef.current = true;
-          setActiveCategory(initialRoute.category);
-        }
-      }
-    } else {
-      setSelectedProduct((prev) => {
-        if (!prev) return null;
-        const live = products.find((p) => p.id === prev.id);
-        return live && live.stock > 0 ? live : null;
-      });
-    }
+    setQuickViewProduct((prev) => {
+      if (!prev) return null;
+      return products.find((p) => p.id === prev.id) || null;
+    });
 
     setCartItems((prev) => {
       if (prev.length === 0) return prev;
@@ -228,7 +547,8 @@ export default function App() {
           continue;
         }
 
-        const hasLiveShades = Array.isArray(liveProduct.shades) && liveProduct.shades.length > 0;
+        const hasLiveShades =
+          Array.isArray(liveProduct.shades) && liveProduct.shades.length > 0;
         const liveShade =
           hasLiveShades && item.selectedShade
             ? liveProduct.shades!.find((s) => s.id === item.selectedShade?.id)
@@ -236,9 +556,9 @@ export default function App() {
 
         const maxStock = hasLiveShades
           ? liveShade
-            ? liveShade.stock
+            ? getMaxOrderQuantity(liveProduct, liveShade)
             : 0
-          : liveProduct.stock;
+          : getMaxOrderQuantity(liveProduct);
 
         if (maxStock <= 0) {
           changed = true;
@@ -277,46 +597,101 @@ export default function App() {
     });
   }, [products]);
 
-  // Reset activeCategory if all products in that category become out-of-stock or removed
-  useEffect(() => {
-    if (
-      activeCategory &&
-      customerProducts.length > 0 &&
-      !availableCategories.includes(activeCategory as (typeof OFFICIAL_CATEGORIES)[number])
-    ) {
-      setActiveCategory(null);
-    }
-  }, [activeCategory, availableCategories, customerProducts.length]);
-
-  // Handle browser Back/Forward navigation for /productos/:slug and /categoria/:slug
+  // Handle browser Back/Forward navigation across all standalone routes
   useEffect(() => {
     const handlePopState = () => {
-      const route = parseStorePath(window.location.pathname, customerProducts);
-      setSelectedProduct(route.product && route.product.stock > 0 ? route.product : null);
-      const validCat =
-        route.category &&
-        availableCategories.includes(route.category as (typeof OFFICIAL_CATEGORIES)[number])
-          ? route.category
-          : null;
-      setActiveCategory(route.product ? activeCategory : validCat);
+      const route = parseStorePath(
+        window.location.pathname,
+        products,
+        window.location.search,
+        brands,
+        categories
+      );
+      setActiveView(route.view);
+      setActiveBrandSlug(route.brandSlug);
+      setActiveProductSlug(route.productSlug);
+      setActiveCategorySlug(route.categorySlug);
+      setActiveSubcategorySlug(route.subcategorySlug);
+      setActiveCategory(route.category);
+      setActiveSubcategory(route.subcategory);
+      clearDiscountsFilter();
+      setQuickViewProduct(null);
+      setSearchQuery(route.searchParam || '');
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [customerProducts, availableCategories, activeCategory]);
+  }, [products, brands, categories]);
 
-  // Keep page <title>, <meta name="description">, canonical URL, and Schema.org Product/Offer JSON-LD updated
+  const hasActiveFilters = Boolean(
+    searchQuery.trim() ||
+      selectedBrandFilter ||
+      minPrice.trim() ||
+      maxPrice.trim() ||
+      isDiscountsActive ||
+      sortBy !== 'all'
+  );
+
+  const isCurrentRouteNotFound = useMemo(() => {
+    if (activeView === 'product-detail') {
+      return hasLoadedCatalog && !activeProduct;
+    }
+    if (activeView === 'brand-detail') {
+      return hasLoadedBrands && !selectedBrand;
+    }
+    if (activeView === 'category-detail') {
+      return hasLoadedCatalog && !activeCategory;
+    }
+    return false;
+  }, [
+    activeView,
+    hasLoadedCatalog,
+    hasLoadedBrands,
+    activeProduct,
+    selectedBrand,
+    activeCategory,
+  ]);
+
+  // Keep page <title>, <meta name="description">, robots, canonical URL, and Schema.org JSON-LD updated
   useEffect(() => {
     updatePageSEO({
-      selectedProduct,
+      selectedProduct: activeView === 'product-detail' ? activeProduct : null,
       activeCategory,
+      activeSubcategory,
       products: customerProducts,
       settings,
+      view: activeView,
+      selectedBrand,
+      activeBrandSlug,
+      brands,
+      categories,
+      hasActiveFilters,
+      isAdminPanelActive: isAdminPanelActive && Boolean(adminUser),
+      isNotFound: isCurrentRouteNotFound,
     });
-  }, [selectedProduct, activeCategory, customerProducts, settings]);
+  }, [
+    activeView,
+    activeProduct,
+    activeCategory,
+    activeSubcategory,
+    customerProducts,
+    settings,
+    selectedBrand,
+    activeBrandSlug,
+    brands,
+    categories,
+    hasActiveFilters,
+    isAdminPanelActive,
+    adminUser,
+    isCurrentRouteNotFound,
+  ]);
 
   const loadData = () => {
     setProducts(storeService.getProducts());
+    setBrands(storeService.getBrands());
+    setCategories(storeService.getCategories());
+    setHasLoadedBrands(storeService.getHasLoadedBrands());
     setOrders(storeService.getOrders());
+    setInventoryMap(storeService.getInventoryMap());
     setSettings(storeService.getSettings());
   };
 
@@ -346,13 +721,13 @@ export default function App() {
     quantity = 1,
     selectedShade?: SelectedShade
   ) => {
-    if (product.stock <= 0) return;
+    if (!isCatalogProductAvailable(product)) return;
 
     const targetShadeObj =
       selectedShade && product.shades
         ? product.shades.find((s) => s.id === selectedShade.id)
         : undefined;
-    const maxStock = targetShadeObj ? targetShadeObj.stock : product.stock;
+    const maxStock = getMaxOrderQuantity(product, targetShadeObj);
     if (maxStock <= 0) return;
 
     const targetKey = getCartItemKey(product.id, selectedShade?.id);
@@ -401,9 +776,7 @@ export default function App() {
             item.selectedShade && item.product.shades
               ? item.product.shades.find((s) => s.id === item.selectedShade?.id)
               : undefined;
-          const maxStock = matchingShade
-            ? matchingShade.stock
-            : item.product.stock;
+          const maxStock = getMaxOrderQuantity(item.product, matchingShade);
           return { ...item, quantity: Math.min(maxStock, quantity) };
         }
         return item;
@@ -437,19 +810,57 @@ export default function App() {
     return { cartCount: count, cartSubtotal: subtotal, inCartProductIds: ids };
   }, [cartItems]);
 
-  // Global search matches across all available customer products (stock > 0)
+  const isProductDiscounted = (p: Product): boolean =>
+    Boolean(p.originalPrice) && p.originalPrice! > p.price;
+
+  // Global accent-insensitive search matches across purchasable products
   const allSearchMatches = useMemo(() => {
     if (!searchQuery.trim()) return [];
-    return customerProducts.filter(
-      (p) =>
+    return customerProducts.filter((p) => {
+      const linkedBrand =
+        p.isRecognizedBrand && p.brandId ? brandById.get(p.brandId) : undefined;
+      return (
         matchesSearchQuery(p.name, searchQuery) ||
         matchesSearchQuery(p.description || '', searchQuery) ||
         matchesSearchQuery(p.shortDescription || '', searchQuery) ||
-        matchesSearchQuery(p.category || '', searchQuery)
-    );
-  }, [customerProducts, searchQuery]);
+        matchesSearchQuery(p.category || '', searchQuery) ||
+        matchesSearchQuery(p.subcategory || '', searchQuery) ||
+        (linkedBrand ? matchesSearchQuery(linkedBrand.name, searchQuery) : false) ||
+        (Array.isArray(p.shades) &&
+          p.shades.some((s) => matchesSearchQuery(s.name, searchQuery)))
+      );
+    });
+  }, [customerProducts, searchQuery, brandById]);
 
-  // Breakdown of matching products by category
+  // Pre-category combinable filters (brand & price range)
+  const preCategoryFilteredPool = useMemo(() => {
+    const baseList = searchQuery.trim() ? allSearchMatches : customerProducts;
+    const minVal = minPrice.trim() ? Number(minPrice.replace(/\D/g, '')) : null;
+    const maxVal = maxPrice.trim() ? Number(maxPrice.replace(/\D/g, '')) : null;
+
+    return baseList.filter((product) => {
+      if (selectedBrandFilter) {
+        if (!product.isRecognizedBrand || product.brandId !== selectedBrandFilter) {
+          return false;
+        }
+      }
+      if (minVal !== null && Number.isFinite(minVal) && minVal > 0 && product.price < minVal) {
+        return false;
+      }
+      if (maxVal !== null && Number.isFinite(maxVal) && maxVal > 0 && product.price > maxVal) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    customerProducts,
+    allSearchMatches,
+    searchQuery,
+    selectedBrandFilter,
+    minPrice,
+    maxPrice,
+  ]);
+
   const matchesByCategory = useMemo(() => {
     return allSearchMatches.reduce((acc, p) => {
       acc[p.category] = (acc[p.category] || 0) + 1;
@@ -457,57 +868,123 @@ export default function App() {
     }, {} as Record<string, number>);
   }, [allSearchMatches]);
 
-  // Category counts: show search result count per category when searching
   const categoryCounts = useMemo(() => {
-    const list = searchQuery.trim() ? allSearchMatches : customerProducts;
-    return list.reduce((acc, p) => {
+    return preCategoryFilteredPool.reduce((acc, p) => {
       acc[p.category] = (acc[p.category] || 0) + 1;
       return acc;
     }, {} as Record<string, number>);
-  }, [customerProducts, searchQuery, allSearchMatches]);
+  }, [preCategoryFilteredPool]);
 
-  // Filtered & sorted catalog (reuses allSearchMatches when searching so text matching never runs twice)
+  const totalActiveDiscountsCount = useMemo(
+    () => customerProducts.filter(isProductDiscounted).length,
+    [customerProducts]
+  );
+
+  const subcategoryCounts = useMemo(() => {
+    if (!activeCategory) return {} as Record<string, number>;
+    return preCategoryFilteredPool.reduce((acc, p) => {
+      if (p.category === activeCategory && p.subcategory) {
+        acc[p.subcategory] = (acc[p.subcategory] || 0) + 1;
+      }
+      return acc;
+    }, {} as Record<string, number>);
+  }, [preCategoryFilteredPool, activeCategory]);
+
   const sortedProducts = useMemo(() => {
-    const baseList = searchQuery.trim() ? allSearchMatches : customerProducts;
-    const filtered = baseList.filter((product) => {
-      const matchesCategory = !activeCategory || product.category === activeCategory;
-      const matchesFeatured = !onlyFeatured || Boolean(product.isFeatured);
-      return matchesCategory && matchesFeatured;
+    const filtered = preCategoryFilteredPool.filter((product) => {
+      if (isDiscountsActive && !isProductDiscounted(product)) {
+        return false;
+      }
+      if (activeCategory && product.category !== activeCategory) return false;
+      if (
+        activeSubcategory &&
+        (product.subcategory || '').toLowerCase() !== activeSubcategory.toLowerCase()
+      ) {
+        return false;
+      }
+      return true;
     });
 
-    if (sortBy === 'all') return filtered;
-    return [...filtered].sort((a, b) =>
-      sortBy === 'price-asc' ? a.price - b.price : b.price - a.price
+    if (sortBy === 'price_asc') {
+      return [...filtered].sort((a, b) => a.price - b.price);
+    }
+    if (sortBy === 'price_desc') {
+      return [...filtered].sort((a, b) => b.price - a.price);
+    }
+    if (isDiscountsActive) {
+      const getSavingsRatio = (p: Product) =>
+        p.originalPrice && p.originalPrice > p.price
+          ? (p.originalPrice - p.price) / p.originalPrice
+          : 0;
+      return [...filtered].sort((a, b) => {
+        const diff = getSavingsRatio(b) - getSavingsRatio(a);
+        if (Math.abs(diff) > 0.0001) return diff;
+        const featuredDiff = (b.isFeatured ? 1 : 0) - (a.isFeatured ? 1 : 0);
+        if (featuredDiff !== 0) return featuredDiff;
+        return a.price - b.price;
+      });
+    }
+    // "Recomendados" naturally elevates featured products first without redundant filters/shelves
+    return [...filtered].sort(
+      (a, b) => (b.isFeatured ? 1 : 0) - (a.isFeatured ? 1 : 0)
     );
-  }, [customerProducts, allSearchMatches, searchQuery, activeCategory, onlyFeatured, sortBy]);
+  }, [
+    preCategoryFilteredPool,
+    isDiscountsActive,
+    activeCategory,
+    activeSubcategory,
+    sortBy,
+  ]);
 
-  // Order success handler
+  const handleResetAllFilters = () => {
+    setSelectedBrandFilter(null);
+    setMinPrice('');
+    setMaxPrice('');
+    setSearchQuery('');
+    setIsDiscountsActive(false);
+    setSortBy('all');
+    if (activeView === 'category-detail') {
+      setActiveSubcategory(null);
+      setActiveSubcategorySlug(null);
+      if (activeCategory) {
+        pushPath(`/categorias/${getCategorySlug(activeCategory, categories)}`, {
+          view: 'category-detail',
+          category: activeCategory,
+        });
+      }
+    } else {
+      setActiveCategory(null);
+      setActiveCategorySlug(null);
+      setActiveSubcategory(null);
+      setActiveSubcategorySlug(null);
+    }
+  };
+
   const handleOrderSuccess = (order: Order, whatsappUrl: string) => {
     handleClearCart();
     setIsCheckoutOpen(false);
     setCompletedOrder({ order, whatsappUrl });
-    loadData(); // updates local stock in state
+    loadData();
   };
 
-  // Search submission: searches globally across the whole store by resetting activeCategory to null
+  // Search submission navigates to /catalogo?q=... so search results live on the dedicated catalog view
   const handleSearchSubmit = (query: string) => {
-    // Automatically search entire catalog so products in any category are shown immediately
-    handleSelectCategory(null);
-    setSearchQuery(query);
-    setTimeout(() => {
-      const el = document.getElementById('catalogo') || document.getElementById('grid-productos');
-      if (el) {
-        const yOffset = -75; // subtle offset so header doesn't cover "Resultados para la búsqueda..."
-        const y = el.getBoundingClientRect().top + window.pageYOffset + yOffset;
-        window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
-      }
-    }, 40);
+    handleNavigateCatalog(query);
   };
 
-  // WhatsApp general consultation
   const handleOpenWhatsAppAdvice = () => {
-    const msg = '¡Hola equipo Dulzara! Me gustaría recibir asesoría personalizada sobre sus productos y tonos.';
+    const msg =
+      '¡Hola equipo Dulzara! Me gustaría recibir asesoría personalizada sobre sus productos y tonos.';
     window.open(createWhatsAppUrl(settings.whatsappNumber, msg), '_blank');
+  };
+
+  const handleLinkClick = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    callback: () => void
+  ) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    callback();
   };
 
   // If Admin Panel is opened and user is authenticated
@@ -530,7 +1007,10 @@ export default function App() {
           }}
           onBackToStore={() => setIsAdminPanelActive(false)}
           products={products}
+          brands={brands}
+          categories={categories}
           orders={orders}
+          inventoryMap={inventoryMap}
           settings={settings}
           onRefreshData={loadData}
         />
@@ -538,10 +1018,419 @@ export default function App() {
     );
   }
 
+  // Reusable Catalog Section Block for Home (/), Catalog (/catalogo), and Category Detail (/categorias/:slug[/subSlug])
+  const isStandaloneCatalogOrCategory =
+    activeView === 'catalog' || activeView === 'category-detail';
+
+  const activeCategoryObj = activeCategory
+    ? categories.find((c) => c.name.toLowerCase() === activeCategory.toLowerCase()) || null
+    : null;
+
+  const catalogSubtitle = isDiscountsActive
+    ? 'Selección automática de productos con descuento activo. Ahorra en tus favoritos de belleza.'
+    : activeCategory
+    ? activeCategoryObj?.description || CATEGORY_SEO_MAP[activeCategory]?.subtitle || ''
+    : activeView === 'catalog'
+    ? 'Explora nuestro catálogo multimarca de maquillaje, skincare y cuidado personal con domicilios rápidos en Barranquilla y Soledad.'
+    : '';
+
+  const renderCatalogSection = () => (
+    <section
+      id="catalogo"
+      className={`${
+        isStandaloneCatalogOrCategory ? 'py-5 sm:py-8 lg:py-10' : 'py-6 sm:py-9 lg:py-10'
+      } max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-4 sm:space-y-5 scroll-mt-20`}
+    >
+      {/* Breadcrumbs for standalone /catalogo and /categorias/:slug pages */}
+      {isStandaloneCatalogOrCategory && (
+        <nav
+          aria-label="Ruta de navegación"
+          className="flex items-center flex-wrap gap-1.5 text-xs text-[#382A30]/60"
+        >
+          <a
+            href="/"
+            onClick={(e) => handleLinkClick(e, handleNavigateHome)}
+            className="hover:text-[#B9788B] transition-colors"
+          >
+            Inicio
+          </a>
+          <ChevronRight className="w-3.5 h-3.5 text-[#E8BFCB]" aria-hidden="true" />
+          {activeView === 'catalog' ? (
+            <span className="text-[#382A30] font-medium" aria-current="page">
+              {isDiscountsActive ? 'Descuentos' : 'Catálogo'}
+            </span>
+          ) : (
+            <>
+              <a
+                href="/categorias"
+                onClick={(e) => handleLinkClick(e, handleNavigateCategories)}
+                className="hover:text-[#B9788B] transition-colors"
+              >
+                Categorías
+              </a>
+              {activeCategory && (
+                <>
+                  <ChevronRight className="w-3.5 h-3.5 text-[#E8BFCB]" aria-hidden="true" />
+                  {activeSubcategory ? (
+                    <>
+                      <a
+                        href={`/categorias/${getCategorySlug(activeCategory, categories)}`}
+                        onClick={(e) =>
+                          handleLinkClick(e, () => handleSelectCategory(activeCategory, null))
+                        }
+                        className="hover:text-[#B9788B] transition-colors"
+                      >
+                        {activeCategory}
+                      </a>
+                      <ChevronRight
+                        className="w-3.5 h-3.5 text-[#E8BFCB]"
+                        aria-hidden="true"
+                      />
+                      <span className="text-[#382A30] font-medium" aria-current="page">
+                        {activeSubcategory}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-[#382A30] font-medium" aria-current="page">
+                      {activeCategory}
+                    </span>
+                  )}
+                </>
+              )}
+            </>
+          )}
+        </nav>
+      )}
+
+      {/* Not-found Category fallback */}
+      {activeView === 'category-detail' && hasLoadedCatalog && !activeCategory ? (
+        <div className="py-12 text-center bg-white rounded-3xl border border-[#E8BFCB]/60 p-8 space-y-4">
+          <div className="w-16 h-16 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+            <Layers className="w-7 h-7" />
+          </div>
+          <h1 className="text-2xl font-serif-brand font-semibold text-[#382A30]">
+            Categoría no encontrada
+          </h1>
+          <p className="text-xs sm:text-sm text-[#382A30]/70 max-w-md mx-auto">
+            No encontramos esta sección en nuestro catálogo actual. Explora nuestras categorías activas o el catálogo completo.
+          </p>
+          <div className="flex flex-wrap justify-center gap-3 pt-2">
+            <a
+              href="/categorias"
+              onClick={(e) => handleLinkClick(e, handleNavigateCategories)}
+              className="px-5 py-2.5 bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs font-semibold rounded-full transition-colors"
+            >
+              Ver categorías
+            </a>
+            <a
+              href="/catalogo"
+              onClick={(e) => handleLinkClick(e, () => handleNavigateCatalog(''))}
+              className="px-5 py-2.5 bg-white hover:bg-[#F7E5E9]/60 text-[#382A30] border border-[#E8BFCB] text-xs font-semibold rounded-full transition-colors"
+            >
+              Ir al catálogo
+            </a>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Section Header + Compact Categories & Filters */}
+          <div className="space-y-3 sm:space-y-3.5">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-2 sm:gap-3">
+              <div className="min-w-0 flex-1">
+                <span className="inline-flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#B9788B]">
+                  <span
+                    aria-hidden="true"
+                    className="w-4 h-[1.5px] bg-[#B9788B]/60 rounded-full"
+                  />
+                  <span>
+                    {isDiscountsActive
+                      ? 'Ofertas Activas'
+                      : activeView === 'category-detail'
+                      ? 'Colección'
+                      : 'Catálogo Oficial'}
+                  </span>
+                  <span aria-hidden="true" className="text-[10px] font-serif text-[#B9788B]">
+                    ✦
+                  </span>
+                </span>
+                {isStandaloneCatalogOrCategory ? (
+                  <h1 className="text-2xl sm:text-3xl lg:text-4xl font-serif-brand font-semibold text-[#382A30] leading-tight mt-0.5">
+                    {isDiscountsActive
+                      ? 'Descuentos Especiales'
+                      : activeCategory
+                      ? activeSubcategory
+                        ? `${activeSubcategory} · ${activeCategory}`
+                        : activeCategory
+                      : 'Catálogo de Maquillaje y Belleza'}
+                  </h1>
+                ) : (
+                  <h2 className="text-2xl sm:text-[26px] lg:text-3xl font-serif-brand font-semibold text-[#382A30] leading-tight mt-0.5">
+                    {isDiscountsActive ? 'Descuentos Especiales' : 'Explora el Catálogo'}
+                  </h2>
+                )}
+                {catalogSubtitle && (
+                  <p className="text-xs sm:text-sm text-[#382A30]/70 mt-1 max-w-2xl">
+                    {catalogSubtitle}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Segmented Category & Subcategory Filter Bar (clean, zero visible counters) */}
+            <CategoryFilter
+              activeCategory={activeCategory}
+              onSelectCategory={(cat) =>
+                handleSelectCategory(cat, null, {
+                  stayOnHomeIfNull: activeView === 'home',
+                  scrollTop: false,
+                  preserveFilters: true,
+                })
+              }
+              totalProductsCount={preCategoryFilteredPool.length}
+              categoryCounts={categoryCounts}
+              availableCategories={availableCategories}
+              categoryItems={categories}
+              activeSubcategory={activeSubcategory}
+              onSelectSubcategory={handleSelectSubcategory}
+              subcategoryCounts={subcategoryCounts}
+            />
+
+            {/* Synchronized Filter Panel & Sort Bar */}
+            <CatalogFilterBar
+              brands={brands}
+              selectedBrandId={selectedBrandFilter}
+              onSelectBrand={setSelectedBrandFilter}
+              minPrice={minPrice}
+              maxPrice={maxPrice}
+              onChangeMinPrice={setMinPrice}
+              onChangeMaxPrice={setMaxPrice}
+              sortBy={sortBy}
+              onChangeSortBy={setSortBy}
+              isDiscountsActive={isDiscountsActive}
+              onToggleDiscounts={handleToggleDiscounts}
+              activeSubcategoryLabel={activeSubcategory}
+              onClearSubcategory={() => handleSelectSubcategory(null)}
+              onResetAllFilters={handleResetAllFilters}
+            />
+
+            {/* Search query feedback with cross-category awareness */}
+            {searchQuery && (
+              <div className="p-3 bg-[#F7E5E9]/55 border border-[#E8BFCB]/75 rounded-2xl text-xs text-[#382A30] space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-[#B9788B] shrink-0" />
+                    <span>
+                      Resultados para <strong>"{searchQuery}"</strong>:{' '}
+                      {isDiscountsActive ? (
+                        <strong>{sortedProducts.length} en Descuentos</strong>
+                      ) : activeCategory ? (
+                        <>
+                          <strong>{sortedProducts.length}</strong> en <em>{activeCategory}</em>{' '}
+                          {allSearchMatches.length !== sortedProducts.length && (
+                            <span className="text-[#382A30]/70">
+                              (de <strong>{allSearchMatches.length}</strong> en toda la tienda)
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <strong>{sortedProducts.length} productos en toda la tienda</strong>
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {(activeCategory || isDiscountsActive) &&
+                      allSearchMatches.length > sortedProducts.length && (
+                        <button
+                          onClick={() => handleNavigateCatalog(searchQuery)}
+                          className="px-2.5 py-1 bg-white hover:bg-[#F7E5E9] text-[#B9788B] font-semibold rounded-full border border-[#E8BFCB] transition-colors cursor-pointer text-[11px]"
+                        >
+                          Ver todos ({allSearchMatches.length})
+                        </button>
+                      )}
+                    <button
+                      onClick={() => {
+                        setSearchQuery('');
+                        if (activeView === 'catalog') {
+                          pushPath('/catalogo', { view: 'catalog' });
+                        }
+                      }}
+                      className="text-[#B9788B] font-semibold hover:underline cursor-pointer text-[11px]"
+                    >
+                      Limpiar búsqueda
+                    </button>
+                  </div>
+                </div>
+
+                {activeCategory && sortedProducts.length === 0 && allSearchMatches.length > 0 && (
+                  <div className="pt-2 border-t border-[#E8BFCB]/50 flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="text-[#382A30]/80">
+                      No hay coincidencias en <strong>{activeCategory}</strong>, pero sí encontramos en:
+                    </span>
+                    {Object.keys(matchesByCategory).map((cat) => (
+                      <button
+                        key={cat}
+                        onClick={() => handleSelectCategory(cat, null, { scrollTop: false })}
+                        className="px-2.5 py-0.5 bg-[#B9788B] text-white rounded-full font-medium hover:bg-[#a6687a] transition-all cursor-pointer shadow-2xs"
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Catalog Grid with Progressive Pagination */}
+          {sortedProducts.length === 0 ? (
+            <div className="py-12 sm:py-14 text-center space-y-4 bg-white rounded-3xl border border-[#E8BFCB]/55 p-6 sm:p-8 shadow-2xs">
+              {isDiscountsActive && totalActiveDiscountsCount === 0 ? (
+                <div className="space-y-3.5 max-w-md mx-auto">
+                  <div className="w-14 h-14 rounded-full bg-gradient-to-br from-[#FBEFF2] to-[#F5DDE4] border border-[#E8BFCB]/70 flex items-center justify-center mx-auto text-[#B9788B]">
+                    <Percent className="w-6 h-6" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h3 className="text-lg sm:text-xl font-serif-brand font-semibold text-[#382A30]">
+                      Por ahora no tenemos descuentos activos
+                    </h3>
+                    <p className="text-xs sm:text-sm text-[#382A30]/70 leading-relaxed">
+                      Estamos preparando nuevas sorpresas especiales para ti. Mientras tanto, explora el catálogo completo y descubre tus favoritos de belleza.
+                    </p>
+                  </div>
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSelectCategory(null, null, {
+                          stayOnHomeIfNull: activeView === 'home',
+                          scrollTop: false,
+                        })
+                      }
+                      className="px-6 py-2.5 bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs sm:text-sm font-semibold rounded-full transition-all shadow-xs cursor-pointer"
+                    >
+                      Explorar todo el catálogo
+                    </button>
+                  </div>
+                </div>
+              ) : isDiscountsActive ? (
+                <div className="space-y-3 max-w-sm mx-auto">
+                  <div className="w-14 h-14 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+                    <Percent className="w-6 h-6" />
+                  </div>
+                  <h3 className="text-lg font-serif-brand font-semibold text-[#382A30]">
+                    Sin descuentos con ese filtro
+                  </h3>
+                  <p className="text-xs text-[#382A30]/65">
+                    Prueba limpiando la categoría, marca, rango de precio o búsqueda para ver todos los productos con descuento disponibles.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveCategory(null);
+                      setActiveCategorySlug(null);
+                      setActiveSubcategory(null);
+                      setActiveSubcategorySlug(null);
+                      setSelectedBrandFilter(null);
+                      setMinPrice('');
+                      setMaxPrice('');
+                      setSearchQuery('');
+                      if (activeView === 'category-detail') {
+                        setActiveView('catalog');
+                        pushPath('/catalogo', { view: 'catalog' });
+                      }
+                    }}
+                    className="mt-1 px-5 py-2.5 bg-[#B9788B] text-white text-xs font-semibold rounded-full hover:bg-[#a6687a] cursor-pointer"
+                  >
+                    Ver todos los descuentos
+                  </button>
+                </div>
+              ) : activeCategory && allSearchMatches.length > 0 ? (
+                <div className="space-y-3 max-w-md mx-auto">
+                  <div className="w-14 h-14 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+                    <Sparkles className="w-7 h-7" />
+                  </div>
+                  <h3 className="text-lg font-serif-brand font-semibold text-[#382A30]">
+                    ¿Buscabas "{searchQuery}" en otra sección?
+                  </h3>
+                  <p className="text-xs text-[#382A30]/70">
+                    No encontramos "{searchQuery}" dentro de <strong>{activeCategory}</strong>, pero sí tenemos opciones disponibles en otras secciones:
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-2 pt-1">
+                    {Object.keys(matchesByCategory).map((cat) => (
+                      <button
+                        key={cat}
+                        onClick={() => handleSelectCategory(cat, null, { scrollTop: false })}
+                        className="px-3.5 py-1.5 bg-[#F7E5E9] hover:bg-[#E8BFCB] text-[#382A30] text-xs font-semibold rounded-xl border border-[#E8BFCB] transition-colors cursor-pointer"
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="pt-2">
+                    <button
+                      onClick={() => handleNavigateCatalog(searchQuery)}
+                      className="px-5 py-2.5 bg-[#B9788B] text-white text-xs font-semibold rounded-full hover:bg-[#a6687a] transition-all shadow-xs cursor-pointer"
+                    >
+                      Ver resultados en toda la tienda
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3 max-w-sm mx-auto">
+                  <div className="w-14 h-14 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+                    <Sparkles className="w-7 h-7" />
+                  </div>
+                  <h3 className="text-lg font-serif-brand font-semibold text-[#382A30]">
+                    No encontramos productos con ese criterio
+                  </h3>
+                  <p className="text-xs text-[#382A30]/60">
+                    Prueba seleccionando otra categoría o limpiando los filtros activos.
+                  </p>
+                  <button
+                    onClick={handleResetAllFilters}
+                    className="mt-1 px-5 py-2.5 bg-[#B9788B] text-white text-xs font-semibold rounded-full hover:bg-[#a6687a] cursor-pointer"
+                  >
+                    Restablecer filtros
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="pb-2">
+              <div
+                id="grid-productos"
+                key={`${activeView}-${isDiscountsActive ? 'discounts' : activeCategory || 'all'}-${activeSubcategory || 'all'}`}
+                className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-3.5 md:gap-4 animate-in fade-in slide-in-from-bottom-1 duration-300"
+              >
+                {sortedProducts.map((product) => {
+                  const linkedBrand =
+                    product.isRecognizedBrand && product.brandId
+                      ? brandById.get(product.brandId)
+                      : undefined;
+                  return (
+                    <ProductCard
+                      key={product.id}
+                      product={product}
+                      brandName={linkedBrand?.name}
+                      onAddToCart={(p, shade) => handleAddToCart(p, 1, shade)}
+                      onOpenProduct={handleOpenProductPage}
+                      onQuickView={setQuickViewProduct}
+                      isItemInCart={inCartProductIds.has(product.id)}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+
   return (
-    <div className="min-h-screen bg-[#FFFDF9] text-[#382A30] font-sans flex flex-col selection:bg-[#E8BFCB] selection:text-[#382A30]">
-      
-      {/* Toast feedback (Top-aligned below single-row header, fully horizontal & non-obstructive) */}
+    <div className="min-h-screen overflow-x-clip bg-[#FFFDF9] text-[#382A30] font-sans flex flex-col selection:bg-[#E8BFCB] selection:text-[#382A30]">
+      {/* Toast feedback */}
       {toastMessage && (
         <aside
           role="status"
@@ -550,11 +1439,11 @@ export default function App() {
         >
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div className="w-5 h-5 rounded-full bg-[#F7E5E9] text-[#B9788B] flex items-center justify-center shrink-0">
-              <span className="text-xs font-serif leading-none" aria-hidden="true">✦</span>
+              <span className="text-xs font-serif leading-none" aria-hidden="true">
+                ✦
+              </span>
             </div>
-            <p className="text-xs font-medium text-[#382A30] truncate">
-              {toastMessage}
-            </p>
+            <p className="text-xs font-medium text-[#382A30] truncate">{toastMessage}</p>
           </div>
           <button
             onClick={() => {
@@ -581,350 +1470,239 @@ export default function App() {
           }
         }}
         isAdminLoggedIn={!!adminUser}
-        onNavigateCategory={(cat) => {
-          handleSelectCategory(cat);
+        onNavigateHome={handleNavigateHome}
+        onNavigateCatalog={() => handleNavigateCatalog('')}
+        onNavigateCategories={handleNavigateCategories}
+        onNavigateCategory={(cat, sub) => {
           setSearchQuery('');
-          setTimeout(() => {
-            const catalogEl = document.getElementById('catalogo');
-            if (catalogEl) {
-              catalogEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }
-          }, 30);
+          handleSelectCategory(cat, sub || null, { scrollTop: true });
         }}
         activeCategory={activeCategory}
+        categories={categories}
+        activeView={activeView}
+        onNavigateBrands={handleNavigateBrands}
+        onSelectBrand={handleNavigateBrand}
+        brands={brands}
         onSearchChange={setSearchQuery}
         searchQuery={searchQuery}
         products={customerProducts}
-        onSelectProduct={handleSelectProduct}
+        onSelectProduct={handleOpenProductPage}
         onSearchSubmit={handleSearchSubmit}
       />
 
       {/* Main Storefront Area */}
       <main className="flex-1">
-        
-        {/* Editorial Hero Banner */}
-        <HeroBanner
-          settings={settings}
-          onExploreClick={() => {
-            const el = document.getElementById('catalogo');
-            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }}
-          onOpenWhatsAppAdvice={handleOpenWhatsAppAdvice}
-        />
-
-        {/* Store Trust & Perks Strip */}
-        <section className="bg-white border-y border-[#E8BFCB]/30 py-4 sm:py-6">
-          <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-5">
-              
-              <div className="flex items-center gap-2.5 sm:gap-3.5 p-2.5 sm:p-3.5 rounded-2xl bg-[#FFFDF9] border border-[#F7E5E9]">
-                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#F7E5E9] flex items-center justify-center shrink-0 text-[#B9788B]">
-                  <Truck className="w-4 h-4 sm:w-5 sm:h-5" />
-                </div>
-                <div className="min-w-0">
-                  <h4 className="text-[11.5px] sm:text-xs font-semibold text-[#382A30] leading-tight">Domicilios Barranquilla y Soledad</h4>
-                  <p className="text-[10.5px] sm:text-[11px] text-[#382A30]/65 leading-snug mt-0.5">
-                    Rápidos · Gratis desde{' '}
-                    <span className="whitespace-nowrap">
-                      {formatCOP(settings.freeShippingThreshold).replace('$ ', '$')}
-                    </span>
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2.5 sm:gap-3.5 p-2.5 sm:p-3.5 rounded-2xl bg-[#FFFDF9] border border-[#F7E5E9]">
-                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#F7E5E9] flex items-center justify-center shrink-0 text-[#B9788B]">
-                  <MessageCircle className="w-4 h-4 sm:w-5 sm:h-5 text-[#25D366]" />
-                </div>
-                <div className="min-w-0">
-                  <h4 className="text-[11.5px] sm:text-xs font-semibold text-[#382A30] leading-tight">Pedido por WhatsApp</h4>
-                  <p className="text-[10.5px] sm:text-[11px] text-[#382A30]/65 leading-snug mt-0.5">Atención rápida y cercana</p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2.5 sm:gap-3.5 p-2.5 sm:p-3.5 rounded-2xl bg-[#FFFDF9] border border-[#F7E5E9]">
-                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#F7E5E9] flex items-center justify-center shrink-0 text-[#B9788B]">
-                  <ShieldCheck className="w-4 h-4 sm:w-5 sm:h-5" />
-                </div>
-                <div className="min-w-0">
-                  <h4 className="text-[11.5px] sm:text-xs font-semibold text-[#382A30] leading-tight">100% Original</h4>
-                  <p className="text-[10.5px] sm:text-[11px] text-[#382A30]/65 leading-snug mt-0.5">Fórmulas seguras y certificadas</p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2.5 sm:gap-3.5 p-2.5 sm:p-3.5 rounded-2xl bg-[#FFFDF9] border border-[#F7E5E9]">
-                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#F7E5E9] flex items-center justify-center shrink-0 text-[#B9788B]">
-                  <Gift className="w-4 h-4 sm:w-5 sm:h-5" />
-                </div>
-                <div className="min-w-0">
-                  <h4 className="text-[11.5px] sm:text-xs font-semibold text-[#382A30] leading-tight">Empaque de Regalo</h4>
-                  <p className="text-[10.5px] sm:text-[11px] text-[#382A30]/65 leading-snug mt-0.5">Cada pedido viaja perfumado</p>
-                </div>
-              </div>
-
-            </div>
-          </div>
-        </section>
-
-        {/* Main Catalog Section with scroll-mt-20 for sticky header clearance */}
-        <section id="catalogo" className="py-8 sm:py-14 max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-6 sm:space-y-8 scroll-mt-20">
-          
-          {/* Section Header */}
-          <div className="space-y-3.5 sm:space-y-4">
-            <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 sm:gap-3.5 md:gap-4">
-              <div className="min-w-0 flex-1">
-                <span className="inline-flex flex-wrap items-center gap-2 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-[#B9788B]">
-                  <span aria-hidden="true" className="w-4 h-[1.5px] bg-[#B9788B]/60 rounded-full" />
-                  <span>Catálogo Oficial</span>
-                  <span aria-hidden="true" className="text-[10px] font-serif text-[#B9788B]">✦</span>
-                </span>
-                <h2 className="text-2xl sm:text-[26px] md:text-[26px] lg:text-3xl font-serif-brand font-semibold text-[#382A30] leading-tight mt-0.5">
-                  {activeCategory ? `Colección: ${activeCategory}` : 'Explora Todos los Productos'}
-                </h2>
-                {activeCategory && CATEGORY_SEO_MAP[activeCategory] && (
-                  <p className="text-xs text-[#382A30]/70 mt-1 max-w-xl md:max-w-md lg:max-w-2xl">
-                    {CATEGORY_SEO_MAP[activeCategory].subtitle}
-                  </p>
-                )}
-              </div>
-
-              {/* Controls: Cohesive Featured pill button & Sort selector — always single-line and never crushed on tablet */}
-              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-2.5 text-xs shrink-0 self-start md:self-end">
-                <button
-                  type="button"
-                  onClick={() => setOnlyFeatured((prev) => !prev)}
-                  aria-pressed={onlyFeatured}
-                  className={`px-3 sm:px-3.5 lg:px-3 py-1.5 sm:py-2 lg:py-1.5 rounded-xl border text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer select-none whitespace-nowrap shrink-0 ${
-                    onlyFeatured
-                      ? 'bg-[#B9788B] text-white border-[#B9788B] shadow-2xs'
-                      : 'bg-white text-[#382A30]/80 border-[#E8BFCB] hover:border-[#B9788B] hover:text-[#382A30]'
-                  }`}
-                >
-                  <span className={onlyFeatured ? 'text-white' : 'text-[#B9788B]'} aria-hidden="true">
-                    ✦
-                  </span>
-                  <span>Sólo destacados</span>
-                </button>
-
-                <div className="relative inline-flex items-center border border-[#E8BFCB] rounded-xl bg-white hover:border-[#B9788B] transition-colors shrink-0">
-                  <ArrowUpDown className="w-3.5 h-3.5 text-[#B9788B] pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 select-none" />
-                  <select
-                    value={sortBy}
-                    onChange={(e) =>
-                      setSortBy(e.target.value as 'all' | 'price-asc' | 'price-desc')
-                    }
-                    className="w-full bg-transparent focus:outline-none text-[#382A30] font-medium cursor-pointer pl-7 pr-3 py-1.5 sm:py-2 lg:py-1.5 text-xs rounded-xl whitespace-nowrap"
-                  >
-                    <option value="all">Ordenar: Todos</option>
-                    <option value="price-asc">Precio: Menor a mayor</option>
-                    <option value="price-desc">Precio: Mayor a menor</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            {/* Segmented Category Filter Bar (Only displays categories with available products) */}
-            <CategoryFilter
-              activeCategory={activeCategory}
-              onSelectCategory={handleSelectCategory}
-              totalProductsCount={searchQuery.trim() ? allSearchMatches.length : customerProducts.length}
-              categoryCounts={categoryCounts}
-              availableCategories={availableCategories}
+        {activeView === 'brands' ? (
+          <Suspense fallback={<PageLoaderFallback />}>
+            <BrandsView
+              brands={brands}
+              customerProducts={customerProducts}
+              hasLoadedBrands={hasLoadedBrands}
+              onSelectBrand={handleNavigateBrand}
+              onNavigateHome={handleNavigateHome}
+            />
+          </Suspense>
+        ) : activeView === 'brand-detail' ? (
+          <Suspense fallback={<PageLoaderFallback />}>
+            <BrandDetailView
+              brand={selectedBrand}
+              hasLoadedBrands={hasLoadedBrands}
+              customerProducts={customerProducts}
+              categories={categories}
+              inCartProductIds={inCartProductIds}
+              onAddToCart={(p, shade) => handleAddToCart(p, 1, shade)}
+              onOpenProduct={handleOpenProductPage}
+              onQuickView={setQuickViewProduct}
+              onNavigateBrands={handleNavigateBrands}
+              onNavigateHome={handleNavigateHome}
+            />
+          </Suspense>
+        ) : activeView === 'categories' ? (
+          <Suspense fallback={<PageLoaderFallback />}>
+            <CategoriesView
+              categories={categories}
+              customerProducts={customerProducts}
+              onNavigateHome={handleNavigateHome}
+              onNavigateCatalog={() => handleNavigateCatalog('')}
+              onSelectCategory={(cat, sub) =>
+                handleSelectCategory(cat, sub || null, { scrollTop: true })
+              }
+            />
+          </Suspense>
+        ) : activeView === 'product-detail' ? (
+          <Suspense fallback={<PageLoaderFallback />}>
+            <ProductPageView
+              product={activeProduct}
+              hasLoadedCatalog={hasLoadedCatalog}
+              brand={activeProductBrand}
+              brandsById={brandById}
+              categories={categories}
+              customerProducts={customerProducts}
+              inCartProductIds={inCartProductIds}
+              settings={settings}
+              onAddToCart={handleAddToCart}
+              onOpenProduct={handleOpenProductPage}
+              onQuickView={setQuickViewProduct}
+              onNavigateHome={handleNavigateHome}
+              onNavigateCatalog={() => handleNavigateCatalog('')}
+              onNavigateCategories={handleNavigateCategories}
+              onNavigateCategory={(cat, sub) =>
+                handleSelectCategory(cat, sub || null, { scrollTop: true })
+              }
+              onNavigateBrand={handleNavigateBrand}
+            />
+          </Suspense>
+        ) : isStandaloneCatalogOrCategory ? (
+          renderCatalogSection()
+        ) : (
+          <>
+            {/* Editorial Hero Banner */}
+            <HeroBanner
+              settings={settings}
+              onExploreClick={() => {
+                const el = document.getElementById('catalogo');
+                if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+              onOpenWhatsAppAdvice={handleOpenWhatsAppAdvice}
             />
 
-            {/* Search query feedback with cross-category awareness */}
-            {searchQuery && (
-              <div className="p-3.5 bg-[#F7E5E9]/60 border border-[#E8BFCB] rounded-2xl text-xs text-[#382A30] space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-[#B9788B] shrink-0" />
-                    <span>
-                      Resultados para <strong>"{searchQuery}"</strong>:{' '}
-                      {activeCategory ? (
-                        <>
-                          <strong>{sortedProducts.length}</strong> en <em>{activeCategory}</em>{' '}
-                          {allSearchMatches.length !== sortedProducts.length && (
-                            <span className="text-[#382A30]/70">
-                              (de <strong>{allSearchMatches.length}</strong> en toda la tienda)
-                            </span>
-                          )}
-                        </>
-                      ) : (
-                        <strong>{sortedProducts.length} productos en toda la tienda</strong>
-                      )}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    {activeCategory && allSearchMatches.length > sortedProducts.length && (
-                      <button
-                        onClick={() => handleSelectCategory(null)}
-                        className="px-2.5 py-1 bg-white hover:bg-[#F7E5E9] text-[#B9788B] font-semibold rounded-lg border border-[#E8BFCB] transition-colors cursor-pointer text-[11px]"
-                      >
-                        Ver todos ({allSearchMatches.length})
-                      </button>
-                    )}
-                    <button
-                      onClick={() => {
-                        setSearchQuery('');
-                        handleSelectCategory(null);
-                      }}
-                      className="text-[#B9788B] font-semibold hover:underline cursor-pointer text-[11px]"
-                    >
-                      Limpiar búsqueda
-                    </button>
-                  </div>
-                </div>
-
-                {/* Proactive alert: if current category has 0 matches but other categories do */}
-                {activeCategory && sortedProducts.length === 0 && allSearchMatches.length > 0 && (
-                  <div className="pt-2 border-t border-[#E8BFCB]/50 flex flex-wrap items-center gap-2 text-[11px]">
-                    <span className="text-[#382A30]/80">
-                      💡 No hay coincidencias en <strong>{activeCategory}</strong>, pero sí encontramos en:
-                    </span>
-                    {Object.entries(matchesByCategory).map(([cat, count]) => (
-                      <button
-                        key={cat}
-                        onClick={() => handleSelectCategory(cat)}
-                        className="px-2.5 py-0.5 bg-[#B9788B] text-white rounded-full font-medium hover:bg-[#a6687a] transition-all cursor-pointer shadow-2xs"
-                      >
-                        {cat} ({count})
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Catalog Grid */}
-          {sortedProducts.length === 0 ? (
-            <div className="py-14 text-center space-y-4 bg-white rounded-3xl border border-[#E8BFCB]/60 p-8 shadow-xs">
-              <div className="w-16 h-16 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
-                <Sparkles className="w-8 h-8" />
-              </div>
-
-              {activeCategory && allSearchMatches.length > 0 ? (
-                <div className="space-y-3 max-w-md mx-auto">
-                  <h3 className="text-lg font-serif-brand font-semibold text-[#382A30]">
-                    ¿Buscabas "{searchQuery}" en otra sección?
-                  </h3>
-                  <p className="text-xs text-[#382A30]/70">
-                    No encontramos "{searchQuery}" dentro de <strong>{activeCategory}</strong>, pero sí tenemos <strong>{allSearchMatches.length} {allSearchMatches.length === 1 ? 'producto' : 'productos'}</strong> disponibles en otras secciones:
-                  </p>
-                  
-                  {/* Category jump buttons */}
-                  <div className="flex flex-wrap justify-center gap-2 pt-1">
-                    {Object.entries(matchesByCategory).map(([cat, count]) => (
-                      <button
-                        key={cat}
-                        onClick={() => handleSelectCategory(cat)}
-                        className="px-3.5 py-1.5 bg-[#F7E5E9] hover:bg-[#E8BFCB] text-[#382A30] text-xs font-semibold rounded-xl border border-[#E8BFCB] transition-colors cursor-pointer flex items-center gap-1.5"
-                      >
-                        <span>{cat}</span>
-                        <span className="bg-[#B9788B] text-white text-[10px] px-1.5 py-0.2 rounded-full font-bold">
-                          {count}
+            {/* Store Trust & Perks Strip — Compact & Balanced on Mobile and Desktop */}
+            <section className="bg-white border-y border-[#E8BFCB]/35 py-2.5 sm:py-3.5">
+              <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-1.5 sm:gap-3.5">
+                  <div className="h-full flex items-center gap-2 sm:gap-3 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-[#FFFDF9] border border-[#F4DFE6]/90">
+                    <div className="w-7 h-7 sm:w-8.5 sm:h-8.5 rounded-full bg-[#F7E5E9] flex items-center justify-center shrink-0 text-[#B9788B]">
+                      <Truck className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-[11px] sm:text-xs font-semibold text-[#382A30] leading-tight">
+                        <span className="sm:hidden">Barranquilla y Soledad</span>
+                        <span className="hidden sm:inline">Domicilios Barranquilla y Soledad</span>
+                      </h3>
+                      <p className="text-[10px] sm:text-[11px] text-[#382A30]/65 leading-tight mt-0.5 truncate">
+                        Gratis desde{' '}
+                        <span className="whitespace-nowrap font-medium">
+                          {formatCOP(settings.freeShippingThreshold).replace('$ ', '$')}
                         </span>
-                      </button>
-                    ))}
+                      </p>
+                    </div>
                   </div>
 
-                  <div className="pt-3">
-                    <button
-                      onClick={() => handleSelectCategory(null)}
-                      className="px-5 py-2.5 bg-[#B9788B] text-white text-xs font-semibold rounded-full hover:bg-[#a6687a] transition-all shadow-xs cursor-pointer"
-                    >
-                      Ver todos los {allSearchMatches.length} productos
-                    </button>
+                  <div className="h-full flex items-center gap-2 sm:gap-3 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-[#FFFDF9] border border-[#F4DFE6]/90">
+                    <div className="w-7 h-7 sm:w-8.5 sm:h-8.5 rounded-full bg-[#F7E5E9] flex items-center justify-center shrink-0 text-[#25D366]">
+                      <MessageCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-[11px] sm:text-xs font-semibold text-[#382A30] leading-tight truncate">
+                        Pedido por WhatsApp
+                      </h3>
+                      <p className="text-[10px] sm:text-[11px] text-[#382A30]/65 leading-tight mt-0.5 truncate">
+                        Atención rápida
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="h-full flex items-center gap-2 sm:gap-3 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-[#FFFDF9] border border-[#F4DFE6]/90">
+                    <div className="w-7 h-7 sm:w-8.5 sm:h-8.5 rounded-full bg-[#F7E5E9] flex items-center justify-center shrink-0 text-[#B9788B]">
+                      <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-[11px] sm:text-xs font-semibold text-[#382A30] leading-tight truncate">
+                        100% Original
+                      </h3>
+                      <p className="text-[10px] sm:text-[11px] text-[#382A30]/65 leading-tight mt-0.5 truncate">
+                        Fórmulas seguras
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="h-full flex items-center gap-2 sm:gap-3 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-[#FFFDF9] border border-[#F4DFE6]/90">
+                    <div className="w-7 h-7 sm:w-8.5 sm:h-8.5 rounded-full bg-[#F7E5E9] flex items-center justify-center shrink-0 text-[#B9788B]">
+                      <Gift className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-[11px] sm:text-xs font-semibold text-[#382A30] leading-tight truncate">
+                        Empaque de Regalo
+                      </h3>
+                      <p className="text-[10px] sm:text-[11px] text-[#382A30]/65 leading-tight mt-0.5 truncate">
+                        Cada pedido perfumado
+                      </p>
+                    </div>
                   </div>
                 </div>
-              ) : (
-                <div className="space-y-3 max-w-sm mx-auto">
-                  <h3 className="text-lg font-serif-brand font-semibold text-[#382A30]">
-                    No encontramos productos con ese criterio
-                  </h3>
-                  <p className="text-xs text-[#382A30]/60">
-                    Prueba seleccionando otra categoría o limpiando la barra de búsqueda.
-                  </p>
-                  <button
-                    onClick={() => {
-                      handleSelectCategory(null);
-                      setSearchQuery('');
-                      setOnlyFeatured(false);
-                      setSortBy('all');
-                    }}
-                    className="mt-2 px-5 py-2.5 bg-[#B9788B] text-white text-xs font-semibold rounded-full hover:bg-[#a6687a] cursor-pointer"
-                  >
-                    Ver todo el catálogo
-                  </button>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div
-              id="grid-productos"
-              key={activeCategory || 'all'}
-              className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-3.5 md:gap-4 lg:gap-4 animate-in fade-in slide-in-from-bottom-1 duration-300"
-            >
-              {sortedProducts.map((product) => (
-                <ProductCard
-                  key={product.id}
-                  product={product}
-                  onAddToCart={(p, shade) => handleAddToCart(p, 1, shade)}
-                  onQuickView={handleSelectProduct}
-                  isItemInCart={inCartProductIds.has(product.id)}
-                />
-              ))}
-            </div>
-          )}
+              </div>
+            </section>
 
-        </section>
+            {/* Strategic Homepage Brands Showcase Section */}
+            {!searchQuery && brands.length > 0 && (
+              <HomeBrandsShowcase
+                brands={brands}
+                onSelectBrand={handleNavigateBrand}
+                onNavigateBrands={handleNavigateBrands}
+              />
+            )}
 
+            {/* Full Interactive Catalog on Home */}
+            {renderCatalogSection()}
+          </>
+        )}
       </main>
 
-      {/* Mobile Floating Quick-Bag Bar (Only on phones when bag has items and no modal is open) */}
-      {cartCount > 0 && !isCartOpen && !isCheckoutOpen && !selectedProduct && !completedOrder && (
-        <div className="fixed bottom-5 left-3.5 right-18 z-40 sm:hidden animate-dulzara-pop">
+      {/* Mobile Floating Quick-Bag Bar */}
+      {cartCount > 0 &&
+        !isCartOpen &&
+        !isCheckoutOpen &&
+        !quickViewProduct &&
+        !completedOrder && (
+          <div className="fixed bottom-3.5 inset-x-3 z-40 sm:hidden animate-dulzara-pop">
+            <button
+              onClick={() => setIsCartOpen(true)}
+              className="w-full bg-[#382A30]/95 backdrop-blur-md text-[#FFFDF9] border border-[#E8BFCB]/30 rounded-full px-3.5 py-2.5 shadow-lg flex items-center justify-between gap-2 active:scale-98 transition-transform cursor-pointer"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="relative w-7 h-7 rounded-full bg-[#B9788B] flex items-center justify-center shrink-0">
+                  <ShoppingBag className="w-3.5 h-3.5 text-white" />
+                  <span className="absolute -top-1 -right-1 bg-white text-[#382A30] text-[9px] font-bold w-3.5 h-3.5 rounded-full flex items-center justify-center tabular-nums">
+                    {cartCount}
+                  </span>
+                </div>
+                <div className="text-left min-w-0">
+                  <span className="text-xs font-bold block leading-tight tabular-nums truncate">
+                    {formatCOP(cartSubtotal)}
+                  </span>
+                  <span className="text-[10px] text-[#E8BFCB] block leading-tight truncate">
+                    {cartSubtotal >= settings.freeShippingThreshold
+                      ? '¡Envío gratis desbloqueado! ✦'
+                      : `Faltan ${formatCOP(
+                          settings.freeShippingThreshold - cartSubtotal
+                        )} para envío gratis`}
+                  </span>
+                </div>
+              </div>
+              <span className="shrink-0 bg-[#B9788B] text-white text-[11px] font-semibold px-3 py-1 rounded-full">
+                Ver bolsa
+              </span>
+            </button>
+          </div>
+        )}
+
+      {/* Floating WhatsApp Quick Consultation Button (compact, non-obstructive, lifted above mobile Quick-Bag bar) */}
+      {!isCartOpen && !isCheckoutOpen && !quickViewProduct && !completedOrder && (
+        <div
+          className={`fixed right-3 sm:right-5 sm:bottom-5 z-30 transition-all duration-200 ${
+            cartCount > 0 ? 'bottom-[74px]' : 'bottom-3.5'
+          }`}
+        >
           <button
-            onClick={() => setIsCartOpen(true)}
-            className="w-full bg-[#382A30]/95 backdrop-blur-md text-[#FFFDF9] border border-[#E8BFCB]/30 rounded-full px-3.5 py-2.5 shadow-lg flex items-center justify-between gap-2 active:scale-98 transition-transform cursor-pointer"
+            onClick={handleOpenWhatsAppAdvice}
+            aria-label="Contactar por WhatsApp"
+            className="flex items-center justify-center gap-2 w-10 h-10 sm:w-auto sm:h-auto sm:px-3.5 sm:py-2.5 bg-[#25D366]/95 hover:bg-[#20ba5a] text-white rounded-full shadow-md hover:shadow-lg transition-all active:scale-95 text-xs font-semibold cursor-pointer"
           >
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="relative w-7 h-7 rounded-full bg-[#B9788B] flex items-center justify-center shrink-0">
-                <ShoppingBag className="w-3.5 h-3.5 text-white" />
-                <span className="absolute -top-1 -right-1 bg-white text-[#382A30] text-[9px] font-bold w-3.5 h-3.5 rounded-full flex items-center justify-center tabular-nums">
-                  {cartCount}
-                </span>
-              </div>
-              <div className="text-left min-w-0">
-                <span className="text-xs font-bold block leading-tight tabular-nums truncate">
-                  {formatCOP(cartSubtotal)}
-                </span>
-                <span className="text-[10px] text-[#E8BFCB] block leading-tight truncate">
-                  {cartSubtotal >= settings.freeShippingThreshold
-                    ? '¡Envío gratis desbloqueado! ✦'
-                    : `Faltan ${formatCOP(settings.freeShippingThreshold - cartSubtotal)} para envío gratis`}
-                </span>
-              </div>
-            </div>
-            <span className="shrink-0 bg-[#B9788B] text-white text-[11px] font-semibold px-3 py-1 rounded-full">
-              Ver bolsa
-            </span>
+            <MessageCircle className="w-4.5 h-4.5 sm:w-5 sm:h-5 fill-white text-[#25D366] shrink-0" />
+            <span className="hidden sm:inline">¿Dudas? Escríbenos</span>
           </button>
         </div>
       )}
-
-      {/* Floating WhatsApp Quick Consultation Button */}
-      <div className="fixed bottom-5 right-3.5 sm:bottom-6 sm:right-6 z-40">
-        <button
-          onClick={handleOpenWhatsAppAdvice}
-          aria-label="Contactar por WhatsApp"
-          className="flex items-center gap-2.5 px-3.5 py-3 sm:px-4 sm:py-3 bg-[#25D366] hover:bg-[#20ba5a] text-white rounded-full shadow-lg hover:shadow-xl transition-all active:scale-95 text-xs font-semibold cursor-pointer"
-        >
-          <MessageCircle className="w-5 h-5 fill-white text-[#25D366]" />
-          <span className="hidden sm:inline">¿Dudas? Escríbenos</span>
-        </button>
-      </div>
 
       {/* Footer */}
       <Footer
@@ -936,14 +1714,24 @@ export default function App() {
             setIsAdminLoginOpen(true);
           }
         }}
-        onFilterCategory={handleSelectCategory}
+        onFilterCategory={(cat) => handleSelectCategory(cat, null, { scrollTop: true })}
         availableCategories={availableCategories}
+        categories={categories}
+        brands={brands}
+        onNavigateCatalog={() => handleNavigateCatalog('')}
+        onNavigateCategories={handleNavigateCategories}
+        onNavigateBrands={handleNavigateBrands}
+        onSelectBrand={handleNavigateBrand}
       />
 
-      {/* Modals & Drawers */}
+      {/* Optional Desktop Quick-View Modal (does not overwrite standalone URLs) */}
       <ProductDetailModal
-        product={selectedProduct}
-        onClose={() => handleSelectProduct(null)}
+        product={quickViewProduct}
+        brand={quickViewProductBrand}
+        settings={settings}
+        onNavigateBrand={handleNavigateBrand}
+        onOpenFullPage={handleOpenProductPage}
+        onClose={() => setQuickViewProduct(null)}
         onAddToCart={handleAddToCart}
         whatsappNumber={settings.whatsappNumber}
       />
@@ -956,6 +1744,7 @@ export default function App() {
         onRemoveItem={handleRemoveFromCart}
         onProceedToCheckout={() => setIsCheckoutOpen(true)}
         freeShippingThreshold={settings.freeShippingThreshold}
+        settings={settings}
       />
 
       <CheckoutModal
@@ -984,7 +1773,6 @@ export default function App() {
           />
         </Suspense>
       )}
-
     </div>
   );
 }

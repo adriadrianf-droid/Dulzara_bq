@@ -7,18 +7,44 @@ import {
   deleteDoc,
   onSnapshot,
   writeBatch,
+  deleteField,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import {
   Product,
+  Brand,
+  CategoryItem,
+  SubcategoryItem,
+  OFFICIAL_CATEGORIES,
   Order,
   CustomerInfo,
   StoreSettings,
   OrderStatus,
   SelectedShade,
   ProductShade,
+  ProductSource,
+  SupplierAvailabilityStatus,
+  ProductInventoryRecord,
+  CatalogAvailability,
 } from '../types/store';
+import {
+  isCatalogProductAvailable,
+  isCatalogShadeAvailable,
+  getMaxOrderQuantity,
+  mapSupplierStatusToCatalogAvailability,
+  resolveOrderItemSource,
+  DEFAULT_IMMEDIATE_DELIVERY_ETA,
+  DEFAULT_ON_DEMAND_DELIVERY_ETA,
+  DEFAULT_MIXED_ORDER_DELIVERY_NOTE,
+} from '../utils/availability';
 import { INITIAL_PRODUCTS } from '../data/catalogSnapshot';
+import { authService } from './authService';
+
+export interface ProductInventoryInput {
+  source: ProductSource;
+  supplierStatus?: SupplierAvailabilityStatus;
+  supplierCost?: number;
+}
 
 export { INITIAL_PRODUCTS };
 
@@ -64,6 +90,9 @@ export const DEFAULT_SETTINGS: StoreSettings = {
   instagramHandle: '@dulzara_bq',
   contactEmail: 'contacto@dulzara.com',
   cityOrigin: 'Barranquilla Atlántico, Colombia',
+  immediateDeliveryEta: DEFAULT_IMMEDIATE_DELIVERY_ETA,
+  onDemandDeliveryEta: DEFAULT_ON_DEMAND_DELIVERY_ETA,
+  mixedOrderDeliveryNote: DEFAULT_MIXED_ORDER_DELIVERY_NOTE,
   ...DEFAULT_HERO_SETTINGS,
 };
 
@@ -87,6 +116,18 @@ export function normalizeStoreSettings(raw?: Partial<StoreSettings>): StoreSetti
     standardShippingCost: bqCost,
     barranquillaShippingCost: bqCost,
     soledadShippingCost: solCost,
+    immediateDeliveryEta:
+      typeof merged.immediateDeliveryEta === 'string' && merged.immediateDeliveryEta.trim()
+        ? merged.immediateDeliveryEta.trim()
+        : DEFAULT_IMMEDIATE_DELIVERY_ETA,
+    onDemandDeliveryEta:
+      typeof merged.onDemandDeliveryEta === 'string' && merged.onDemandDeliveryEta.trim()
+        ? merged.onDemandDeliveryEta.trim()
+        : DEFAULT_ON_DEMAND_DELIVERY_ETA,
+    mixedOrderDeliveryNote:
+      typeof merged.mixedOrderDeliveryNote === 'string' && merged.mixedOrderDeliveryNote.trim()
+        ? merged.mixedOrderDeliveryNote.trim()
+        : DEFAULT_MIXED_ORDER_DELIVERY_NOTE,
   };
 }
 
@@ -147,25 +188,254 @@ function sanitizeForFirestore<T>(value: T): T {
   return value;
 }
 
-function normalizeProductWithShades(p: Product): Product {
-  const hasShades = Array.isArray(p.shades) && p.shades.length > 0;
-  return {
-    ...p,
-    category: normalizeCategory(p.category),
-    variantType: p.variantType || 'tono',
-    stock: hasShades
-      ? computeProductStock(p.shades, p.stock)
-      : Math.max(0, Number(p.stock) || 0),
+function slugifyText(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+}
+
+function normalizeBrand(b: Brand): Brand {
+  const cleanName = String(b.name || '').trim();
+  const cleanSlug = slugifyText(b.slug || cleanName) || b.id;
+  const normalized: Brand = {
+    id: b.id,
+    name: cleanName,
+    slug: cleanSlug,
+    logoUrl: String(b.logoUrl || '').trim(),
+    createdAt: b.createdAt || new Date().toISOString(),
+    updatedAt: b.updatedAt || b.createdAt || new Date().toISOString(),
   };
+  if (b.description && String(b.description).trim()) {
+    normalized.description = String(b.description).trim();
+  }
+  return normalized;
+}
+
+function normalizeSubcategoryItem(sub: SubcategoryItem, index: number): SubcategoryItem {
+  const cleanName = String(sub.name || '').trim();
+  const cleanSlug = slugifyText(sub.slug || cleanName) || sub.id || `sub-${index + 1}`;
+  const normalized: SubcategoryItem = {
+    id: sub.id || `sub-${cleanSlug}`,
+    name: cleanName,
+    slug: cleanSlug,
+    order: typeof sub.order === 'number' && Number.isFinite(sub.order) ? Math.max(0, sub.order) : index,
+  };
+  if (sub.imageUrl && String(sub.imageUrl).trim()) {
+    normalized.imageUrl = String(sub.imageUrl).trim();
+  }
+  return normalized;
+}
+
+function normalizeCategoryItem(cat: CategoryItem, index: number): CategoryItem {
+  const cleanName = String(cat.name || '').trim();
+  const cleanSlug = slugifyText(cat.slug || cleanName) || cat.id || `cat-${index + 1}`;
+  const rawSubs = Array.isArray(cat.subcategories) ? cat.subcategories : [];
+  const normalizedSubs = rawSubs
+    .filter((s) => s && s.name && String(s.name).trim())
+    .map((s, idx) => normalizeSubcategoryItem(s, idx))
+    .sort((a, b) => a.order - b.order);
+
+  const normalized: CategoryItem = {
+    id: cat.id || `cat-${cleanSlug}`,
+    name: cleanName,
+    slug: cleanSlug,
+    order: typeof cat.order === 'number' && Number.isFinite(cat.order) ? Math.max(0, cat.order) : index,
+    subcategories: normalizedSubs,
+    createdAt: cat.createdAt || new Date().toISOString(),
+    updatedAt: cat.updatedAt || cat.createdAt || new Date().toISOString(),
+  };
+  if (cat.description && String(cat.description).trim()) {
+    normalized.description = String(cat.description).trim();
+  }
+  if (cat.imageUrl && String(cat.imageUrl).trim()) {
+    normalized.imageUrl = String(cat.imageUrl).trim();
+  }
+  return normalized;
+}
+
+function buildFallbackDefaultCategories(products: Product[]): CategoryItem[] {
+  const seenLower = new Set<string>();
+  const names: string[] = [];
+
+  for (const official of OFFICIAL_CATEGORIES) {
+    const trimmed = official.trim();
+    const key = trimmed.toLowerCase();
+    if (trimmed && !seenLower.has(key)) {
+      seenLower.add(key);
+      names.push(trimmed);
+    }
+  }
+
+  for (const prod of products) {
+    const trimmed = String(prod.category || '').trim();
+    const key = trimmed.toLowerCase();
+    if (trimmed && trimmed !== 'General' && !seenLower.has(key)) {
+      seenLower.add(key);
+      names.push(trimmed);
+    }
+  }
+
+  const now = new Date().toISOString();
+  return names.map((name, idx) => {
+    const slug = slugifyText(name) || `categoria-${idx + 1}`;
+    return {
+      id: `cat-${slug}`,
+      name,
+      slug,
+      order: idx,
+      subcategories: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+  });
+}
+
+function cleanGalleryImages(images?: string[], mainImageUrl?: string): string[] | undefined {
+  if (!Array.isArray(images)) return undefined;
+  const mainTrimmed = String(mainImageUrl || '').trim();
+  const seen = new Set<string>();
+  if (mainTrimmed) seen.add(mainTrimmed);
+  const result: string[] = [];
+  for (const img of images) {
+    const trimmed = String(img || '').trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+      if (result.length >= 5) break;
+    }
+  }
+  return result.length > 0 ? result : undefined;
+}
+
+function stripPrivateInventoryFields<T extends Record<string, unknown>>(obj: T): T {
+  const cleaned = { ...obj };
+  delete cleaned.source;
+  delete cleaned.supplierStatus;
+  delete cleaned.supplierCost;
+  delete cleaned.supplierName;
+  delete cleaned.physicalStockBackup;
+  return cleaned;
+}
+
+function normalizeProductWithShades(p: Product): Product {
+  const safeBase = stripPrivateInventoryFields(p as unknown as Record<string, unknown>) as unknown as Product;
+  const hasShades = Array.isArray(safeBase.shades) && safeBase.shades.length > 0;
+  const isRecognized = Boolean(safeBase.isRecognizedBrand && safeBase.brandId);
+  const availability: CatalogAvailability | undefined =
+    safeBase.catalogAvailability === 'available' ||
+    safeBase.catalogAvailability === 'unavailable' ||
+    safeBase.catalogAvailability === 'in_stock'
+      ? safeBase.catalogAvailability
+      : undefined;
+
+  const isNonPhysicalMode = availability === 'available' || availability === 'unavailable';
+  const cleanedGallery = cleanGalleryImages(safeBase.galleryImages, safeBase.imageUrl);
+  const normalized: Product = {
+    ...safeBase,
+    category: normalizeCategory(safeBase.category),
+    variantType: safeBase.variantType || 'tono',
+    isRecognizedBrand: isRecognized,
+    ...(availability ? { catalogAvailability: availability } : {}),
+    stock: isNonPhysicalMode
+      ? 0
+      : hasShades
+      ? computeProductStock(safeBase.shades, safeBase.stock)
+      : Math.max(0, Number(safeBase.stock) || 0),
+  };
+  if (isRecognized && safeBase.brandId) {
+    normalized.brandId = safeBase.brandId;
+  } else {
+    delete normalized.brandId;
+  }
+  if (safeBase.categoryId && String(safeBase.categoryId).trim()) {
+    normalized.categoryId = String(safeBase.categoryId).trim();
+  } else {
+    delete normalized.categoryId;
+  }
+  if (safeBase.subcategory && String(safeBase.subcategory).trim()) {
+    normalized.subcategory = String(safeBase.subcategory).trim();
+  } else {
+    delete normalized.subcategory;
+  }
+  if (safeBase.subcategoryId && String(safeBase.subcategoryId).trim()) {
+    normalized.subcategoryId = String(safeBase.subcategoryId).trim();
+  } else {
+    delete normalized.subcategoryId;
+  }
+  if (cleanedGallery) {
+    normalized.galleryImages = cleanedGallery;
+  } else {
+    delete normalized.galleryImages;
+  }
+  return normalized;
+}
+
+function normalizeInventoryRecord(
+  productId: string,
+  raw?: Partial<ProductInventoryRecord>
+): ProductInventoryRecord {
+  const source: ProductSource =
+    raw?.source === 'la_cosmetics' ? 'la_cosmetics' : 'nuestro_stock';
+  const record: ProductInventoryRecord = {
+    productId,
+    source,
+    updatedAt: raw?.updatedAt || new Date().toISOString(),
+  };
+
+  if (source === 'la_cosmetics') {
+    record.supplierStatus =
+      raw?.supplierStatus === 'agotado_temporal' ||
+      raw?.supplierStatus === 'pendiente_confirmacion' ||
+      raw?.supplierStatus === 'disponible'
+        ? raw.supplierStatus
+        : 'disponible';
+    if (
+      typeof raw?.supplierCost === 'number' &&
+      Number.isFinite(raw.supplierCost) &&
+      raw.supplierCost >= 0
+    ) {
+      record.supplierCost = Math.round(raw.supplierCost);
+    }
+    if (
+      typeof raw?.physicalStockBackup === 'number' &&
+      Number.isFinite(raw.physicalStockBackup) &&
+      raw.physicalStockBackup >= 0
+    ) {
+      record.physicalStockBackup = Math.round(raw.physicalStockBackup);
+    }
+  } else if (
+    typeof raw?.supplierCost === 'number' &&
+    Number.isFinite(raw.supplierCost) &&
+    raw.supplierCost >= 0
+  ) {
+    record.supplierCost = Math.round(raw.supplierCost);
+  }
+
+  return record;
 }
 
 class StoreService {
   private cachedProducts: Product[] = [];
+  private cachedBrands: Brand[] = [];
+  private hasLoadedBrands = false;
+  private cachedCategories: CategoryItem[] = [];
+  private hasFirestoreCategories = false;
+  private hasLoadedCategories = false;
+  // Admin-only private inventory map — kept strictly in memory for authenticated admin sessions
+  private cachedInventory: Record<string, ProductInventoryRecord> = {};
   private cachedOrders: Order[] = [];
   private cachedSettings: StoreSettings = { ...DEFAULT_SETTINGS };
   private productListeners: ((products: Product[]) => void)[] = [];
+  private brandListeners: ((brands: Brand[]) => void)[] = [];
+  private categoryListeners: ((categories: CategoryItem[]) => void)[] = [];
+  private inventoryListeners: ((inventory: Record<string, ProductInventoryRecord>) => void)[] = [];
   private orderListeners: ((orders: Order[]) => void)[] = [];
   private settingsListeners: ((settings: StoreSettings) => void)[] = [];
+  private ordersUnsubscribe: (() => void) | null = null;
+  private inventoryUnsubscribe: (() => void) | null = null;
   private isInitialized = false;
 
   constructor() {
@@ -221,17 +491,42 @@ class StoreService {
       this.cachedProducts = INITIAL_PRODUCTS.map((p) => normalizeProductWithShades(p));
     }
 
-    // 3. Orders
+    // 3. Orders — strictly admin-only; never loaded into public shopper sessions
+    this.cachedOrders = [];
+    this.cachedInventory = {};
+
+    // 4. Brands (only authentic brands saved from Admin Panel)
     try {
-      const storedOrders = localStorage.getItem('dulzara_orders_v1');
-      if (storedOrders) {
-        const parsed = JSON.parse(storedOrders);
+      const storedBrands = localStorage.getItem('dulzara_brands_v1');
+      if (storedBrands) {
+        const parsed = JSON.parse(storedBrands);
         if (Array.isArray(parsed)) {
-          this.cachedOrders = parsed;
+          this.cachedBrands = parsed
+            .filter((b: Brand) => b && b.id && b.name)
+            .map((b: Brand) => normalizeBrand(b))
+            .sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
         }
       }
     } catch {
-      this.cachedOrders = [];
+      this.cachedBrands = [];
+    }
+
+    // 5. Categories (custom categories persisted in Firestore)
+    try {
+      const storedCategories = localStorage.getItem('dulzara_categories_v1');
+      if (storedCategories) {
+        const parsed = JSON.parse(storedCategories);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          this.cachedCategories = parsed
+            .filter((c: CategoryItem) => c && c.id && c.name)
+            .map((c: CategoryItem, idx: number) => normalizeCategoryItem(c, idx))
+            .sort((a, b) => a.order - b.order);
+          this.hasFirestoreCategories = true;
+        }
+      }
+    } catch {
+      this.cachedCategories = [];
+      this.hasFirestoreCategories = false;
     }
   }
 
@@ -240,6 +535,26 @@ class StoreService {
       localStorage.setItem('dulzara_products_v1', JSON.stringify(this.cachedProducts));
     } catch (e) {
       console.warn('Could not save products to localStorage (Firestore remains source of truth):', e);
+    }
+  }
+
+  private saveBrandsToLocalStorage() {
+    try {
+      localStorage.setItem('dulzara_brands_v1', JSON.stringify(this.cachedBrands));
+    } catch (e) {
+      console.warn('Could not save brands to localStorage (Firestore remains source of truth):', e);
+    }
+  }
+
+  private saveCategoriesToLocalStorage() {
+    try {
+      if (this.hasFirestoreCategories && this.cachedCategories.length > 0) {
+        localStorage.setItem('dulzara_categories_v1', JSON.stringify(this.cachedCategories));
+      } else {
+        localStorage.removeItem('dulzara_categories_v1');
+      }
+    } catch (e) {
+      console.warn('Could not save categories to localStorage (Firestore remains source of truth):', e);
     }
   }
 
@@ -281,6 +596,9 @@ class StoreService {
           this.cachedProducts = list;
           this.saveProductsToLocalStorage();
           this.notifyProductListeners();
+          if (!this.hasFirestoreCategories) {
+            this.notifyCategoryListeners();
+          }
         },
         (error) => {
           console.warn('Realtime products listener notice (operating in local resilience mode):', error);
@@ -290,29 +608,76 @@ class StoreService {
       console.warn('Could not establish realtime product listener:', e);
     }
 
-    // Subscribe to /orders
+    // Subscribe to /brands
     try {
-      const ordersRef = collection(db, 'orders');
+      const brandsRef = collection(db, 'brands');
       onSnapshot(
-        ordersRef,
+        brandsRef,
         (snapshot) => {
-          const list: Order[] = [];
+          const list: Brand[] = [];
           snapshot.forEach((docSnap) => {
-            list.push(docSnap.data() as Order);
+            const rawBrand = docSnap.data() as Brand;
+            if (rawBrand && rawBrand.id && rawBrand.name) {
+              list.push(normalizeBrand(rawBrand));
+            }
           });
-          // Sort by creation date descending
-          list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-          this.cachedOrders = list;
-          this.saveOrdersToLocalStorage();
-          this.notifyOrderListeners();
+          list.sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
+          this.cachedBrands = list;
+          this.hasLoadedBrands = true;
+          this.saveBrandsToLocalStorage();
+          this.notifyBrandListeners();
         },
         (error) => {
-          console.warn('Orders listener notice:', error);
+          console.warn('Realtime brands listener notice:', error);
+          this.hasLoadedBrands = true;
+          this.notifyBrandListeners();
         }
       );
     } catch (e) {
-      console.warn('Orders listener notice:', e);
+      console.warn('Could not establish realtime brands listener:', e);
+      this.hasLoadedBrands = true;
     }
+
+    // Subscribe to /categories
+    try {
+      const categoriesRef = collection(db, 'categories');
+      onSnapshot(
+        categoriesRef,
+        (snapshot) => {
+          const list: CategoryItem[] = [];
+          snapshot.forEach((docSnap) => {
+            const rawCat = docSnap.data() as CategoryItem;
+            if (rawCat && rawCat.id && rawCat.name) {
+              list.push(normalizeCategoryItem(rawCat, list.length));
+            }
+          });
+          list.sort((a, b) => a.order - b.order);
+          this.cachedCategories = list;
+          this.hasFirestoreCategories = list.length > 0;
+          this.hasLoadedCategories = true;
+          this.saveCategoriesToLocalStorage();
+          this.notifyCategoryListeners();
+        },
+        (error) => {
+          console.warn('Realtime categories listener notice:', error);
+          this.hasLoadedCategories = true;
+          this.notifyCategoryListeners();
+        }
+      );
+    } catch (e) {
+      console.warn('Could not establish realtime categories listener:', e);
+      this.hasLoadedCategories = true;
+    }
+
+    // Subscribe to private admin-only collections (/product_inventory and /orders)
+    // strictly when an authenticated administrator session is active.
+    authService.onAuthChanged((adminUser) => {
+      if (adminUser) {
+        this.attachAdminRealtimeListeners();
+      } else {
+        this.detachAdminRealtimeListeners();
+      }
+    });
 
     // Subscribe to /settings/store
     try {
@@ -338,6 +703,72 @@ class StoreService {
     } catch (e) {
       console.warn('Settings listener notice:', e);
     }
+  }
+
+  private attachAdminRealtimeListeners() {
+    if (!this.inventoryUnsubscribe) {
+      try {
+        const invRef = collection(db, 'product_inventory');
+        this.inventoryUnsubscribe = onSnapshot(
+          invRef,
+          (snapshot) => {
+            const nextMap: Record<string, ProductInventoryRecord> = {};
+            snapshot.forEach((docSnap) => {
+              const raw = docSnap.data() as Partial<ProductInventoryRecord>;
+              const pid = raw.productId || docSnap.id;
+              if (pid) {
+                nextMap[pid] = normalizeInventoryRecord(pid, raw);
+              }
+            });
+            this.cachedInventory = nextMap;
+            this.notifyInventoryListeners();
+          },
+          (error) => {
+            console.warn('Private inventory listener notice:', error);
+          }
+        );
+      } catch (e) {
+        console.warn('Private inventory listener notice:', e);
+      }
+    }
+
+    if (!this.ordersUnsubscribe) {
+      try {
+        const ordersRef = collection(db, 'orders');
+        this.ordersUnsubscribe = onSnapshot(
+          ordersRef,
+          (snapshot) => {
+            const list: Order[] = [];
+            snapshot.forEach((docSnap) => {
+              list.push(docSnap.data() as Order);
+            });
+            list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+            this.cachedOrders = list;
+            this.notifyOrderListeners();
+          },
+          (error) => {
+            console.warn('Orders listener notice:', error);
+          }
+        );
+      } catch (e) {
+        console.warn('Orders listener notice:', e);
+      }
+    }
+  }
+
+  private detachAdminRealtimeListeners() {
+    if (this.inventoryUnsubscribe) {
+      this.inventoryUnsubscribe();
+      this.inventoryUnsubscribe = null;
+    }
+    if (this.ordersUnsubscribe) {
+      this.ordersUnsubscribe();
+      this.ordersUnsubscribe = null;
+    }
+    this.cachedInventory = {};
+    this.cachedOrders = [];
+    this.notifyInventoryListeners();
+    this.notifyOrderListeners();
   }
 
   async seedCatalogToFirestore(): Promise<void> {
@@ -370,6 +801,32 @@ class StoreService {
     }
   }
 
+  private notifyBrandListeners() {
+    for (const listener of this.brandListeners) {
+      listener(this.cachedBrands);
+    }
+  }
+
+  private getEffectiveCategories(): CategoryItem[] {
+    if (this.hasFirestoreCategories && this.cachedCategories.length > 0) {
+      return [...this.cachedCategories].sort((a, b) => a.order - b.order);
+    }
+    return buildFallbackDefaultCategories(this.cachedProducts);
+  }
+
+  private notifyCategoryListeners() {
+    const effective = this.getEffectiveCategories();
+    for (const listener of this.categoryListeners) {
+      listener(effective);
+    }
+  }
+
+  private notifyInventoryListeners() {
+    for (const listener of this.inventoryListeners) {
+      listener(this.cachedInventory);
+    }
+  }
+
   private notifyOrderListeners() {
     for (const listener of this.orderListeners) {
       listener(this.cachedOrders);
@@ -387,6 +844,32 @@ class StoreService {
     callback(this.cachedProducts);
     return () => {
       this.productListeners = this.productListeners.filter((l) => l !== callback);
+    };
+  }
+
+  onBrandsChange(callback: (brands: Brand[]) => void): () => void {
+    this.brandListeners.push(callback);
+    callback(this.cachedBrands);
+    return () => {
+      this.brandListeners = this.brandListeners.filter((l) => l !== callback);
+    };
+  }
+
+  onCategoriesChange(callback: (categories: CategoryItem[]) => void): () => void {
+    this.categoryListeners.push(callback);
+    callback(this.getEffectiveCategories());
+    return () => {
+      this.categoryListeners = this.categoryListeners.filter((l) => l !== callback);
+    };
+  }
+
+  onInventoryChange(
+    callback: (inventory: Record<string, ProductInventoryRecord>) => void
+  ): () => void {
+    this.inventoryListeners.push(callback);
+    callback(this.cachedInventory);
+    return () => {
+      this.inventoryListeners = this.inventoryListeners.filter((l) => l !== callback);
     };
   }
 
@@ -414,7 +897,1370 @@ class StoreService {
     return this.cachedProducts.find((p) => p.id === id);
   }
 
-  async addProduct(productData: Omit<Product, 'id' | 'createdAt' | 'updatedAt' | 'slug'>): Promise<Product> {
+  getBrands(): Brand[] {
+    return this.cachedBrands;
+  }
+
+  getBrandById(id: string): Brand | undefined {
+    return this.cachedBrands.find((b) => b.id === id);
+  }
+
+  getHasLoadedBrands(): boolean {
+    return this.hasLoadedBrands;
+  }
+
+  getCategories(): CategoryItem[] {
+    return this.getEffectiveCategories();
+  }
+
+  getCategoryById(id: string): CategoryItem | undefined {
+    return this.getEffectiveCategories().find((c) => c.id === id);
+  }
+
+  getHasLoadedCategories(): boolean {
+    return this.hasLoadedCategories;
+  }
+
+  getInventoryMap(): Record<string, ProductInventoryRecord> {
+    return this.cachedInventory;
+  }
+
+  /**
+   * Returns the admin inventory record for a product, defaulting safely to 'nuestro_stock'
+   * for all legacy/existing products that do not yet have a /product_inventory doc.
+   */
+  getProductInventory(productId: string): ProductInventoryRecord {
+    const existing = this.cachedInventory[productId];
+    if (existing) return existing;
+    return {
+      productId,
+      source: 'nuestro_stock',
+      updatedAt: '',
+    };
+  }
+
+  private ensureAdminAuthorized() {
+    if (!authService.getCurrentUser()) {
+      throw new Error('Solo administradores autorizados pueden realizar esta operación.');
+    }
+  }
+
+  private formatFirestoreAdminError(error: unknown, fallbackMessage: string): Error {
+    const code = (error as { code?: string })?.code;
+    if (code === 'permission-denied') {
+      return new Error(
+        'No tienes permisos de escritura en Firebase con la sesión actual. Inicia sesión con Google desde el panel administrativo para gestionar marcas.'
+      );
+    }
+    if (error instanceof Error && error.message) {
+      return error;
+    }
+    return new Error(fallbackMessage);
+  }
+
+  private buildUniqueBrandSlug(name: string, excludeBrandId?: string): string {
+    const base = slugifyText(name) || 'marca';
+    const existingSlugs = new Set(
+      this.cachedBrands
+        .filter((b) => b.id !== excludeBrandId)
+        .map((b) => b.slug.toLowerCase())
+    );
+    if (!existingSlugs.has(base)) return base;
+    let suffix = 2;
+    while (existingSlugs.has(`${base}-${suffix}`)) {
+      suffix += 1;
+    }
+    return `${base}-${suffix}`;
+  }
+
+  async addBrand(brandData: {
+    name: string;
+    logoUrl: string;
+    description?: string;
+  }): Promise<Brand> {
+    this.ensureAdminAuthorized();
+
+    const cleanName = brandData.name.trim();
+    const cleanLogo = brandData.logoUrl.trim();
+    const cleanDesc = brandData.description?.trim() || '';
+
+    if (!cleanName) {
+      throw new Error('El nombre de la marca es obligatorio.');
+    }
+    if (!cleanLogo) {
+      throw new Error('Debes cargar el logotipo de la marca.');
+    }
+    if (cleanLogo.length > 290000) {
+      throw new Error('El logotipo es demasiado pesado. Por favor sube una imagen más liviana.');
+    }
+
+    const id = `brand-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`;
+    const slug = this.buildUniqueBrandSlug(cleanName);
+    const now = new Date().toISOString();
+
+    const newBrand: Brand = sanitizeForFirestore({
+      id,
+      name: cleanName,
+      slug,
+      logoUrl: cleanLogo,
+      ...(cleanDesc ? { description: cleanDesc } : {}),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    try {
+      await setDoc(doc(db, 'brands', id), newBrand);
+    } catch (error) {
+      throw this.formatFirestoreAdminError(error, 'No se pudo guardar la marca en la base de datos.');
+    }
+
+    this.cachedBrands = [...this.cachedBrands.filter((b) => b.id !== id), newBrand].sort((a, b) =>
+      a.name.localeCompare(b.name, 'es', { sensitivity: 'base' })
+    );
+    this.hasLoadedBrands = true;
+    this.saveBrandsToLocalStorage();
+    this.notifyBrandListeners();
+
+    return newBrand;
+  }
+
+  async updateBrand(
+    id: string,
+    updates: { name?: string; logoUrl?: string; description?: string }
+  ): Promise<Brand> {
+    this.ensureAdminAuthorized();
+
+    const current = this.getBrandById(id);
+    if (!current) {
+      throw new Error('La marca seleccionada no existe.');
+    }
+
+    const nextName = updates.name !== undefined ? updates.name.trim() : current.name;
+    const nextLogo = updates.logoUrl !== undefined ? updates.logoUrl.trim() : current.logoUrl;
+    const nextDesc =
+      updates.description !== undefined
+        ? updates.description.trim()
+        : current.description || '';
+
+    if (!nextName) {
+      throw new Error('El nombre de la marca no puede quedar vacío.');
+    }
+    if (!nextLogo) {
+      throw new Error('El logotipo de la marca es obligatorio.');
+    }
+    if (nextLogo.length > 290000) {
+      throw new Error('El logotipo es demasiado pesado. Por favor sube una imagen más liviana.');
+    }
+
+    const nextSlug =
+      nextName.toLowerCase() !== current.name.toLowerCase()
+        ? this.buildUniqueBrandSlug(nextName, id)
+        : current.slug || this.buildUniqueBrandSlug(nextName, id);
+
+    const updatedBrand: Brand = sanitizeForFirestore({
+      id: current.id,
+      name: nextName,
+      slug: nextSlug,
+      logoUrl: nextLogo,
+      ...(nextDesc ? { description: nextDesc } : {}),
+      createdAt: current.createdAt,
+      updatedAt: new Date().toISOString(),
+    });
+
+    try {
+      await setDoc(doc(db, 'brands', id), updatedBrand);
+    } catch (error) {
+      throw this.formatFirestoreAdminError(error, 'No se pudo actualizar la marca en la base de datos.');
+    }
+
+    this.cachedBrands = this.cachedBrands
+      .map((b) => (b.id === id ? updatedBrand : b))
+      .sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
+    this.saveBrandsToLocalStorage();
+    this.notifyBrandListeners();
+
+    return updatedBrand;
+  }
+
+  /**
+   * Deletes a brand and safely unlinks all associated products without deleting any product
+   * from the general catalog.
+   */
+  async deleteBrand(id: string): Promise<{ unlinkedCount: number }> {
+    this.ensureAdminAuthorized();
+
+    const now = new Date().toISOString();
+    const linkedProducts = this.cachedProducts.filter((p) => p.brandId === id);
+
+    try {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < linkedProducts.length; i += CHUNK_SIZE) {
+        const chunk = linkedProducts.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const prod of chunk) {
+          batch.update(doc(db, 'products', prod.id), {
+            isRecognizedBrand: false,
+            brandId: deleteField(),
+            updatedAt: now,
+          });
+        }
+        await batch.commit();
+      }
+      await deleteDoc(doc(db, 'brands', id));
+    } catch (error) {
+      throw this.formatFirestoreAdminError(error, 'No se pudo eliminar la marca en la base de datos.');
+    }
+
+    if (linkedProducts.length > 0) {
+      const linkedSet = new Set(linkedProducts.map((p) => p.id));
+      this.cachedProducts = this.cachedProducts.map((p) => {
+        if (!linkedSet.has(p.id)) return p;
+        const copy: Product = {
+          ...p,
+          isRecognizedBrand: false,
+          updatedAt: now,
+        };
+        delete copy.brandId;
+        return copy;
+      });
+      this.saveProductsToLocalStorage();
+      this.notifyProductListeners();
+    }
+
+    this.cachedBrands = this.cachedBrands.filter((b) => b.id !== id);
+    this.saveBrandsToLocalStorage();
+    this.notifyBrandListeners();
+
+    return { unlinkedCount: linkedProducts.length };
+  }
+
+  /**
+   * Associates multiple catalog products with a brand using the same product record
+   * (no duplication of prices, inventory, or catalog entries).
+   */
+  async assignProductsToBrand(brandId: string, productIds: string[]): Promise<number> {
+    this.ensureAdminAuthorized();
+
+    const brand = this.getBrandById(brandId);
+    if (!brand) {
+      throw new Error('La marca seleccionada no existe.');
+    }
+
+    const uniqueIds = Array.from(new Set(productIds)).filter((pid) =>
+      this.cachedProducts.some((p) => p.id === pid)
+    );
+    if (uniqueIds.length === 0) return 0;
+
+    const now = new Date().toISOString();
+
+    try {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const pid of chunk) {
+          batch.set(
+            doc(db, 'products', pid),
+            {
+              isRecognizedBrand: true,
+              brandId,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      throw this.formatFirestoreAdminError(error, 'No se pudieron asociar los productos a la marca.');
+    }
+
+    const idSet = new Set(uniqueIds);
+    this.cachedProducts = this.cachedProducts.map((p) =>
+      idSet.has(p.id)
+        ? {
+            ...p,
+            isRecognizedBrand: true,
+            brandId,
+            updatedAt: now,
+          }
+        : p
+    );
+    this.saveProductsToLocalStorage();
+    this.notifyProductListeners();
+
+    return uniqueIds.length;
+  }
+
+  /**
+   * Unlinks multiple products from a brand without deleting them from the general catalog.
+   */
+  async unlinkProductsFromBrand(productIds: string[], brandId?: string): Promise<number> {
+    this.ensureAdminAuthorized();
+
+    const uniqueIds = Array.from(new Set(productIds)).filter((pid) => {
+      const prod = this.cachedProducts.find((p) => p.id === pid);
+      if (!prod) return false;
+      if (brandId && prod.brandId !== brandId) return false;
+      return true;
+    });
+    if (uniqueIds.length === 0) return 0;
+
+    const now = new Date().toISOString();
+
+    try {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const pid of chunk) {
+          batch.update(doc(db, 'products', pid), {
+            isRecognizedBrand: false,
+            brandId: deleteField(),
+            updatedAt: now,
+          });
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      throw this.formatFirestoreAdminError(error, 'No se pudieron desvincular los productos de la marca.');
+    }
+
+    const idSet = new Set(uniqueIds);
+    this.cachedProducts = this.cachedProducts.map((p) => {
+      if (!idSet.has(p.id)) return p;
+      const copy: Product = {
+        ...p,
+        isRecognizedBrand: false,
+        updatedAt: now,
+      };
+      delete copy.brandId;
+      return copy;
+    });
+    this.saveProductsToLocalStorage();
+    this.notifyProductListeners();
+
+    return uniqueIds.length;
+  }
+
+  // =========================================================================
+  // DYNAMIC CATEGORIES & SUBCATEGORIES MANAGEMENT
+  // =========================================================================
+
+  private buildUniqueCategorySlug(name: string, excludeCategoryId?: string): string {
+    const base = slugifyText(name) || 'categoria';
+    const existingSlugs = new Set(
+      this.getEffectiveCategories()
+        .filter((c) => c.id !== excludeCategoryId)
+        .map((c) => c.slug.toLowerCase())
+    );
+    if (!existingSlugs.has(base)) return base;
+    let suffix = 2;
+    while (existingSlugs.has(`${base}-${suffix}`)) {
+      suffix += 1;
+    }
+    return `${base}-${suffix}`;
+  }
+
+  private buildUniqueSubcategorySlug(
+    category: CategoryItem,
+    name: string,
+    excludeSubId?: string
+  ): string {
+    const base = slugifyText(name) || 'subcategoria';
+    const existingSlugs = new Set(
+      (category.subcategories || [])
+        .filter((s) => s.id !== excludeSubId)
+        .map((s) => s.slug.toLowerCase())
+    );
+    if (!existingSlugs.has(base)) return base;
+    let suffix = 2;
+    while (existingSlugs.has(`${base}-${suffix}`)) {
+      suffix += 1;
+    }
+    return `${base}-${suffix}`;
+  }
+
+  /**
+   * Ensures existing fallback categories are materialized into Firestore /categories
+   * before the first admin category mutation so current categories are preserved intact.
+   */
+  private async ensureCategoriesPersisted(): Promise<CategoryItem[]> {
+    if (this.hasFirestoreCategories && this.cachedCategories.length > 0) {
+      return [...this.cachedCategories].sort((a, b) => a.order - b.order);
+    }
+
+    const defaults = buildFallbackDefaultCategories(this.cachedProducts);
+    if (defaults.length === 0) return [];
+
+    try {
+      const batch = writeBatch(db);
+      for (const cat of defaults) {
+        batch.set(doc(db, 'categories', cat.id), sanitizeForFirestore(cat));
+      }
+      await batch.commit();
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudieron inicializar las categorías en la base de datos.'
+      );
+    }
+
+    this.cachedCategories = defaults;
+    this.hasFirestoreCategories = true;
+    this.saveCategoriesToLocalStorage();
+    return [...defaults];
+  }
+
+  async addCategory(data: {
+    name: string;
+    description?: string;
+    imageUrl?: string;
+  }): Promise<CategoryItem> {
+    this.ensureAdminAuthorized();
+
+    const cleanName = data.name.trim();
+    const cleanDesc = data.description?.trim() || '';
+    const cleanImg = data.imageUrl?.trim() || '';
+
+    if (!cleanName) {
+      throw new Error('El nombre de la categoría es obligatorio.');
+    }
+    if (cleanImg.length > 290000) {
+      throw new Error('La imagen de la categoría es demasiado pesada. Sube una imagen más liviana.');
+    }
+
+    const existing = await this.ensureCategoriesPersisted();
+    const duplicate = existing.find(
+      (c) => c.name.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    if (duplicate) {
+      throw new Error(`Ya existe una categoría llamada "${duplicate.name}".`);
+    }
+
+    const id = `cat-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`;
+    const slug = this.buildUniqueCategorySlug(cleanName);
+    const maxOrder = existing.reduce((max, c) => Math.max(max, c.order), -1);
+    const now = new Date().toISOString();
+
+    const newCategory: CategoryItem = sanitizeForFirestore({
+      id,
+      name: cleanName,
+      slug,
+      order: maxOrder + 1,
+      ...(cleanDesc ? { description: cleanDesc } : {}),
+      ...(cleanImg ? { imageUrl: cleanImg } : {}),
+      subcategories: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    try {
+      await setDoc(doc(db, 'categories', id), newCategory);
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo crear la categoría en la base de datos.'
+      );
+    }
+
+    this.cachedCategories = [...existing, newCategory].sort((a, b) => a.order - b.order);
+    this.hasFirestoreCategories = true;
+    this.saveCategoriesToLocalStorage();
+    this.notifyCategoryListeners();
+
+    return newCategory;
+  }
+
+  async updateCategory(
+    id: string,
+    updates: { name?: string; description?: string; imageUrl?: string }
+  ): Promise<CategoryItem> {
+    this.ensureAdminAuthorized();
+    const existing = await this.ensureCategoriesPersisted();
+    const current = existing.find((c) => c.id === id);
+    if (!current) {
+      throw new Error('La categoría seleccionada no existe.');
+    }
+
+    const nextName = updates.name !== undefined ? updates.name.trim() : current.name;
+    const nextDesc =
+      updates.description !== undefined
+        ? updates.description.trim()
+        : current.description || '';
+    const nextImg =
+      updates.imageUrl !== undefined ? updates.imageUrl.trim() : current.imageUrl || '';
+
+    if (!nextName) {
+      throw new Error('El nombre de la categoría no puede quedar vacío.');
+    }
+    if (nextImg.length > 290000) {
+      throw new Error('La imagen de la categoría es demasiado pesada. Sube una imagen más liviana.');
+    }
+
+    const duplicate = existing.find(
+      (c) => c.id !== id && c.name.trim().toLowerCase() === nextName.toLowerCase()
+    );
+    if (duplicate) {
+      throw new Error(`Ya existe otra categoría llamada "${duplicate.name}".`);
+    }
+
+    const nameChanged = nextName !== current.name;
+    const nextSlug =
+      nextName.toLowerCase() !== current.name.toLowerCase()
+        ? this.buildUniqueCategorySlug(nextName, id)
+        : current.slug;
+    const now = new Date().toISOString();
+
+    const updatedCategory: CategoryItem = sanitizeForFirestore({
+      id: current.id,
+      name: nextName,
+      slug: nextSlug,
+      order: current.order,
+      ...(nextDesc ? { description: nextDesc } : {}),
+      ...(nextImg ? { imageUrl: nextImg } : {}),
+      subcategories: current.subcategories || [],
+      createdAt: current.createdAt,
+      updatedAt: now,
+    });
+
+    const affectedProducts = nameChanged
+      ? this.cachedProducts.filter(
+          (p) =>
+            p.categoryId === id ||
+            p.category.trim().toLowerCase() === current.name.trim().toLowerCase()
+        )
+      : [];
+
+    try {
+      await setDoc(doc(db, 'categories', id), updatedCategory);
+      if (affectedProducts.length > 0) {
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < affectedProducts.length; i += CHUNK_SIZE) {
+          const chunk = affectedProducts.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+          for (const prod of chunk) {
+            batch.set(
+              doc(db, 'products', prod.id),
+              {
+                category: nextName,
+                categoryId: id,
+                updatedAt: now,
+              },
+              { merge: true }
+            );
+          }
+          await batch.commit();
+        }
+      }
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo actualizar la categoría en la base de datos.'
+      );
+    }
+
+    if (affectedProducts.length > 0) {
+      const affectedSet = new Set(affectedProducts.map((p) => p.id));
+      this.cachedProducts = this.cachedProducts.map((p) =>
+        affectedSet.has(p.id)
+          ? { ...p, category: nextName, categoryId: id, updatedAt: now }
+          : p
+      );
+      this.saveProductsToLocalStorage();
+      this.notifyProductListeners();
+    }
+
+    this.cachedCategories = existing
+      .map((c) => (c.id === id ? updatedCategory : c))
+      .sort((a, b) => a.order - b.order);
+    this.saveCategoriesToLocalStorage();
+    this.notifyCategoryListeners();
+
+    return updatedCategory;
+  }
+
+  /**
+   * Deletes a category WITHOUT deleting any products from the catalog.
+   * Products in this category are cleanly detached from the deleted category & subcategories.
+   */
+  async deleteCategory(id: string): Promise<{ unlinkedCount: number }> {
+    this.ensureAdminAuthorized();
+    const existing = await this.ensureCategoriesPersisted();
+    const current = existing.find((c) => c.id === id);
+    if (!current) {
+      throw new Error('La categoría seleccionada no existe.');
+    }
+
+    const now = new Date().toISOString();
+    const linkedProducts = this.cachedProducts.filter(
+      (p) =>
+        p.categoryId === id ||
+        p.category.trim().toLowerCase() === current.name.trim().toLowerCase()
+    );
+
+    try {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < linkedProducts.length; i += CHUNK_SIZE) {
+        const chunk = linkedProducts.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const prod of chunk) {
+          batch.update(doc(db, 'products', prod.id), {
+            category: 'General',
+            categoryId: deleteField(),
+            subcategory: deleteField(),
+            subcategoryId: deleteField(),
+            updatedAt: now,
+          });
+        }
+        await batch.commit();
+      }
+      await deleteDoc(doc(db, 'categories', id));
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo eliminar la categoría en la base de datos.'
+      );
+    }
+
+    if (linkedProducts.length > 0) {
+      const linkedSet = new Set(linkedProducts.map((p) => p.id));
+      this.cachedProducts = this.cachedProducts.map((p) => {
+        if (!linkedSet.has(p.id)) return p;
+        const copy: Product = {
+          ...p,
+          category: 'General',
+          updatedAt: now,
+        };
+        delete copy.categoryId;
+        delete copy.subcategory;
+        delete copy.subcategoryId;
+        return copy;
+      });
+      this.saveProductsToLocalStorage();
+      this.notifyProductListeners();
+    }
+
+    this.cachedCategories = existing
+      .filter((c) => c.id !== id)
+      .map((c, idx) => ({ ...c, order: idx }));
+    this.hasFirestoreCategories = this.cachedCategories.length > 0;
+    this.saveCategoriesToLocalStorage();
+    this.notifyCategoryListeners();
+
+    return { unlinkedCount: linkedProducts.length };
+  }
+
+  async reorderCategories(orderedIds: string[]): Promise<void> {
+    this.ensureAdminAuthorized();
+    const existing = await this.ensureCategoriesPersisted();
+    const mapById = new Map(existing.map((c) => [c.id, c]));
+    const reordered: CategoryItem[] = [];
+    const seen = new Set<string>();
+    const now = new Date().toISOString();
+
+    for (const id of orderedIds) {
+      const cat = mapById.get(id);
+      if (cat && !seen.has(id)) {
+        seen.add(id);
+        reordered.push({ ...cat, order: reordered.length, updatedAt: now });
+      }
+    }
+    for (const cat of existing) {
+      if (!seen.has(cat.id)) {
+        reordered.push({ ...cat, order: reordered.length, updatedAt: now });
+      }
+    }
+
+    try {
+      const batch = writeBatch(db);
+      for (const cat of reordered) {
+        batch.set(doc(db, 'categories', cat.id), sanitizeForFirestore(cat));
+      }
+      await batch.commit();
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo guardar el nuevo orden de las categorías.'
+      );
+    }
+
+    this.cachedCategories = reordered;
+    this.saveCategoriesToLocalStorage();
+    this.notifyCategoryListeners();
+  }
+
+  async addSubcategory(
+    categoryId: string,
+    data: { name: string; imageUrl?: string }
+  ): Promise<CategoryItem> {
+    this.ensureAdminAuthorized();
+    const cleanName = data.name.trim();
+    const cleanImg = data.imageUrl?.trim() || '';
+
+    if (!cleanName) {
+      throw new Error('El nombre de la subcategoría es obligatorio.');
+    }
+    if (cleanImg.length > 290000) {
+      throw new Error('La imagen de la subcategoría es demasiado pesada.');
+    }
+
+    const existing = await this.ensureCategoriesPersisted();
+    const parent = existing.find((c) => c.id === categoryId);
+    if (!parent) {
+      throw new Error('La categoría principal no existe.');
+    }
+
+    const currentSubs = parent.subcategories || [];
+    const duplicate = currentSubs.find(
+      (s) => s.name.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    if (duplicate) {
+      throw new Error(`Ya existe la subcategoría "${duplicate.name}" en ${parent.name}.`);
+    }
+
+    const subId = `sub-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`;
+    const slug = this.buildUniqueSubcategorySlug(parent, cleanName);
+    const maxOrder = currentSubs.reduce((max, s) => Math.max(max, s.order), -1);
+
+    const newSub: SubcategoryItem = sanitizeForFirestore({
+      id: subId,
+      name: cleanName,
+      slug,
+      order: maxOrder + 1,
+      ...(cleanImg ? { imageUrl: cleanImg } : {}),
+    });
+
+    const updatedParent: CategoryItem = sanitizeForFirestore({
+      ...parent,
+      subcategories: [...currentSubs, newSub].sort((a, b) => a.order - b.order),
+      updatedAt: new Date().toISOString(),
+    });
+
+    try {
+      await setDoc(doc(db, 'categories', categoryId), updatedParent);
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo agregar la subcategoría en la base de datos.'
+      );
+    }
+
+    this.cachedCategories = existing
+      .map((c) => (c.id === categoryId ? updatedParent : c))
+      .sort((a, b) => a.order - b.order);
+    this.saveCategoriesToLocalStorage();
+    this.notifyCategoryListeners();
+
+    return updatedParent;
+  }
+
+  async updateSubcategory(
+    categoryId: string,
+    subId: string,
+    updates: { name?: string; imageUrl?: string }
+  ): Promise<CategoryItem> {
+    this.ensureAdminAuthorized();
+    const existing = await this.ensureCategoriesPersisted();
+    const parent = existing.find((c) => c.id === categoryId);
+    if (!parent) {
+      throw new Error('La categoría principal no existe.');
+    }
+    const currentSub = (parent.subcategories || []).find((s) => s.id === subId);
+    if (!currentSub) {
+      throw new Error('La subcategoría seleccionada no existe.');
+    }
+
+    const nextName = updates.name !== undefined ? updates.name.trim() : currentSub.name;
+    const nextImg =
+      updates.imageUrl !== undefined ? updates.imageUrl.trim() : currentSub.imageUrl || '';
+
+    if (!nextName) {
+      throw new Error('El nombre de la subcategoría no puede quedar vacío.');
+    }
+    if (nextImg.length > 290000) {
+      throw new Error('La imagen de la subcategoría es demasiado pesada.');
+    }
+
+    const duplicate = (parent.subcategories || []).find(
+      (s) => s.id !== subId && s.name.trim().toLowerCase() === nextName.toLowerCase()
+    );
+    if (duplicate) {
+      throw new Error(`Ya existe otra subcategoría llamada "${duplicate.name}".`);
+    }
+
+    const nameChanged = nextName !== currentSub.name;
+    const nextSlug =
+      nextName.toLowerCase() !== currentSub.name.toLowerCase()
+        ? this.buildUniqueSubcategorySlug(parent, nextName, subId)
+        : currentSub.slug;
+    const now = new Date().toISOString();
+
+    const updatedSub: SubcategoryItem = sanitizeForFirestore({
+      id: currentSub.id,
+      name: nextName,
+      slug: nextSlug,
+      order: currentSub.order,
+      ...(nextImg ? { imageUrl: nextImg } : {}),
+    });
+
+    const updatedParent: CategoryItem = sanitizeForFirestore({
+      ...parent,
+      subcategories: (parent.subcategories || []).map((s) =>
+        s.id === subId ? updatedSub : s
+      ),
+      updatedAt: now,
+    });
+
+    const affectedProducts = nameChanged
+      ? this.cachedProducts.filter(
+          (p) =>
+            p.subcategoryId === subId ||
+            ((p.categoryId === categoryId ||
+              p.category.trim().toLowerCase() === parent.name.trim().toLowerCase()) &&
+              (p.subcategory || '').trim().toLowerCase() ===
+                currentSub.name.trim().toLowerCase())
+        )
+      : [];
+
+    try {
+      await setDoc(doc(db, 'categories', categoryId), updatedParent);
+      if (affectedProducts.length > 0) {
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < affectedProducts.length; i += CHUNK_SIZE) {
+          const chunk = affectedProducts.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+          for (const prod of chunk) {
+            batch.set(
+              doc(db, 'products', prod.id),
+              {
+                subcategory: nextName,
+                subcategoryId: subId,
+                updatedAt: now,
+              },
+              { merge: true }
+            );
+          }
+          await batch.commit();
+        }
+      }
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo actualizar la subcategoría en la base de datos.'
+      );
+    }
+
+    if (affectedProducts.length > 0) {
+      const affectedSet = new Set(affectedProducts.map((p) => p.id));
+      this.cachedProducts = this.cachedProducts.map((p) =>
+        affectedSet.has(p.id)
+          ? { ...p, subcategory: nextName, subcategoryId: subId, updatedAt: now }
+          : p
+      );
+      this.saveProductsToLocalStorage();
+      this.notifyProductListeners();
+    }
+
+    this.cachedCategories = existing
+      .map((c) => (c.id === categoryId ? updatedParent : c))
+      .sort((a, b) => a.order - b.order);
+    this.saveCategoriesToLocalStorage();
+    this.notifyCategoryListeners();
+
+    return updatedParent;
+  }
+
+  /**
+   * Deletes a subcategory WITHOUT deleting any products from the catalog or parent category.
+   */
+  async deleteSubcategory(
+    categoryId: string,
+    subId: string
+  ): Promise<{ unlinkedCount: number }> {
+    this.ensureAdminAuthorized();
+    const existing = await this.ensureCategoriesPersisted();
+    const parent = existing.find((c) => c.id === categoryId);
+    if (!parent) {
+      throw new Error('La categoría principal no existe.');
+    }
+    const targetSub = (parent.subcategories || []).find((s) => s.id === subId);
+    if (!targetSub) {
+      throw new Error('La subcategoría seleccionada no existe.');
+    }
+
+    const now = new Date().toISOString();
+    const linkedProducts = this.cachedProducts.filter(
+      (p) =>
+        p.subcategoryId === subId ||
+        ((p.categoryId === categoryId ||
+          p.category.trim().toLowerCase() === parent.name.trim().toLowerCase()) &&
+          (p.subcategory || '').trim().toLowerCase() === targetSub.name.trim().toLowerCase())
+    );
+
+    const updatedParent: CategoryItem = sanitizeForFirestore({
+      ...parent,
+      subcategories: (parent.subcategories || [])
+        .filter((s) => s.id !== subId)
+        .map((s, idx) => ({ ...s, order: idx })),
+      updatedAt: now,
+    });
+
+    try {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < linkedProducts.length; i += CHUNK_SIZE) {
+        const chunk = linkedProducts.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const prod of chunk) {
+          batch.update(doc(db, 'products', prod.id), {
+            subcategory: deleteField(),
+            subcategoryId: deleteField(),
+            updatedAt: now,
+          });
+        }
+        await batch.commit();
+      }
+      await setDoc(doc(db, 'categories', categoryId), updatedParent);
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo eliminar la subcategoría en la base de datos.'
+      );
+    }
+
+    if (linkedProducts.length > 0) {
+      const linkedSet = new Set(linkedProducts.map((p) => p.id));
+      this.cachedProducts = this.cachedProducts.map((p) => {
+        if (!linkedSet.has(p.id)) return p;
+        const copy: Product = { ...p, updatedAt: now };
+        delete copy.subcategory;
+        delete copy.subcategoryId;
+        return copy;
+      });
+      this.saveProductsToLocalStorage();
+      this.notifyProductListeners();
+    }
+
+    this.cachedCategories = existing
+      .map((c) => (c.id === categoryId ? updatedParent : c))
+      .sort((a, b) => a.order - b.order);
+    this.saveCategoriesToLocalStorage();
+    this.notifyCategoryListeners();
+
+    return { unlinkedCount: linkedProducts.length };
+  }
+
+  async reorderSubcategories(
+    categoryId: string,
+    orderedSubIds: string[]
+  ): Promise<CategoryItem> {
+    this.ensureAdminAuthorized();
+    const existing = await this.ensureCategoriesPersisted();
+    const parent = existing.find((c) => c.id === categoryId);
+    if (!parent) {
+      throw new Error('La categoría principal no existe.');
+    }
+
+    const subs = parent.subcategories || [];
+    const mapById = new Map(subs.map((s) => [s.id, s]));
+    const reordered: SubcategoryItem[] = [];
+    const seen = new Set<string>();
+
+    for (const id of orderedSubIds) {
+      const sub = mapById.get(id);
+      if (sub && !seen.has(id)) {
+        seen.add(id);
+        reordered.push({ ...sub, order: reordered.length });
+      }
+    }
+    for (const sub of subs) {
+      if (!seen.has(sub.id)) {
+        reordered.push({ ...sub, order: reordered.length });
+      }
+    }
+
+    const updatedParent: CategoryItem = sanitizeForFirestore({
+      ...parent,
+      subcategories: reordered,
+      updatedAt: new Date().toISOString(),
+    });
+
+    try {
+      await setDoc(doc(db, 'categories', categoryId), updatedParent);
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo guardar el nuevo orden de las subcategorías.'
+      );
+    }
+
+    this.cachedCategories = existing
+      .map((c) => (c.id === categoryId ? updatedParent : c))
+      .sort((a, b) => a.order - b.order);
+    this.saveCategoriesToLocalStorage();
+    this.notifyCategoryListeners();
+
+    return updatedParent;
+  }
+
+  /**
+   * Associates multiple products with a category (and optionally a subcategory)
+   * using the same catalog record — no product duplication.
+   */
+  async assignProductsToCategory(
+    productIds: string[],
+    categoryId: string,
+    subcategoryId?: string
+  ): Promise<number> {
+    this.ensureAdminAuthorized();
+    const existing = await this.ensureCategoriesPersisted();
+    const targetCategory = existing.find((c) => c.id === categoryId);
+    if (!targetCategory) {
+      throw new Error('La categoría seleccionada no existe.');
+    }
+
+    const targetSub = subcategoryId
+      ? (targetCategory.subcategories || []).find((s) => s.id === subcategoryId)
+      : undefined;
+
+    const uniqueIds = Array.from(new Set(productIds)).filter((pid) =>
+      this.cachedProducts.some((p) => p.id === pid)
+    );
+    if (uniqueIds.length === 0) return 0;
+
+    const now = new Date().toISOString();
+
+    try {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const pid of chunk) {
+          if (targetSub) {
+            batch.set(
+              doc(db, 'products', pid),
+              {
+                category: targetCategory.name,
+                categoryId: targetCategory.id,
+                subcategory: targetSub.name,
+                subcategoryId: targetSub.id,
+                updatedAt: now,
+              },
+              { merge: true }
+            );
+          } else {
+            batch.update(doc(db, 'products', pid), {
+              category: targetCategory.name,
+              categoryId: targetCategory.id,
+              subcategory: deleteField(),
+              subcategoryId: deleteField(),
+              updatedAt: now,
+            });
+          }
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudieron asociar los productos a la categoría seleccionada.'
+      );
+    }
+
+    const idSet = new Set(uniqueIds);
+    this.cachedProducts = this.cachedProducts.map((p) => {
+      if (!idSet.has(p.id)) return p;
+      const updated: Product = {
+        ...p,
+        category: targetCategory.name,
+        categoryId: targetCategory.id,
+        updatedAt: now,
+      };
+      if (targetSub) {
+        updated.subcategory = targetSub.name;
+        updated.subcategoryId = targetSub.id;
+      } else {
+        delete updated.subcategory;
+        delete updated.subcategoryId;
+      }
+      return updated;
+    });
+    this.saveProductsToLocalStorage();
+    this.notifyProductListeners();
+
+    return uniqueIds.length;
+  }
+
+  async unlinkProductsFromSubcategory(productIds: string[]): Promise<number> {
+    this.ensureAdminAuthorized();
+    const uniqueIds = Array.from(new Set(productIds)).filter((pid) =>
+      this.cachedProducts.some((p) => p.id === pid)
+    );
+    if (uniqueIds.length === 0) return 0;
+
+    const now = new Date().toISOString();
+
+    try {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const pid of chunk) {
+          batch.update(doc(db, 'products', pid), {
+            subcategory: deleteField(),
+            subcategoryId: deleteField(),
+            updatedAt: now,
+          });
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudieron desvincular los productos de la subcategoría.'
+      );
+    }
+
+    const idSet = new Set(uniqueIds);
+    this.cachedProducts = this.cachedProducts.map((p) => {
+      if (!idSet.has(p.id)) return p;
+      const copy: Product = { ...p, updatedAt: now };
+      delete copy.subcategory;
+      delete copy.subcategoryId;
+      return copy;
+    });
+    this.saveProductsToLocalStorage();
+    this.notifyProductListeners();
+
+    return uniqueIds.length;
+  }
+
+  /**
+   * 1-Click inline update of an L.A. Cosmetics product's fulfillment availability status.
+   * Synchronizes private /product_inventory/{id} and neutral catalogAvailability on /products/{id}.
+   */
+  async updateSupplierStatus(
+    productId: string,
+    supplierStatus: SupplierAvailabilityStatus
+  ): Promise<ProductInventoryRecord> {
+    this.ensureAdminAuthorized();
+    const product = this.getProductById(productId);
+    if (!product) {
+      throw new Error('Producto no encontrado.');
+    }
+
+    const now = new Date().toISOString();
+    const currentInv = this.getProductInventory(productId);
+    const nextRecord = sanitizeForFirestore(
+      normalizeInventoryRecord(productId, {
+        ...currentInv,
+        productId,
+        source: 'la_cosmetics',
+        supplierStatus,
+        updatedAt: now,
+      })
+    );
+    const nextCatalogAvailability = mapSupplierStatusToCatalogAvailability(supplierStatus);
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'product_inventory', productId), nextRecord);
+      batch.set(
+        doc(db, 'products', productId),
+        sanitizeForFirestore({
+          catalogAvailability: nextCatalogAvailability,
+          stock: 0,
+          updatedAt: now,
+        }),
+        { merge: true }
+      );
+      await batch.commit();
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo actualizar la disponibilidad del proveedor.'
+      );
+    }
+
+    this.cachedInventory = { ...this.cachedInventory, [productId]: nextRecord };
+    this.notifyInventoryListeners();
+
+    this.cachedProducts = this.cachedProducts.map((p) =>
+      p.id === productId
+        ? {
+            ...p,
+            catalogAvailability: nextCatalogAvailability,
+            stock: 0,
+            updatedAt: now,
+          }
+        : p
+    );
+    this.saveProductsToLocalStorage();
+    this.notifyProductListeners();
+
+    return nextRecord;
+  }
+
+  /**
+   * Bulk provenance update for multiple products simultaneously.
+   * Preserves a single product record per item and backs up physical stock when switching to L.A. Cosmetics.
+   */
+  async bulkUpdateProductSource(
+    productIds: string[],
+    targetSource: ProductSource,
+    supplierStatusMode: 'auto' | SupplierAvailabilityStatus = 'auto'
+  ): Promise<number> {
+    this.ensureAdminAuthorized();
+    const uniqueIds = Array.from(new Set(productIds)).filter((pid) =>
+      this.cachedProducts.some((p) => p.id === pid)
+    );
+    if (uniqueIds.length === 0) return 0;
+
+    const now = new Date().toISOString();
+    const nextInventoryUpdates: Record<string, ProductInventoryRecord> = {};
+    const nextProductUpdates = new Map<
+      string,
+      { catalogAvailability: CatalogAvailability; stock: number; shades?: ProductShade[] }
+    >();
+
+    for (const pid of uniqueIds) {
+      const prod = this.getProductById(pid)!;
+      const currentInv = this.getProductInventory(pid);
+      const hasShades = Array.isArray(prod.shades) && prod.shades.length > 0;
+
+      if (targetSource === 'la_cosmetics') {
+        const resolvedSupplierStatus: SupplierAvailabilityStatus =
+          supplierStatusMode !== 'auto'
+            ? supplierStatusMode
+            : currentInv.source === 'la_cosmetics' && currentInv.supplierStatus
+            ? currentInv.supplierStatus
+            : prod.stock > 0
+            ? 'disponible'
+            : 'agotado_temporal';
+
+        const backupStock =
+          currentInv.source === 'nuestro_stock' && prod.stock > 0
+            ? prod.stock
+            : currentInv.physicalStockBackup;
+
+        const invDoc = sanitizeForFirestore(
+          normalizeInventoryRecord(pid, {
+            productId: pid,
+            source: 'la_cosmetics',
+            supplierStatus: resolvedSupplierStatus,
+            supplierCost: currentInv.supplierCost,
+            physicalStockBackup: backupStock,
+            updatedAt: now,
+          })
+        );
+        nextInventoryUpdates[pid] = invDoc;
+
+        const updatedShades = hasShades
+          ? prod.shades!.map((s) => ({
+              ...s,
+              available: s.available !== undefined ? s.available : s.stock > 0,
+              stock: 0,
+            }))
+          : undefined;
+
+        nextProductUpdates.set(pid, {
+          catalogAvailability: mapSupplierStatusToCatalogAvailability(resolvedSupplierStatus),
+          stock: 0,
+          ...(updatedShades ? { shades: updatedShades } : {}),
+        });
+      } else {
+        const restoredStock =
+          currentInv.source === 'la_cosmetics'
+            ? Math.max(0, Number(currentInv.physicalStockBackup) || 0)
+            : Math.max(0, Number(prod.stock) || 0);
+
+        const invDoc = sanitizeForFirestore(
+          normalizeInventoryRecord(pid, {
+            productId: pid,
+            source: 'nuestro_stock',
+            supplierCost: currentInv.supplierCost,
+            updatedAt: now,
+          })
+        );
+        nextInventoryUpdates[pid] = invDoc;
+
+        const updatedShades = hasShades
+          ? prod.shades!.map((s) => {
+              const copy: ProductShade = { ...s };
+              delete copy.available;
+              return copy;
+            })
+          : undefined;
+
+        const nextStock =
+          updatedShades && updatedShades.length > 0
+            ? computeProductStock(updatedShades, restoredStock)
+            : restoredStock;
+
+        nextProductUpdates.set(pid, {
+          catalogAvailability: 'in_stock',
+          stock: nextStock,
+          ...(updatedShades ? { shades: updatedShades } : {}),
+        });
+      }
+    }
+
+    try {
+      // 2 writes per product (product_inventory + products) -> chunk size 180 stays well below 500 batch limit
+      const CHUNK_SIZE = 180;
+      for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const pid of chunk) {
+          const invDoc = nextInventoryUpdates[pid];
+          const prodPatch = nextProductUpdates.get(pid)!;
+          batch.set(doc(db, 'product_inventory', pid), invDoc);
+          batch.set(
+            doc(db, 'products', pid),
+            sanitizeForFirestore({
+              catalogAvailability: prodPatch.catalogAvailability,
+              stock: prodPatch.stock,
+              ...(prodPatch.shades ? { shades: prodPatch.shades } : {}),
+              updatedAt: now,
+            }),
+            { merge: true }
+          );
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo actualizar la procedencia de los productos seleccionados.'
+      );
+    }
+
+    this.cachedInventory = { ...this.cachedInventory, ...nextInventoryUpdates };
+    this.notifyInventoryListeners();
+
+    this.cachedProducts = this.cachedProducts.map((p) => {
+      const patch = nextProductUpdates.get(p.id);
+      if (!patch) return p;
+      return {
+        ...p,
+        catalogAvailability: patch.catalogAvailability,
+        stock: patch.stock,
+        ...(patch.shades ? { shades: patch.shades } : {}),
+        updatedAt: now,
+      };
+    });
+    this.saveProductsToLocalStorage();
+    this.notifyProductListeners();
+
+    return uniqueIds.length;
+  }
+
+  async addProduct(
+    productData: Omit<Product, 'id' | 'createdAt' | 'updatedAt' | 'slug'>,
+    inventoryConfig?: ProductInventoryInput
+  ): Promise<Product> {
+    this.ensureAdminAuthorized();
+
     const id = `prod-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`;
     const slug = productData.name
       .toLowerCase()
@@ -424,43 +2270,163 @@ class StoreService {
       .replace(/(^-|-$)/g, '');
 
     const now = new Date().toISOString();
-    const hasShades = Array.isArray(productData.shades) && productData.shades.length > 0;
-    const computedStock = computeProductStock(productData.shades, productData.stock);
+    const source: ProductSource =
+      inventoryConfig?.source === 'la_cosmetics' ? 'la_cosmetics' : 'nuestro_stock';
+    const isSupplier = source === 'la_cosmetics';
+    const supplierStatus: SupplierAvailabilityStatus =
+      inventoryConfig?.supplierStatus || 'disponible';
 
-    const newProduct: Product = sanitizeForFirestore({
+    const hasShades = Array.isArray(productData.shades) && productData.shades.length > 0;
+    const processedShades: ProductShade[] | undefined = hasShades
+      ? productData.shades!.map((s) => {
+          if (isSupplier) {
+            return {
+              ...s,
+              stock: 0,
+              available: s.available !== false,
+            };
+          }
+          const copy: ProductShade = {
+            ...s,
+            stock: Math.max(0, Number(s.stock) || 0),
+          };
+          delete copy.available;
+          return copy;
+        })
+      : undefined;
+
+    const computedStock = isSupplier
+      ? 0
+      : computeProductStock(processedShades, productData.stock);
+    const catalogAvailability: CatalogAvailability = isSupplier
+      ? mapSupplierStatusToCatalogAvailability(supplierStatus)
+      : 'in_stock';
+    const isRecognized = Boolean(productData.isRecognizedBrand && productData.brandId);
+
+    const cleanedGallery = cleanGalleryImages(productData.galleryImages, productData.imageUrl);
+    const rawProduct: Product = stripPrivateInventoryFields({
       ...productData,
       id,
       slug,
+      isRecognizedBrand: isRecognized,
       variantType: productData.variantType || 'tono',
-      shades: hasShades ? productData.shades : undefined,
+      shades: processedShades,
       stock: computedStock,
+      catalogAvailability,
       createdAt: now,
       updatedAt: now,
-    });
+    } as unknown as Record<string, unknown>) as unknown as Product;
+    if (isRecognized && productData.brandId) {
+      rawProduct.brandId = productData.brandId;
+    } else {
+      delete rawProduct.brandId;
+    }
+    if (productData.categoryId && String(productData.categoryId).trim()) {
+      rawProduct.categoryId = String(productData.categoryId).trim();
+    } else {
+      delete rawProduct.categoryId;
+    }
+    if (productData.subcategory && String(productData.subcategory).trim()) {
+      rawProduct.subcategory = String(productData.subcategory).trim();
+    } else {
+      delete rawProduct.subcategory;
+    }
+    if (productData.subcategoryId && String(productData.subcategoryId).trim()) {
+      rawProduct.subcategoryId = String(productData.subcategoryId).trim();
+    } else {
+      delete rawProduct.subcategoryId;
+    }
+    if (cleanedGallery) {
+      rawProduct.galleryImages = cleanedGallery;
+    } else {
+      delete rawProduct.galleryImages;
+    }
 
-    // Immediate optimistic local update with fresh array reference
+    const newProduct: Product = sanitizeForFirestore(rawProduct);
+    const invRecord: ProductInventoryRecord = sanitizeForFirestore(
+      normalizeInventoryRecord(id, {
+        productId: id,
+        source,
+        ...(isSupplier ? { supplierStatus } : {}),
+        ...(typeof inventoryConfig?.supplierCost === 'number' && inventoryConfig.supplierCost > 0
+          ? { supplierCost: inventoryConfig.supplierCost }
+          : {}),
+        updatedAt: now,
+      })
+    );
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'products', id), newProduct);
+      batch.set(doc(db, 'product_inventory', id), invRecord);
+      await batch.commit();
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo crear el producto en la base de datos.'
+      );
+    }
+
     this.cachedProducts = [newProduct, ...this.cachedProducts];
     this.saveProductsToLocalStorage();
     this.notifyProductListeners();
 
-    // Persist to Firestore (sanitized so no `undefined` fields cause rejection)
-    await setDoc(doc(db, 'products', id), newProduct);
+    this.cachedInventory = { ...this.cachedInventory, [id]: invRecord };
+    this.notifyInventoryListeners();
 
     return newProduct;
   }
 
-  async updateProduct(id: string, updates: Partial<Omit<Product, 'id' | 'createdAt'>>): Promise<Product> {
+  async updateProduct(
+    id: string,
+    updates: Partial<Omit<Product, 'id' | 'createdAt'>>,
+    inventoryConfig?: ProductInventoryInput
+  ): Promise<Product> {
+    this.ensureAdminAuthorized();
+
     const current = this.getProductById(id);
     if (!current) {
       throw new Error(`Producto ${id} no encontrado.`);
     }
 
+    const now = new Date().toISOString();
+    const currentInv = this.getProductInventory(id);
+    const nextSource: ProductSource =
+      inventoryConfig !== undefined ? inventoryConfig.source : currentInv.source;
+    const isSupplier = nextSource === 'la_cosmetics';
+    const nextSupplierStatus: SupplierAvailabilityStatus = isSupplier
+      ? inventoryConfig?.supplierStatus || currentInv.supplierStatus || 'disponible'
+      : 'disponible';
+
     const mergedShades = updates.shades !== undefined ? updates.shades : current.shades;
     const hasShades = Array.isArray(mergedShades) && mergedShades.length > 0;
+    const processedShades: ProductShade[] = hasShades
+      ? mergedShades!.map((s) => {
+          if (isSupplier) {
+            return {
+              ...s,
+              stock: 0,
+              available: s.available !== false,
+            };
+          }
+          const copy: ProductShade = {
+            ...s,
+            stock: Math.max(0, Number(s.stock) || 0),
+          };
+          delete copy.available;
+          return copy;
+        })
+      : [];
+
     const rawStock = updates.stock !== undefined ? updates.stock : current.stock;
-    const computedStock = hasShades
-      ? computeProductStock(mergedShades, rawStock)
+    const computedStock = isSupplier
+      ? 0
+      : hasShades
+      ? computeProductStock(processedShades, rawStock)
       : Math.max(0, Number(rawStock) || 0);
+    const catalogAvailability: CatalogAvailability = isSupplier
+      ? mapSupplierStatusToCatalogAvailability(nextSupplierStatus)
+      : 'in_stock';
 
     const nextName = updates.name ? updates.name.trim() : current.name;
     const fallbackSlug = nextName
@@ -470,48 +2436,167 @@ class StoreService {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/(^-|-$)/g, '');
 
-    const updatedRaw: Product = {
+    const nextIsRecognized =
+      updates.isRecognizedBrand !== undefined
+        ? Boolean(updates.isRecognizedBrand)
+        : Boolean(current.isRecognizedBrand);
+    const nextBrandId =
+      updates.brandId !== undefined ? updates.brandId : current.brandId;
+    const effectiveRecognized = Boolean(nextIsRecognized && nextBrandId);
+
+    const nextImageUrl = updates.imageUrl !== undefined ? updates.imageUrl : current.imageUrl;
+    const rawGalleryInput =
+      updates.galleryImages !== undefined ? updates.galleryImages : current.galleryImages;
+    const cleanedGallery = cleanGalleryImages(rawGalleryInput, nextImageUrl);
+
+    const updatedRaw: Product = stripPrivateInventoryFields({
       ...current,
       ...updates,
       slug: current.slug || updates.slug || fallbackSlug,
+      isRecognizedBrand: effectiveRecognized,
       variantType: updates.variantType || current.variantType || 'tono',
-      shades: hasShades ? mergedShades : [],
+      shades: hasShades ? processedShades : [],
       stock: computedStock,
-      updatedAt: new Date().toISOString(),
-    };
+      catalogAvailability,
+      updatedAt: now,
+    } as unknown as Record<string, unknown>) as unknown as Product;
 
-    if (updates.originalPrice === undefined || !updates.originalPrice) {
+    if (effectiveRecognized && nextBrandId) {
+      updatedRaw.brandId = nextBrandId;
+    } else {
+      delete updatedRaw.brandId;
+    }
+
+    if (updates.categoryId !== undefined) {
+      if (String(updates.categoryId || '').trim()) {
+        updatedRaw.categoryId = String(updates.categoryId).trim();
+      } else {
+        delete updatedRaw.categoryId;
+      }
+    }
+    if (updates.subcategory !== undefined) {
+      if (String(updates.subcategory || '').trim()) {
+        updatedRaw.subcategory = String(updates.subcategory).trim();
+      } else {
+        delete updatedRaw.subcategory;
+      }
+    }
+    if (updates.subcategoryId !== undefined) {
+      if (String(updates.subcategoryId || '').trim()) {
+        updatedRaw.subcategoryId = String(updates.subcategoryId).trim();
+      } else {
+        delete updatedRaw.subcategoryId;
+      }
+    }
+    if (cleanedGallery) {
+      updatedRaw.galleryImages = cleanedGallery;
+    } else {
+      delete updatedRaw.galleryImages;
+    }
+
+    if (updates.originalPrice === undefined && !('originalPrice' in updates)) {
+      if (!current.originalPrice) {
+        delete updatedRaw.originalPrice;
+      }
+    } else if (!updates.originalPrice) {
       delete updatedRaw.originalPrice;
     }
 
     const updated = sanitizeForFirestore(updatedRaw);
 
-    // Immediate optimistic local update with fresh array reference
+    let nextInvRecord: ProductInventoryRecord | null = null;
+    if (inventoryConfig !== undefined) {
+      const backupStock =
+        isSupplier && currentInv.source === 'nuestro_stock' && current.stock > 0
+          ? current.stock
+          : isSupplier
+          ? currentInv.physicalStockBackup
+          : undefined;
+
+      const resolvedCost =
+        inventoryConfig.supplierCost !== undefined
+          ? inventoryConfig.supplierCost > 0
+            ? inventoryConfig.supplierCost
+            : undefined
+          : currentInv.supplierCost;
+
+      nextInvRecord = sanitizeForFirestore(
+        normalizeInventoryRecord(id, {
+          productId: id,
+          source: nextSource,
+          ...(isSupplier ? { supplierStatus: nextSupplierStatus } : {}),
+          ...(resolvedCost !== undefined ? { supplierCost: resolvedCost } : {}),
+          ...(backupStock !== undefined ? { physicalStockBackup: backupStock } : {}),
+          updatedAt: now,
+        })
+      );
+    }
+
+    try {
+      if (nextInvRecord) {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'products', id), updated);
+        batch.set(doc(db, 'product_inventory', id), nextInvRecord);
+        await batch.commit();
+      } else {
+        await setDoc(doc(db, 'products', id), updated);
+      }
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo actualizar el producto en la base de datos.'
+      );
+    }
+
     this.cachedProducts = this.cachedProducts.map((p) => (p.id === id ? updated : p));
     this.saveProductsToLocalStorage();
     this.notifyProductListeners();
 
-    // Persist full sanitized document to Firestore
-    await setDoc(doc(db, 'products', id), updated);
+    if (nextInvRecord) {
+      this.cachedInventory = { ...this.cachedInventory, [id]: nextInvRecord };
+      this.notifyInventoryListeners();
+    }
 
     return updated;
   }
 
   async deleteProduct(id: string): Promise<boolean> {
+    this.ensureAdminAuthorized();
+
+    try {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'products', id));
+      batch.delete(doc(db, 'product_inventory', id));
+      await batch.commit();
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo eliminar el producto de la base de datos.'
+      );
+    }
+
     this.cachedProducts = this.cachedProducts.filter((p) => p.id !== id);
     this.saveProductsToLocalStorage();
     this.notifyProductListeners();
 
-    try {
-      await deleteDoc(doc(db, 'products', id));
-    } catch (error) {
-      console.warn('Could not delete product in Firestore immediately (removed locally):', error);
+    if (this.cachedInventory[id]) {
+      const nextInv = { ...this.cachedInventory };
+      delete nextInv[id];
+      this.cachedInventory = nextInv;
+      this.notifyInventoryListeners();
     }
+
     return true;
   }
 
   async updateStock(id: string, newStock: number): Promise<Product> {
     const current = this.getProductById(id);
+    const inv = this.getProductInventory(id);
+    if (inv.source === 'la_cosmetics') {
+      throw new Error(
+        'Los productos de L.A. Cosmetics se gestionan por disponibilidad del proveedor, no por stock físico.'
+      );
+    }
     if (current && current.shades && current.shades.length > 0) {
       const currentTotal = computeProductStock(current.shades, current.stock);
       let remainingDelta = Math.max(0, newStock) - currentTotal;
@@ -562,8 +2647,8 @@ class StoreService {
 
     for (const item of rawCartItems) {
       const canonical = currentProducts.find((p) => p.id === item.productId);
-      if (!canonical) {
-        throw new Error(`El producto con referencia ${item.productId} ya no está disponible.`);
+      if (!canonical || !isCatalogProductAvailable(canonical)) {
+        throw new Error(`El producto "${canonical?.name || item.productId}" ya no está disponible.`);
       }
 
       let resolvedShade: SelectedShade | undefined = item.selectedShade;
@@ -572,16 +2657,18 @@ class StoreService {
       if (canonical.shades && canonical.shades.length > 0) {
         const matchingShade = item.selectedShade
           ? canonical.shades.find((s) => s.id === item.selectedShade?.id)
-          : canonical.shades.find((s) => s.stock > 0) || canonical.shades[0];
+          : canonical.shades.find((s) => isCatalogShadeAvailable(canonical, s)) ||
+            canonical.shades[0];
 
-        if (!matchingShade) {
+        if (!matchingShade || !isCatalogShadeAvailable(canonical, matchingShade)) {
           throw new Error(
             `El tono seleccionado para "${canonical.name}" ya no se encuentra disponible.`
           );
         }
-        if (matchingShade.stock < item.quantity) {
+        const maxQty = getMaxOrderQuantity(canonical, matchingShade);
+        if (maxQty < item.quantity) {
           throw new Error(
-            `Existencias insuficientes para "${canonical.name} (${matchingShade.name})". Disponibles: ${matchingShade.stock}, solicitadas: ${item.quantity}.`
+            `Cantidad no disponible para "${canonical.name} (${matchingShade.name})". Máximo permitido: ${maxQty}.`
           );
         }
         resolvedShade = {
@@ -593,11 +2680,19 @@ class StoreService {
         if (matchingShade.imageUrl) {
           shadeImageUrl = matchingShade.imageUrl;
         }
-      } else if (canonical.stock < item.quantity) {
-        throw new Error(
-          `Existencias insuficientes para "${canonical.name}". Disponibles: ${canonical.stock}, solicitadas: ${item.quantity}.`
-        );
+      } else {
+        const maxQty = getMaxOrderQuantity(canonical);
+        if (maxQty < item.quantity) {
+          throw new Error(
+            `Cantidad no disponible para "${canonical.name}". Máximo permitido: ${maxQty}.`
+          );
+        }
       }
+
+      // Immutable fulfillment snapshot recorded at order creation time (neutral for storefront,
+      // resolved admin-side to 'la_cosmetics' vs 'nuestro_stock' so future product changes never alter order history)
+      const fulfillmentType =
+        canonical.catalogAvailability === 'available' ? 'catalog' : 'stock';
 
       calculatedSubtotal += canonical.price * item.quantity;
       verifiedItems.push({
@@ -608,6 +2703,7 @@ class StoreService {
         imageUrl: shadeImageUrl,
         variantType: canonical.variantType || 'tono',
         selectedShade: resolvedShade,
+        fulfillmentType,
       });
     }
 
@@ -696,12 +2792,18 @@ class StoreService {
 
     if (stockDeltaFactor !== 0) {
       this.cachedProducts = this.cachedProducts.map((prod) => {
+        // Only deduct/restore physical stock for products that are currently physical inventory
+        // AND for order items whose snapshotted provenance at order time was 'nuestro_stock'.
+        const currentInv = this.getProductInventory(prod.id);
+        if (currentInv.source === 'la_cosmetics') return prod;
+
         const prodNameNorm = (prod.name || '').trim().toLowerCase();
         const matchingOrderItems = existingOrder.items.filter(
           (it) =>
-            it.productId === prod.id ||
-            (Boolean(prodNameNorm) &&
-              (it.name || '').trim().toLowerCase() === prodNameNorm)
+            resolveOrderItemSource(it) === 'nuestro_stock' &&
+            (it.productId === prod.id ||
+              (Boolean(prodNameNorm) &&
+                (it.name || '').trim().toLowerCase() === prodNameNorm))
         );
         if (matchingOrderItems.length === 0) return prod;
 

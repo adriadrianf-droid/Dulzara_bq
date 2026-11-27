@@ -77,6 +77,7 @@ export const BeautyImage: React.FC<BeautyImageProps> = React.memo(({
           referrerPolicy="no-referrer"
           loading={priority ? 'eager' : 'lazy'}
           decoding={priority ? 'sync' : 'async'}
+          fetchPriority={priority ? 'high' : 'auto'}
           onError={() => setHasError(true)}
           className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-105 animate-dulzara-fade"
         />

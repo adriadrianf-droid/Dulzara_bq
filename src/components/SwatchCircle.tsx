@@ -6,6 +6,7 @@ interface SwatchCircleProps {
   finish?: ShadeFinish | string;
   name?: string;
   stock?: number;
+  isAvailable?: boolean;
   isSelected?: boolean;
   size?: 'xs' | 'sm' | 'md' | 'lg';
   onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
@@ -17,12 +18,13 @@ export const SwatchCircle: React.FC<SwatchCircleProps> = React.memo(({
   finish = 'matte',
   name,
   stock = 1,
+  isAvailable,
   isSelected = false,
   size = 'md',
   onClick,
   className = '',
 }) => {
-  const isOutOfStock = stock <= 0;
+  const isOutOfStock = isAvailable !== undefined ? !isAvailable : stock <= 0;
 
   const sizeClasses = {
     xs: 'w-3.5 h-3.5',

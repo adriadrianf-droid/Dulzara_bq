@@ -16,6 +16,8 @@
     <title>Dulzara | Maquillaje, belleza y cuidado personal en Barranquilla</title>
     <meta name="description" content="Descubre Dulzara, tu tienda de maquillaje, productos de belleza y cuidado personal con domicilios rápidos y directos en Barranquilla y Soledad. Explora nuestro catálogo y realiza tus pedidos fácilmente por WhatsApp." />
     <meta name="keywords" content="Dulzara, Dulzara Barranquilla, tienda de maquillaje en Barranquilla, maquillaje Soledad Atlántico, productos de belleza en Barranquilla, productos de cuidado personal" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta property="og:locale" content="es_CO" />
     <meta property="og:title" content="Dulzara | Maquillaje, belleza y cuidado personal en Barranquilla" />
     <meta property="og:description" content="Descubre Dulzara, tu tienda de maquillaje, productos de belleza y cuidado personal con domicilios rápidos y directos en Barranquilla y Soledad. Explora nuestro catálogo y realiza tus pedidos fácilmente por WhatsApp." />
     <meta property="og:type" content="website" />
@@ -28,6 +30,7 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Dulzara | Maquillaje, belleza y cuidado personal en Barranquilla" />
     <meta name="twitter:description" content="Descubre Dulzara, tu tienda de maquillaje, productos de belleza y cuidado personal con domicilios rápidos y directos en Barranquilla y Soledad. Explora nuestro catálogo y realiza tus pedidos fácilmente por WhatsApp." />
+    <meta name="twitter:image" content="https://dulzara.vercel.app/favicon-512x512.png" />
     <link rel="canonical" href="https://dulzara.vercel.app/" />
     <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />
     <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png" />
@@ -37,18 +40,6 @@
     <link rel="shortcut icon" href="/favicon.ico" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/site.webmanifest" />
-    <script type="application/ld+json">
-      {
-        "@context": "https://schema.org",
-        "@type": "WebSite",
-        "name": "Dulzara",
-        "alternateName": [
-          "Dulzara Cosméticos",
-          "Dulzara Barranquilla"
-        ],
-        "url": "https://dulzara.vercel.app/"
-      }
-    </script>
     <script id="dulzara-schema-jsonld" type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -61,10 +52,18 @@
               "Dulzara Cosméticos",
               "Dulzara Barranquilla"
             ],
-            "url": "https://dulzara.vercel.app/"
+            "url": "https://dulzara.vercel.app/",
+            "potentialAction": {
+              "@type": "SearchAction",
+              "target": {
+                "@type": "EntryPoint",
+                "urlTemplate": "https://dulzara.vercel.app/catalogo?q={search_term_string}"
+              },
+              "query-input": "required name=search_term_string"
+            }
           },
           {
-            "@type": "OnlineStore",
+            "@type": ["Organization", "OnlineStore"],
             "@id": "https://dulzara.vercel.app/#store",
             "name": "Dulzara",
             "alternateName": "Dulzara Cosméticos",

@@ -24,16 +24,32 @@ import {
   Loader2,
   Upload,
   Image as ImageIcon,
-  Heart
+  Heart,
+  Tag,
+  Building2,
+  CheckSquare,
+  Square,
+  ArrowRightLeft,
+  Lock,
+  ClipboardList,
+  X,
+  FolderTree,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   Product,
+  Brand,
+  CategoryItem,
   Order,
   OrderStatus,
   StoreSettings,
   VariantType,
   ProductShade,
   ShadeFinish,
+  ProductSource,
+  SupplierAvailabilityStatus,
+  ProductInventoryRecord,
   OFFICIAL_CATEGORIES,
 } from '../types/store';
 import {
@@ -43,10 +59,16 @@ import {
   getCartItemKey,
   createWhatsAppUrl,
 } from '../utils/formatters';
+import {
+  isCatalogShadeAvailable,
+  resolveOrderItemSource,
+} from '../utils/availability';
 import { storeService, DEFAULT_HERO_SETTINGS, computeProductStock, normalizeStoreSettings } from '../services/storeService';
 import { AdminUser } from '../services/authService';
 import { BeautyImage } from './BeautyImage';
 import { SwatchCircle } from './SwatchCircle';
+import { AdminBrandsTab } from './AdminBrandsTab';
+import { AdminCategoriesTab } from './AdminCategoriesTab';
 
 const MAKEUP_QUICK_PALETTE: { name: string; hex: string }[] = [
   { name: 'Claro Marfil', hex: '#F3DFC8' },
@@ -95,7 +117,10 @@ interface AdminPanelProps {
   onLogout: () => void;
   onBackToStore: () => void;
   products: Product[];
+  brands: Brand[];
+  categories?: CategoryItem[];
   orders: Order[];
+  inventoryMap: Record<string, ProductInventoryRecord>;
   settings: StoreSettings;
   onRefreshData: () => void;
 }
@@ -105,20 +130,54 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onLogout,
   onBackToStore,
   products,
+  brands,
+  categories = [],
   orders,
+  inventoryMap = {},
   settings,
   onRefreshData,
 }) => {
-  const [activeTab, setActiveTab] = useState<'pedidos' | 'productos' | 'configuracion'>('pedidos');
+  const [activeTab, setActiveTab] = useState<'pedidos' | 'productos' | 'categorias' | 'marcas' | 'configuracion'>('pedidos');
+  const [brandCreateTrigger, setBrandCreateTrigger] = useState(0);
+  const [categoryCreateTrigger, setCategoryCreateTrigger] = useState(0);
+
+  // Dynamic category list for dropdowns (Firestore categories with fallback to OFFICIAL_CATEGORIES)
+  const categoryOptions = React.useMemo<CategoryItem[]>(() => {
+    if (categories.length > 0) return categories;
+    return OFFICIAL_CATEGORIES.map((name, idx) => ({
+      id: `fallback-${idx}`,
+      name,
+      slug: name.toLowerCase(),
+      order: idx,
+      subcategories: [],
+    }));
+  }, [categories]);
+
+  const categoryNamesList = React.useMemo(() => {
+    const names = categoryOptions.map((c) => c.name);
+    for (const p of products) {
+      if (p.category && !names.includes(p.category)) {
+        names.push(p.category);
+      }
+    }
+    return names;
+  }, [categoryOptions, products]);
   
   // Orders filter & search
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('todos');
+  const [orderFulfillmentFilter, setOrderFulfillmentFilter] = useState<'todos' | 'con_proveedor' | 'solo_stock'>('todos');
   const [orderSearchQuery, setOrderSearchQuery] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
 
-  // Products filter & search
+  // Products filter, provenance organization & batch selection
+  const [productSourceFilter, setProductSourceFilter] = useState<'todos' | ProductSource>('todos');
+  const [supplierStatusFilter, setSupplierStatusFilter] = useState<'todos' | SupplierAvailabilityStatus>('todos');
   const [productCategoryFilter, setProductCategoryFilter] = useState<string>('todos');
   const [productSearchQuery, setProductSearchQuery] = useState('');
+  const [selectedProductIds, setSelectedProductIds] = useState<Set<string>>(new Set());
+  const [bulkSupplierStatusMode, setBulkSupplierStatusMode] = useState<'auto' | SupplierAvailabilityStatus>('auto');
+  const [isBulkUpdatingSource, setIsBulkUpdatingSource] = useState(false);
+  const [updatingStatusProductId, setUpdatingStatusProductId] = useState<string | null>(null);
 
   // Product Modal (Create / Edit)
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
@@ -131,9 +190,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     price: string;
     originalPrice: string;
     category: Product['category'];
+    categoryId: string;
+    subcategory: string;
+    subcategoryId: string;
     stock: number;
+    source: ProductSource;
+    supplierStatus: SupplierAvailabilityStatus;
+    supplierCost: string;
     imageUrl: string;
+    galleryImages: string[];
     isFeatured: boolean;
+    isRecognizedBrand: boolean;
+    brandId: string;
     benefits: string;
     ingredients: string;
     howToUse: string;
@@ -146,9 +214,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     price: '',
     originalPrice: '',
     category: 'Rostro',
+    categoryId: '',
+    subcategory: '',
+    subcategoryId: '',
     stock: 10,
+    source: 'nuestro_stock',
+    supplierStatus: 'disponible',
+    supplierCost: '',
     imageUrl: '',
+    galleryImages: [],
     isFeatured: false,
+    isRecognizedBrand: false,
+    brandId: '',
     benefits: '',
     ingredients: '',
     howToUse: '',
@@ -188,6 +265,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Image compression states
   const [isCompressingHeroImage, setIsCompressingHeroImage] = useState(false);
   const [isCompressingProductImage, setIsCompressingProductImage] = useState(false);
+  const [isCompressingGalleryImage, setIsCompressingGalleryImage] = useState(false);
   const [compressingShadeId, setCompressingShadeId] = useState<string | null>(null);
   const [isSavingProduct, setIsSavingProduct] = useState(false);
   const [productFormError, setProductFormError] = useState<string | null>(null);
@@ -300,6 +378,58 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleGalleryImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const remainingSlots = Math.max(0, 4 - productFormData.galleryImages.length);
+    if (remainingSlots <= 0) {
+      setProductFormError('Puedes agregar hasta 4 fotos adicionales por producto.');
+      return;
+    }
+
+    setProductFormError(null);
+    setIsCompressingGalleryImage(true);
+    try {
+      const compressedList: string[] = [];
+      for (const file of files.slice(0, remainingSlots)) {
+        const compressedData = await compressImageFromDevice(file, 760, 0.78, 140000);
+        compressedList.push(compressedData);
+      }
+      if (compressedList.length > 0) {
+        setProductFormData((prev) => ({
+          ...prev,
+          galleryImages: [...prev.galleryImages, ...compressedList].slice(0, 4),
+        }));
+      }
+    } catch (err) {
+      setProductFormError(
+        err instanceof Error ? err.message : 'No se pudo adjuntar la foto adicional.'
+      );
+    } finally {
+      setIsCompressingGalleryImage(false);
+    }
+  };
+
+  const handleRemoveGalleryImage = (index: number) => {
+    setProductFormData((prev) => ({
+      ...prev,
+      galleryImages: prev.galleryImages.filter((_, idx) => idx !== index),
+    }));
+  };
+
+  const handleMoveGalleryImage = (index: number, direction: -1 | 1) => {
+    setProductFormData((prev) => {
+      const target = index + direction;
+      if (target < 0 || target >= prev.galleryImages.length) return prev;
+      const next = [...prev.galleryImages];
+      const [moved] = next.splice(index, 1);
+      next.splice(target, 0, moved);
+      return { ...prev, galleryImages: next };
+    });
+  };
+
   const handleShadeImageUpload = async (
     shadeId: string,
     e: React.ChangeEvent<HTMLInputElement>
@@ -347,16 +477,61 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   }, [orders]);
 
-  // Derived real KPI metrics (strictly authentic, no fake data)
+  const getProductInv = React.useCallback(
+    (productId: string): ProductInventoryRecord =>
+      inventoryMap[productId] || {
+        productId,
+        source: 'nuestro_stock',
+        updatedAt: '',
+      },
+    [inventoryMap]
+  );
+
+  const getOrderSourceSummary = React.useCallback((order: Order) => {
+    let ownUnits = 0;
+    let supplierUnits = 0;
+    let ownLines = 0;
+    let supplierLines = 0;
+    for (const it of order.items) {
+      if (resolveOrderItemSource(it) === 'la_cosmetics') {
+        supplierUnits += it.quantity;
+        supplierLines += 1;
+      } else {
+        ownUnits += it.quantity;
+        ownLines += 1;
+      }
+    }
+    return {
+      ownUnits,
+      supplierUnits,
+      ownLines,
+      supplierLines,
+      hasOwn: ownLines > 0,
+      hasSupplier: supplierLines > 0,
+    };
+  }, []);
+
+  // Derived real KPI metrics (strictly authentic; low-stock alerts only count physical own stock)
   const confirmedOrders = orders.filter((o) => o.status !== 'pendiente');
   const confirmedSalesRevenue = confirmedOrders.reduce((sum, o) => sum + o.total, 0);
   const pendingOrdersCount = orders.filter((o) => o.status === 'pendiente').length;
-  const lowStockCount = products.filter((p) => p.stock <= 3).length;
+  const ownStockProducts = products.filter(
+    (p) => getProductInv(p.id).source === 'nuestro_stock'
+  );
+  const supplierProducts = products.filter(
+    (p) => getProductInv(p.id).source === 'la_cosmetics'
+  );
+  const lowStockCount = ownStockProducts.filter((p) => p.stock <= 3).length;
 
-  // Filtered orders
+  // Filtered orders (status + fulfillment source + search)
   const filteredOrders = orders.filter((order) => {
     const matchesStatus =
       orderStatusFilter === 'todos' || order.status === orderStatusFilter;
+    const summary = getOrderSourceSummary(order);
+    const matchesFulfillment =
+      orderFulfillmentFilter === 'todos' ||
+      (orderFulfillmentFilter === 'con_proveedor' && summary.hasSupplier) ||
+      (orderFulfillmentFilter === 'solo_stock' && !summary.hasSupplier);
     const query = orderSearchQuery.toLowerCase().trim();
     const matchesSearch =
       !query ||
@@ -364,20 +539,120 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       order.customer.fullName.toLowerCase().includes(query) ||
       order.customer.city.toLowerCase().includes(query) ||
       order.customer.phone.includes(query);
-    return matchesStatus && matchesSearch;
+    return matchesStatus && matchesFulfillment && matchesSearch;
   });
 
-  // Filtered products
-  const filteredProducts = products.filter((product) => {
+  const brandById = React.useMemo(() => {
+    const map = new Map<string, Brand>();
+    for (const b of brands) {
+      map.set(b.id, b);
+    }
+    return map;
+  }, [brands]);
+
+  // Step 1: products matching current category & search (used for dynamic provenance counters)
+  const searchAndCategoryProducts = products.filter((product) => {
     const matchesCategory =
       productCategoryFilter === 'todos' || product.category === productCategoryFilter;
     const query = productSearchQuery.toLowerCase().trim();
+    const linkedBrand =
+      product.isRecognizedBrand && product.brandId
+        ? brandById.get(product.brandId)
+        : undefined;
     const matchesSearch =
       !query ||
       product.name.toLowerCase().includes(query) ||
-      product.description.toLowerCase().includes(query);
+      product.description.toLowerCase().includes(query) ||
+      (linkedBrand ? linkedBrand.name.toLowerCase().includes(query) : false);
     return matchesCategory && matchesSearch;
   });
+
+  const sourceCounts = React.useMemo(() => {
+    let own = 0;
+    let supplier = 0;
+    for (const p of searchAndCategoryProducts) {
+      if (getProductInv(p.id).source === 'la_cosmetics') {
+        supplier += 1;
+      } else {
+        own += 1;
+      }
+    }
+    return {
+      todos: searchAndCategoryProducts.length,
+      nuestro_stock: own,
+      la_cosmetics: supplier,
+    };
+  }, [searchAndCategoryProducts, getProductInv]);
+
+  // Step 2: apply provenance filter + optional supplier availability filter
+  const filteredProducts = searchAndCategoryProducts.filter((product) => {
+    const inv = getProductInv(product.id);
+    if (productSourceFilter !== 'todos' && inv.source !== productSourceFilter) {
+      return false;
+    }
+    if (
+      productSourceFilter === 'la_cosmetics' &&
+      supplierStatusFilter !== 'todos'
+    ) {
+      const effectiveStatus: SupplierAvailabilityStatus =
+        inv.supplierStatus ||
+        (product.catalogAvailability === 'available'
+          ? 'disponible'
+          : 'pendiente_confirmacion');
+      if (effectiveStatus !== supplierStatusFilter) return false;
+    }
+    return true;
+  });
+
+  // Keep selectedProductIds clean if products are deleted
+  React.useEffect(() => {
+    const existingIds = new Set(products.map((p) => p.id));
+    setSelectedProductIds((prev) => {
+      let pruned = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (existingIds.has(id)) {
+          next.add(id);
+        } else {
+          pruned = true;
+        }
+      }
+      return pruned ? next : prev;
+    });
+  }, [products]);
+
+  const visibleProductIds = React.useMemo(
+    () => filteredProducts.map((p) => p.id),
+    [filteredProducts]
+  );
+
+  const allVisibleSelected =
+    visibleProductIds.length > 0 &&
+    visibleProductIds.every((id) => selectedProductIds.has(id));
+
+  const toggleProductSelection = (productId: string) => {
+    setSelectedProductIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(productId)) {
+        next.delete(productId);
+      } else {
+        next.add(productId);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisibleProducts = () => {
+    setSelectedProductIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const id of visibleProductIds) next.delete(id);
+      } else {
+        for (const id of visibleProductIds) next.add(id);
+      }
+      return next;
+    });
+  };
 
   // Status Change handler
   const handleStatusChange = async (orderId: string, newStatus: OrderStatus) => {
@@ -389,6 +664,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           ? prevOrder.stockDeducted
           : prevStatus !== 'pendiente';
       const willBeDeducted = newStatus !== 'pendiente';
+      const summary = prevOrder ? getOrderSourceSummary(prevOrder) : null;
 
       await storeService.updateOrderStatus(orderId, newStatus);
       onRefreshData();
@@ -402,25 +678,98 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       let stockMsg = '';
       if (!wasDeducted && willBeDeducted) {
-        stockMsg = ' (existencias descontadas del inventario)';
+        stockMsg =
+          summary && !summary.hasOwn
+            ? ' (productos de L.A. Cosmetics · sin descuento de bodega propia)'
+            : summary && summary.hasSupplier
+            ? ' (existencias propias descontadas · ítems de L.A. Cosmetics pendientes de compra)'
+            : ' (existencias descontadas de nuestro stock)';
       } else if (wasDeducted && !willBeDeducted) {
-        stockMsg = ' (existencias restauradas al inventario)';
+        stockMsg =
+          summary && !summary.hasOwn
+            ? ''
+            : ' (existencias propias restauradas a nuestro stock)';
       }
       showFeedback(`Pedido #${orderId} actualizado a estado "${newStatus.toUpperCase()}"${stockMsg}.`);
     } catch (e) {
       console.error('Error updating status:', e);
+      showFeedback(
+        e instanceof Error
+          ? e.message
+          : 'No se pudo actualizar el estado del pedido.'
+      );
     }
   };
 
-  // Stock Quick Adjust
+  // Stock Quick Adjust (Nuestro stock only)
   const handleQuickStockChange = async (productId: string, currentStock: number, delta: number) => {
     const newStock = Math.max(0, currentStock + delta);
     try {
       await storeService.updateStock(productId, newStock);
       onRefreshData();
-      showFeedback(`Stock actualizado a ${newStock} unidades.`);
+      showFeedback(`Stock físico actualizado a ${newStock} unidades.`);
     } catch (e) {
       console.error('Error updating stock:', e);
+      showFeedback(
+        e instanceof Error ? e.message : 'No se pudo actualizar el stock.'
+      );
+    }
+  };
+
+  // Inline Supplier Availability Quick Update (L.A. Cosmetics)
+  const handleQuickSupplierStatusChange = async (
+    productId: string,
+    status: SupplierAvailabilityStatus
+  ) => {
+    setUpdatingStatusProductId(productId);
+    try {
+      await storeService.updateSupplierStatus(productId, status);
+      onRefreshData();
+      const labels: Record<SupplierAvailabilityStatus, string> = {
+        disponible: 'Disponible (visible para compra)',
+        agotado_temporal: 'Temporalmente agotado (oculto en tienda)',
+        pendiente_confirmacion: 'Pendiente de confirmación (oculto en tienda)',
+      };
+      showFeedback(`Disponibilidad L.A. Cosmetics actualizada: ${labels[status]}.`);
+    } catch (e) {
+      console.error('Error updating supplier status:', e);
+      showFeedback(
+        e instanceof Error
+          ? e.message
+          : 'No se pudo actualizar la disponibilidad con el proveedor.'
+      );
+    } finally {
+      setUpdatingStatusProductId(null);
+    }
+  };
+
+  // Bulk Provenance Reassignment
+  const handleBulkUpdateSource = async (targetSource: ProductSource) => {
+    if (selectedProductIds.size === 0 || isBulkUpdatingSource) return;
+    setIsBulkUpdatingSource(true);
+    try {
+      const ids = Array.from(selectedProductIds);
+      const count = await storeService.bulkUpdateProductSource(
+        ids,
+        targetSource,
+        bulkSupplierStatusMode
+      );
+      setSelectedProductIds(new Set());
+      onRefreshData();
+      const targetLabel =
+        targetSource === 'la_cosmetics' ? 'L.A. Cosmetics' : 'Nuestro stock';
+      showFeedback(
+        `Se actualizaron ${count} ${count === 1 ? 'referencia' : 'referencias'} a «${targetLabel}».`
+      );
+    } catch (e) {
+      console.error('Error updating provenance in bulk:', e);
+      showFeedback(
+        e instanceof Error
+          ? e.message
+          : 'No se pudo cambiar la procedencia de los productos seleccionados.'
+      );
+    } finally {
+      setIsBulkUpdatingSource(false);
     }
   };
 
@@ -429,16 +778,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setEditingProduct(null);
     setHasVariants(false);
     setProductFormError(null);
+    const defaultCat = categoryOptions[0];
     setProductFormData({
       name: '',
       shortDescription: '',
       description: '',
       price: '',
       originalPrice: '',
-      category: 'Rostro',
+      category: defaultCat ? defaultCat.name : 'Rostro',
+      categoryId: defaultCat && !defaultCat.id.startsWith('fallback-') ? defaultCat.id : '',
+      subcategory: '',
+      subcategoryId: '',
       stock: 15,
+      source: 'nuestro_stock',
+      supplierStatus: 'disponible',
+      supplierCost: '',
       imageUrl: '',
+      galleryImages: [],
       isFeatured: false,
+      isRecognizedBrand: false,
+      brandId: '',
       benefits: 'Fórmula hidratante\nAlta duración\nCruelty-free',
       ingredients: 'Extractos botánicos, Vitamina E, Aceite de Jojoba',
       howToUse: 'Aplicar suavemente sobre el rostro con movimientos circulares.',
@@ -452,7 +811,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleOpenEditProduct = (prod: Product) => {
     setEditingProduct(prod);
     setProductFormError(null);
+    const inv = getProductInv(prod.id);
+    const isSupplier = inv.source === 'la_cosmetics';
     const prodHasShades = Array.isArray(prod.shades) && prod.shades.length > 0;
+    const linkedValidBrand = Boolean(
+      prod.isRecognizedBrand && prod.brandId && brands.some((b) => b.id === prod.brandId)
+    );
+    const effectiveSupplierStatus: SupplierAvailabilityStatus =
+      inv.supplierStatus ||
+      (prod.catalogAvailability === 'available'
+        ? 'disponible'
+        : prod.stock > 0
+        ? 'disponible'
+        : 'pendiente_confirmacion');
+    const restoredStock =
+      isSupplier && typeof inv.physicalStockBackup === 'number'
+        ? inv.physicalStockBackup
+        : prod.stock;
+    const matchedCat =
+      categories.find((c) => c.id === prod.categoryId) ||
+      categories.find((c) => c.name.toLowerCase() === (prod.category || '').toLowerCase());
+    const matchedSub =
+      matchedCat && (prod.subcategoryId || prod.subcategory)
+        ? matchedCat.subcategories.find(
+            (s) =>
+              (prod.subcategoryId && s.id === prod.subcategoryId) ||
+              (prod.subcategory && s.name.toLowerCase() === prod.subcategory.toLowerCase())
+          )
+        : undefined;
+
     setHasVariants(prodHasShades);
     setProductFormData({
       name: prod.name,
@@ -460,15 +847,37 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       description: prod.description,
       price: prod.price > 0 ? formatCOPInputString(prod.price) : '',
       originalPrice: prod.originalPrice && prod.originalPrice > 0 ? formatCOPInputString(prod.originalPrice) : '',
-      category: prod.category,
-      stock: prod.stock,
+      category: matchedCat ? matchedCat.name : prod.category,
+      categoryId: matchedCat ? matchedCat.id : prod.categoryId || '',
+      subcategory: matchedSub ? matchedSub.name : prod.subcategory || '',
+      subcategoryId: matchedSub ? matchedSub.id : prod.subcategoryId || '',
+      stock: restoredStock,
+      source: inv.source,
+      supplierStatus: effectiveSupplierStatus,
+      supplierCost:
+        inv.supplierCost && inv.supplierCost > 0
+          ? formatCOPInputString(inv.supplierCost)
+          : '',
       imageUrl: prod.imageUrl,
+      galleryImages: Array.isArray(prod.galleryImages) ? [...prod.galleryImages] : [],
       isFeatured: !!prod.isFeatured,
+      isRecognizedBrand: linkedValidBrand,
+      brandId: linkedValidBrand && prod.brandId ? prod.brandId : '',
       benefits: prod.benefits ? prod.benefits.join('\n') : '',
       ingredients: prod.ingredients || '',
       howToUse: prod.howToUse || '',
       variantType: prod.variantType || 'tono',
-      shades: prodHasShades ? prod.shades!.map((s) => ({ ...s })) : [],
+      shades: prodHasShades
+        ? prod.shades!.map((s) => ({
+            ...s,
+            available:
+              typeof s.available === 'boolean'
+                ? s.available
+                : isSupplier
+                ? true
+                : s.stock > 0,
+          }))
+        : [],
     });
     setIsProductModalOpen(true);
   };
@@ -589,6 +998,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       finish: 'matte',
       hint: '',
       stock: 5,
+      available: true,
       imageUrl: '',
     };
     setHasVariants(true);
@@ -639,10 +1049,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
+    if (productFormData.isRecognizedBrand && !productFormData.brandId) {
+      setProductFormError('Selecciona una marca registrada o desactiva el interruptor «¿Es una marca reconocida?».');
+      return;
+    }
+
     const benefitsList = productFormData.benefits
       .split('\n')
       .map((b) => b.trim())
       .filter((b) => b.length > 0);
+
+    const isSupplier = productFormData.source === 'la_cosmetics';
 
     const cleanedShades: ProductShade[] = hasVariants
       ? productFormData.shades
@@ -653,7 +1070,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               name: s.name.trim(),
               colorHex: s.colorHex || '#E88CA5',
               finish: s.finish || 'matte',
-              stock: Math.max(0, Number(s.stock) || 0),
+              stock: isSupplier ? 0 : Math.max(0, Number(s.stock) || 0),
+              ...(isSupplier ? { available: s.available !== false } : {}),
             };
             if (s.hint?.trim()) {
               shadeObj.hint = s.hint.trim();
@@ -665,51 +1083,84 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           })
       : [];
 
-    const finalStock =
-      cleanedShades.length > 0
-        ? computeProductStock(cleanedShades, productFormData.stock)
-        : Math.max(0, Number(productFormData.stock) || 0);
+    const finalStock = isSupplier
+      ? 0
+      : cleanedShades.length > 0
+      ? computeProductStock(cleanedShades, productFormData.stock)
+      : Math.max(0, Number(productFormData.stock) || 0);
 
     const numericPrice = parseCOPInteger(productFormData.price);
     const numericOriginalPrice = parseCOPInteger(productFormData.originalPrice);
+    const numericSupplierCost = parseCOPInteger(productFormData.supplierCost);
+
+    const inventoryConfig = {
+      source: productFormData.source,
+      supplierStatus: isSupplier ? productFormData.supplierStatus : undefined,
+      supplierCost:
+        isSupplier && numericSupplierCost > 0 ? numericSupplierCost : undefined,
+    };
 
     setIsSavingProduct(true);
     try {
+      const cleanedGallery = productFormData.galleryImages
+        .map((url) => url.trim())
+        .filter((url) => url.length > 0 && url !== productFormData.imageUrl.trim())
+        .slice(0, 4);
+
       if (editingProduct) {
-        await storeService.updateProduct(editingProduct.id, {
-          name: productFormData.name.trim(),
-          shortDescription: productFormData.shortDescription.trim(),
-          description: productFormData.description.trim(),
-          price: numericPrice,
-          originalPrice: numericOriginalPrice > 0 ? numericOriginalPrice : undefined,
-          category: productFormData.category,
-          stock: finalStock,
-          imageUrl: productFormData.imageUrl,
-          isFeatured: productFormData.isFeatured,
-          benefits: benefitsList,
-          ingredients: productFormData.ingredients.trim(),
-          howToUse: productFormData.howToUse.trim(),
-          variantType: productFormData.variantType || 'tono',
-          shades: cleanedShades,
-        });
+        await storeService.updateProduct(
+          editingProduct.id,
+          {
+            name: productFormData.name.trim(),
+            shortDescription: productFormData.shortDescription.trim(),
+            description: productFormData.description.trim(),
+            price: numericPrice,
+            originalPrice: numericOriginalPrice > 0 ? numericOriginalPrice : undefined,
+            category: productFormData.category,
+            categoryId: productFormData.categoryId || undefined,
+            subcategory: productFormData.subcategory.trim() || undefined,
+            subcategoryId: productFormData.subcategoryId || undefined,
+            stock: finalStock,
+            imageUrl: productFormData.imageUrl,
+            galleryImages: cleanedGallery,
+            isFeatured: productFormData.isFeatured,
+            isRecognizedBrand: productFormData.isRecognizedBrand,
+            brandId: productFormData.isRecognizedBrand ? productFormData.brandId : undefined,
+            benefits: benefitsList,
+            ingredients: productFormData.ingredients.trim(),
+            howToUse: productFormData.howToUse.trim(),
+            variantType: productFormData.variantType || 'tono',
+            shades: cleanedShades,
+          },
+          inventoryConfig
+        );
         showFeedback(`Producto "${productFormData.name}" actualizado y guardado permanentemente en la base de datos.`);
       } else {
-        await storeService.addProduct({
-          name: productFormData.name.trim(),
-          shortDescription: productFormData.shortDescription.trim(),
-          description: productFormData.description.trim(),
-          price: numericPrice,
-          originalPrice: numericOriginalPrice > 0 ? numericOriginalPrice : undefined,
-          category: productFormData.category,
-          stock: finalStock,
-          imageUrl: productFormData.imageUrl,
-          isFeatured: productFormData.isFeatured,
-          benefits: benefitsList,
-          ingredients: productFormData.ingredients.trim(),
-          howToUse: productFormData.howToUse.trim(),
-          variantType: productFormData.variantType || 'tono',
-          shades: cleanedShades.length > 0 ? cleanedShades : undefined,
-        });
+        await storeService.addProduct(
+          {
+            name: productFormData.name.trim(),
+            shortDescription: productFormData.shortDescription.trim(),
+            description: productFormData.description.trim(),
+            price: numericPrice,
+            originalPrice: numericOriginalPrice > 0 ? numericOriginalPrice : undefined,
+            category: productFormData.category,
+            categoryId: productFormData.categoryId || undefined,
+            subcategory: productFormData.subcategory.trim() || undefined,
+            subcategoryId: productFormData.subcategoryId || undefined,
+            stock: finalStock,
+            imageUrl: productFormData.imageUrl,
+            galleryImages: cleanedGallery.length > 0 ? cleanedGallery : undefined,
+            isFeatured: productFormData.isFeatured,
+            isRecognizedBrand: productFormData.isRecognizedBrand,
+            brandId: productFormData.isRecognizedBrand ? productFormData.brandId : undefined,
+            benefits: benefitsList,
+            ingredients: productFormData.ingredients.trim(),
+            howToUse: productFormData.howToUse.trim(),
+            variantType: productFormData.variantType || 'tono',
+            shades: cleanedShades.length > 0 ? cleanedShades : undefined,
+          },
+          inventoryConfig
+        );
         showFeedback(`Producto "${productFormData.name}" creado y guardado permanentemente en la base de datos.`);
       }
 
@@ -717,7 +1168,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       onRefreshData();
     } catch (err) {
       console.error('Error saving product:', err);
-      setProductFormError('Ocurrió un problema al guardar en la base de datos. Verifica tu conexión o el tamaño de las fotos e inténtalo de nuevo.');
+      setProductFormError(
+        err instanceof Error
+          ? err.message
+          : 'Ocurrió un problema al guardar en la base de datos. Verifica tu conexión o el tamaño de las fotos e inténtalo de nuevo.'
+      );
     } finally {
       setIsSavingProduct(false);
     }
@@ -941,32 +1396,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="text-2xl font-bold text-[#382A30] tabular-nums">
               {products.length}
             </div>
-            <div className="text-[11px] text-[#382A30]/60 mt-1">
-              Productos disponibles en la tienda
+            <div className="text-[11px] text-[#382A30]/65 mt-1 tabular-nums">
+              {ownStockProducts.length} nuestro stock · {supplierProducts.length} L.A. Cosmetics
             </div>
           </div>
 
           <div className="p-5 bg-white rounded-2xl border border-[#E8BFCB]/60 shadow-xs">
             <div className="flex items-center justify-between text-[#382A30]/70 text-xs mb-2">
-              <span>Alertas de Inventario</span>
+              <span>Alertas de Nuestro Stock</span>
               <AlertTriangle className={`w-4 h-4 ${lowStockCount > 0 ? 'text-amber-600' : 'text-slate-400'}`} />
             </div>
             <div className={`text-2xl font-bold tabular-nums ${lowStockCount > 0 ? 'text-amber-700' : 'text-[#382A30]'}`}>
               {lowStockCount}
             </div>
             <div className="text-[11px] text-[#382A30]/60 mt-1">
-              Productos con 3 o menos existencias
+              Stock físico propio con 3 o menos unid.
             </div>
           </div>
 
         </div>
 
         {/* Tab Navigation Controls */}
-        <div className="flex items-center justify-between border-b border-[#E8BFCB]/50 pb-3">
-          <div className="flex items-center gap-2 p-1 bg-[#F7E5E9]/50 rounded-xl border border-[#E8BFCB]/50">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E8BFCB]/50 pb-3">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 p-1 bg-[#F7E5E9]/50 rounded-xl border border-[#E8BFCB]/50">
             <button
               onClick={() => setActiveTab('pedidos')}
-              className={`px-4 py-2 text-xs font-medium rounded-lg transition-all flex items-center gap-2 ${
+              className={`px-3.5 sm:px-4 py-2 text-xs font-medium rounded-lg transition-all flex items-center gap-2 cursor-pointer ${
                 activeTab === 'pedidos'
                   ? 'bg-white text-[#382A30] shadow-xs font-semibold'
                   : 'text-[#382A30]/70 hover:text-[#382A30]'
@@ -977,7 +1432,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </button>
             <button
               onClick={() => setActiveTab('productos')}
-              className={`px-4 py-2 text-xs font-medium rounded-lg transition-all flex items-center gap-2 ${
+              className={`px-3.5 sm:px-4 py-2 text-xs font-medium rounded-lg transition-all flex items-center gap-2 cursor-pointer ${
                 activeTab === 'productos'
                   ? 'bg-white text-[#382A30] shadow-xs font-semibold'
                   : 'text-[#382A30]/70 hover:text-[#382A30]'
@@ -987,8 +1442,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <span>Productos e Inventario ({products.length})</span>
             </button>
             <button
+              onClick={() => setActiveTab('categorias')}
+              className={`px-3.5 sm:px-4 py-2 text-xs font-medium rounded-lg transition-all flex items-center gap-2 cursor-pointer ${
+                activeTab === 'categorias'
+                  ? 'bg-white text-[#382A30] shadow-xs font-semibold'
+                  : 'text-[#382A30]/70 hover:text-[#382A30]'
+              }`}
+            >
+              <FolderTree className="w-4 h-4 text-[#B9788B]" />
+              <span>Categorías ({categoryOptions.length})</span>
+            </button>
+            <button
+              onClick={() => setActiveTab('marcas')}
+              className={`px-3.5 sm:px-4 py-2 text-xs font-medium rounded-lg transition-all flex items-center gap-2 cursor-pointer ${
+                activeTab === 'marcas'
+                  ? 'bg-white text-[#382A30] shadow-xs font-semibold'
+                  : 'text-[#382A30]/70 hover:text-[#382A30]'
+              }`}
+            >
+              <Tag className="w-4 h-4 text-[#B9788B]" />
+              <span>Marcas ({brands.length})</span>
+            </button>
+            <button
               onClick={() => setActiveTab('configuracion')}
-              className={`px-4 py-2 text-xs font-medium rounded-lg transition-all flex items-center gap-2 ${
+              className={`px-3.5 sm:px-4 py-2 text-xs font-medium rounded-lg transition-all flex items-center gap-2 cursor-pointer ${
                 activeTab === 'configuracion'
                   ? 'bg-white text-[#382A30] shadow-xs font-semibold'
                   : 'text-[#382A30]/70 hover:text-[#382A30]'
@@ -1002,10 +1479,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           {activeTab === 'productos' && (
             <button
               onClick={handleOpenCreateProduct}
-              className="px-4 py-2 bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs font-medium rounded-xl transition-all shadow-xs flex items-center gap-1.5"
+              className="px-4 py-2 bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs font-medium rounded-xl transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>Nuevo Producto</span>
+            </button>
+          )}
+
+          {activeTab === 'categorias' && (
+            <button
+              onClick={() => setCategoryCreateTrigger((c) => c + 1)}
+              className="px-4 py-2 bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs font-medium rounded-xl transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Nueva Categoría</span>
+            </button>
+          )}
+
+          {activeTab === 'marcas' && (
+            <button
+              onClick={() => setBrandCreateTrigger((c) => c + 1)}
+              className="px-4 py-2 bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs font-medium rounded-xl transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Nueva Marca</span>
             </button>
           )}
         </div>
@@ -1031,8 +1528,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           <div className="space-y-4">
             
             {/* Filter and search bar */}
-            <div className="flex flex-col sm:flex-row gap-3 justify-between items-center bg-white p-3.5 rounded-2xl border border-[#E8BFCB]/50">
-              <div className="relative w-full sm:w-72">
+            <div className="flex flex-col md:flex-row gap-3 justify-between items-stretch md:items-center bg-white p-3.5 rounded-2xl border border-[#E8BFCB]/50">
+              <div className="relative w-full md:w-72">
                 <Search className="w-4 h-4 text-[#382A30]/40 absolute left-3 top-2.5" />
                 <input
                   type="text"
@@ -1043,20 +1540,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 />
               </div>
 
-              <div className="flex items-center gap-2 w-full sm:w-auto">
-                <span className="text-xs text-[#382A30]/70 font-medium">Estado:</span>
-                <select
-                  value={orderStatusFilter}
-                  onChange={(e) => setOrderStatusFilter(e.target.value)}
-                  className="text-xs px-3 py-1.5 rounded-xl border border-[#E8BFCB] bg-white focus:outline-none text-[#382A30]"
-                >
-                  <option value="todos">Todos los estados</option>
-                  <option value="pendiente">Pendiente</option>
-                  <option value="confirmado">Confirmado</option>
-                  <option value="preparando">Preparando</option>
-                  <option value="enviado">Enviado</option>
-                  <option value="entregado">Entregado</option>
-                </select>
+              <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs text-[#382A30]/70 font-medium">Abastecimiento:</span>
+                  <select
+                    value={orderFulfillmentFilter}
+                    onChange={(e) =>
+                      setOrderFulfillmentFilter(
+                        e.target.value as 'todos' | 'con_proveedor' | 'solo_stock'
+                      )
+                    }
+                    className="text-xs px-2.5 py-1.5 rounded-xl border border-[#E8BFCB] bg-white focus:outline-none text-[#382A30]"
+                  >
+                    <option value="todos">Todos los pedidos</option>
+                    <option value="con_proveedor">Con ítems de L.A. Cosmetics</option>
+                    <option value="solo_stock">Solo Nuestro stock</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs text-[#382A30]/70 font-medium">Estado:</span>
+                  <select
+                    value={orderStatusFilter}
+                    onChange={(e) => setOrderStatusFilter(e.target.value)}
+                    className="text-xs px-2.5 py-1.5 rounded-xl border border-[#E8BFCB] bg-white focus:outline-none text-[#382A30]"
+                  >
+                    <option value="todos">Todos los estados</option>
+                    <option value="pendiente">Pendiente</option>
+                    <option value="confirmado">Confirmado</option>
+                    <option value="preparando">Preparando</option>
+                    <option value="enviado">Enviado</option>
+                    <option value="entregado">Entregado</option>
+                  </select>
+                </div>
               </div>
             </div>
 
@@ -1075,7 +1591,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         <th className="py-3.5 px-4">Fecha</th>
                         <th className="py-3.5 px-4">Cliente / Contacto</th>
                         <th className="py-3.5 px-4">Destino</th>
-                        <th className="py-3.5 px-4">Productos</th>
+                        <th className="py-3.5 px-4">Productos y Origen</th>
                         <th className="py-3.5 px-4 text-right">Total</th>
                         <th className="py-3.5 px-4">Estado</th>
                         <th className="py-3.5 px-4 text-center">Acciones</th>
@@ -1084,6 +1600,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <tbody className="divide-y divide-[#F7E5E9]">
                       {filteredOrders.map((order) => {
                         const totalUnits = order.items.reduce((s, it) => s + it.quantity, 0);
+                        const summary = getOrderSourceSummary(order);
                         return (
                           <tr key={order.id} className="hover:bg-[#FFFDF9]/60 transition-colors">
                             <td className="py-3.5 px-4 font-mono font-semibold text-[#382A30]">
@@ -1116,7 +1633,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               </span>
                             </td>
                             <td className="py-3.5 px-4 text-[#382A30]">
-                              <span>{order.items.length} ítems ({totalUnits} unid.)</span>
+                              <span className="block font-medium">
+                                {order.items.length} ítems ({totalUnits} unid.)
+                              </span>
+                              <div className="mt-1 flex flex-wrap items-center gap-1">
+                                {summary.hasOwn && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-[#F7E5E9]/70 text-[#382A30] border border-[#E8BFCB]/70 tabular-nums">
+                                    <Package className="w-2.5 h-2.5 text-[#B9788B]" />
+                                    {summary.hasSupplier
+                                      ? `${summary.ownUnits} propio`
+                                      : 'Nuestro stock'}
+                                  </span>
+                                )}
+                                {summary.hasSupplier && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[#F3EEF8] text-[#5B3E6D] border border-[#D8C6E8] tabular-nums">
+                                    <Building2 className="w-2.5 h-2.5 text-[#6D4C82]" />
+                                    {summary.hasOwn
+                                      ? `${summary.supplierUnits} L.A. Cosmetics`
+                                      : 'Pedir a L.A. Cosmetics'}
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="py-3.5 px-4 text-right font-bold tabular-nums text-[#382A30]">
                               {formatCOP(order.total)}
@@ -1169,167 +1706,547 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         {activeTab === 'productos' && (
           <div className="space-y-4">
             
-            {/* Filter and search */}
-            <div className="flex flex-col sm:flex-row gap-3 justify-between items-center bg-white p-3.5 rounded-2xl border border-[#E8BFCB]/50">
-              <div className="relative w-full sm:w-72">
-                <Search className="w-4 h-4 text-[#382A30]/40 absolute left-3 top-2.5" />
-                <input
-                  type="text"
-                  placeholder="Buscar producto por nombre..."
-                  value={productSearchQuery}
-                  onChange={(e) => setProductSearchQuery(e.target.value)}
-                  className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-[#E8BFCB] focus:border-[#B9788B] focus:outline-none"
-                />
+            {/* Provenance Organization Bar + Search & Category Filters */}
+            <div className="bg-white p-4 rounded-2xl border border-[#E8BFCB]/60 shadow-2xs space-y-3.5">
+              {/* 3-Option Provenance View Switcher with Live Counters */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div
+                  role="tablist"
+                  aria-label="Filtrar inventario por procedencia"
+                  className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#F7E5E9]/55 border border-[#E8BFCB]/60 w-fit"
+                >
+                  {(
+                    [
+                      {
+                        id: 'todos',
+                        label: 'Todos los productos',
+                        count: sourceCounts.todos,
+                        icon: Layers,
+                      },
+                      {
+                        id: 'nuestro_stock',
+                        label: 'Nuestro stock',
+                        count: sourceCounts.nuestro_stock,
+                        icon: Package,
+                      },
+                      {
+                        id: 'la_cosmetics',
+                        label: 'L.A. Cosmetics',
+                        count: sourceCounts.la_cosmetics,
+                        icon: Building2,
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const Icon = opt.icon;
+                    const isActive = productSourceFilter === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        onClick={() => {
+                          setProductSourceFilter(opt.id);
+                          if (opt.id !== 'la_cosmetics') {
+                            setSupplierStatusFilter('todos');
+                          }
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs transition-all flex items-center gap-1.5 cursor-pointer ${
+                          isActive
+                            ? 'bg-white text-[#382A30] font-semibold shadow-xs'
+                            : 'text-[#382A30]/70 hover:text-[#382A30] font-medium'
+                        }`}
+                      >
+                        <Icon
+                          className={`w-3.5 h-3.5 ${
+                            opt.id === 'la_cosmetics'
+                              ? 'text-[#6D4C82]'
+                              : 'text-[#B9788B]'
+                          }`}
+                        />
+                        <span>{opt.label}</span>
+                        <span
+                          className={`ml-0.5 px-1.5 py-0.5 rounded-md text-[10.5px] font-bold tabular-nums ${
+                            isActive
+                              ? opt.id === 'la_cosmetics'
+                                ? 'bg-[#F3EEF8] text-[#5B3E6D]'
+                                : 'bg-[#F7E5E9] text-[#B9788B]'
+                              : 'bg-white/65 text-[#382A30]/60'
+                          }`}
+                        >
+                          {opt.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Search + Category + Optional Supplier Availability Filter */}
+                <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center flex-1 lg:justify-end">
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-4 h-4 text-[#382A30]/40 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      placeholder="Buscar por nombre o marca..."
+                      value={productSearchQuery}
+                      onChange={(e) => setProductSearchQuery(e.target.value)}
+                      className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-[#E8BFCB] focus:border-[#B9788B] focus:outline-none"
+                    />
+                  </div>
+
+                  <select
+                    value={productCategoryFilter}
+                    onChange={(e) => setProductCategoryFilter(e.target.value)}
+                    aria-label="Filtrar por categoría"
+                    className="text-xs px-3 py-1.5 rounded-xl border border-[#E8BFCB] bg-white focus:outline-none text-[#382A30]"
+                  >
+                    <option value="todos">Todas las categorías</option>
+                    {categoryNamesList.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+
+                  {productSourceFilter === 'la_cosmetics' && (
+                    <select
+                      value={supplierStatusFilter}
+                      onChange={(e) =>
+                        setSupplierStatusFilter(
+                          e.target.value as 'todos' | SupplierAvailabilityStatus
+                        )
+                      }
+                      aria-label="Filtrar por disponibilidad del proveedor"
+                      className="text-xs px-3 py-1.5 rounded-xl border border-[#D8C6E8] bg-[#FAF7FD] focus:outline-none text-[#5B3E6D] font-medium"
+                    >
+                      <option value="todos">Todos los estados prov.</option>
+                      <option value="disponible">Disponible</option>
+                      <option value="agotado_temporal">Temporalmente agotado</option>
+                      <option value="pendiente_confirmacion">Pendiente de confirmación</option>
+                    </select>
+                  )}
+                </div>
               </div>
 
-              <div className="flex items-center gap-2 w-full sm:w-auto">
-                <span className="text-xs text-[#382A30]/70 font-medium">Categoría:</span>
-                <select
-                  value={productCategoryFilter}
-                  onChange={(e) => setProductCategoryFilter(e.target.value)}
-                  className="text-xs px-3 py-1.5 rounded-xl border border-[#E8BFCB] bg-white focus:outline-none text-[#382A30]"
-                >
-                  <option value="todos">Todas las categorías</option>
-                  {OFFICIAL_CATEGORIES.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {/* Contextual Multi-Select Batch Provenance Toolbar */}
+              {selectedProductIds.size > 0 && (
+                <div className="pt-3 border-t border-[#F7E5E9] flex flex-col md:flex-row md:items-center justify-between gap-3 animate-in fade-in duration-150">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-[#B9788B] text-white font-bold tabular-nums text-[11px]">
+                      {selectedProductIds.size}
+                    </span>
+                    <span className="font-semibold text-[#382A30]">
+                      {selectedProductIds.size === 1
+                        ? '1 referencia seleccionada'
+                        : `${selectedProductIds.size} referencias seleccionadas`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedProductIds(new Set())}
+                      className="text-[11px] text-[#382A30]/60 hover:text-[#382A30] inline-flex items-center gap-0.5 ml-1 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                      <span>Limpiar</span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isBulkUpdatingSource}
+                      onClick={() => handleBulkUpdateSource('nuestro_stock')}
+                      className="px-3 py-1.5 rounded-xl bg-[#F7E5E9] hover:bg-[#ebd3d9] text-[#382A30] border border-[#E8BFCB] text-xs font-semibold transition-colors inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isBulkUpdatingSource ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B9788B]" />
+                      ) : (
+                        <Package className="w-3.5 h-3.5 text-[#B9788B]" />
+                      )}
+                      <span>Pasar a Nuestro stock</span>
+                    </button>
+
+                    <div className="flex items-center gap-1.5 bg-[#FAF7FD] border border-[#D8C6E8] rounded-xl p-1">
+                      <select
+                        value={bulkSupplierStatusMode}
+                        onChange={(e) =>
+                          setBulkSupplierStatusMode(
+                            e.target.value as 'auto' | SupplierAvailabilityStatus
+                          )
+                        }
+                        disabled={isBulkUpdatingSource}
+                        aria-label="Disponibilidad inicial al pasar a L.A. Cosmetics"
+                        className="text-[11px] px-2 py-1 rounded-lg bg-white border border-[#D8C6E8]/70 text-[#5B3E6D] focus:outline-none"
+                      >
+                        <option value="auto">Estado: Auto</option>
+                        <option value="disponible">Disponible</option>
+                        <option value="agotado_temporal">Temp. agotado</option>
+                        <option value="pendiente_confirmacion">Pend. confirmación</option>
+                      </select>
+
+                      <button
+                        type="button"
+                        disabled={isBulkUpdatingSource}
+                        onClick={() => handleBulkUpdateSource('la_cosmetics')}
+                        className="px-3 py-1 rounded-lg bg-[#6D4C82] hover:bg-[#5B3E6D] text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                      >
+                        {isBulkUpdatingSource ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <ArrowRightLeft className="w-3.5 h-3.5" />
+                        )}
+                        <span>Pasar a L.A. Cosmetics</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Products Table */}
             <div className="bg-white rounded-2xl border border-[#E8BFCB]/60 overflow-hidden shadow-xs">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#F7E5E9]/50 text-[#382A30] uppercase text-[10px] tracking-wider border-b border-[#E8BFCB]/40 font-semibold">
-                    <tr>
-                      <th className="py-3.5 px-4">Producto</th>
-                      <th className="py-3.5 px-4">Categoría</th>
-                      <th className="py-3.5 px-4 text-right">Precio</th>
-                      <th className="py-3.5 px-4 text-center">Stock en Bodega</th>
-                      <th className="py-3.5 px-4 text-center">Estado</th>
-                      <th className="py-3.5 px-4 text-center">Acciones</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F7E5E9]">
-                    {filteredProducts.map((prod) => {
-                      const isLow = prod.stock <= 3;
-                      const isZero = prod.stock === 0;
-                      return (
-                        <tr key={prod.id} className="hover:bg-[#FFFDF9]/60 transition-colors">
-                          <td className="py-3.5 px-4">
-                            <div className="flex items-center gap-3">
-                              <div className="w-12 h-12 rounded-xl overflow-hidden shrink-0 bg-[#F7E5E9]/40 border border-[#E8BFCB]/30">
-                                <BeautyImage
-                                  src={prod.imageUrl}
-                                  alt={prod.name}
-                                  category={prod.category}
-                                  className="w-full h-full object-cover"
-                                />
+              {filteredProducts.length === 0 ? (
+                <div className="p-12 text-center text-xs text-[#382A30]/60 space-y-2">
+                  <p>No encontramos productos que coincidan con los filtros actuales.</p>
+                  {(productSourceFilter !== 'todos' ||
+                    productCategoryFilter !== 'todos' ||
+                    productSearchQuery.trim() ||
+                    supplierStatusFilter !== 'todos') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProductSourceFilter('todos');
+                        setSupplierStatusFilter('todos');
+                        setProductCategoryFilter('todos');
+                        setProductSearchQuery('');
+                      }}
+                      className="text-[#B9788B] font-semibold hover:underline cursor-pointer"
+                    >
+                      Restablecer filtros
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#F7E5E9]/50 text-[#382A30] uppercase text-[10px] tracking-wider border-b border-[#E8BFCB]/40 font-semibold">
+                      <tr>
+                        <th className="py-3.5 pl-4 pr-2 w-10">
+                          <button
+                            type="button"
+                            onClick={toggleSelectAllVisibleProducts}
+                            aria-label={
+                              allVisibleSelected
+                                ? 'Deseleccionar todos los productos visibles'
+                                : 'Seleccionar todos los productos visibles'
+                            }
+                            className="text-[#B9788B] hover:text-[#382A30] transition-colors flex items-center justify-center cursor-pointer"
+                          >
+                            {allVisibleSelected ? (
+                              <CheckSquare className="w-4 h-4" />
+                            ) : (
+                              <Square className="w-4 h-4 text-[#382A30]/40" />
+                            )}
+                          </button>
+                        </th>
+                        <th className="py-3.5 px-3">Producto</th>
+                        <th className="py-3.5 px-3">Categoría</th>
+                        <th className="py-3.5 px-3">Procedencia</th>
+                        <th className="py-3.5 px-3 text-right">Precio / Costo</th>
+                        <th className="py-3.5 px-3 text-center">Stock / Abastecimiento</th>
+                        <th className="py-3.5 px-3 text-center">Estado</th>
+                        <th className="py-3.5 px-3 text-center">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F7E5E9]">
+                      {filteredProducts.map((prod) => {
+                        const inv = getProductInv(prod.id);
+                        const isSupplier = inv.source === 'la_cosmetics';
+                        const supplierStatus: SupplierAvailabilityStatus =
+                          inv.supplierStatus ||
+                          (prod.catalogAvailability === 'available'
+                            ? 'disponible'
+                            : 'pendiente_confirmacion');
+                        const isLow = !isSupplier && prod.stock <= 3;
+                        const isZero = !isSupplier && prod.stock === 0;
+                        const isSelected = selectedProductIds.has(prod.id);
+                        const hasSupplierCost =
+                          isSupplier &&
+                          typeof inv.supplierCost === 'number' &&
+                          inv.supplierCost > 0;
+                        const marginAmount =
+                          hasSupplierCost && prod.price > 0
+                            ? prod.price - inv.supplierCost!
+                            : null;
+
+                        return (
+                          <tr
+                            key={prod.id}
+                            className={`transition-colors ${
+                              isSelected
+                                ? 'bg-[#FDF6F8]/90'
+                                : 'hover:bg-[#FFFDF9]/60'
+                            }`}
+                          >
+                            <td className="py-3.5 pl-4 pr-2">
+                              <button
+                                type="button"
+                                onClick={() => toggleProductSelection(prod.id)}
+                                aria-label={`Seleccionar ${prod.name}`}
+                                className="text-[#B9788B] hover:text-[#382A30] transition-colors flex items-center justify-center cursor-pointer"
+                              >
+                                {isSelected ? (
+                                  <CheckSquare className="w-4 h-4" />
+                                ) : (
+                                  <Square className="w-4 h-4 text-[#382A30]/35" />
+                                )}
+                              </button>
+                            </td>
+                            <td className="py-3.5 px-3">
+                              <div className="flex items-center gap-3">
+                                <div className="w-12 h-12 rounded-xl overflow-hidden shrink-0 bg-[#F7E5E9]/40 border border-[#E8BFCB]/30">
+                                  <BeautyImage
+                                    src={prod.imageUrl}
+                                    alt={prod.name}
+                                    category={prod.category}
+                                    className="w-full h-full object-cover"
+                                  />
+                                </div>
+                                <div className="min-w-0">
+                                  <span className="font-semibold text-[#382A30] block">
+                                    {prod.name}
+                                  </span>
+                                  <span className="text-[11px] text-[#382A30]/50 line-clamp-1 max-w-xs">
+                                    {prod.shortDescription}
+                                  </span>
+                                  {prod.shades && prod.shades.length > 0 && (
+                                    <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                                      {prod.shades.map((s) => {
+                                        const shadeAvail = isCatalogShadeAvailable(prod, s);
+                                        return (
+                                          <SwatchCircle
+                                            key={s.id}
+                                            colorHex={s.colorHex}
+                                            finish={s.finish}
+                                            name={
+                                              isSupplier
+                                                ? `${s.name} (${shadeAvail ? 'Disponible' : 'Agotado'})`
+                                                : `${s.name} (${s.stock} disp.)`
+                                            }
+                                            stock={s.stock}
+                                            isAvailable={shadeAvail}
+                                            size="xs"
+                                          />
+                                        );
+                                      })}
+                                      <span className="text-[10px] font-medium text-[#B9788B]">
+                                        {prod.shades.length} {getVariantLabel(prod.variantType).toLowerCase()}s
+                                      </span>
+                                    </div>
+                                  )}
+                                  {prod.galleryImages && prod.galleryImages.length > 0 && (
+                                    <span className="inline-flex items-center gap-1 mt-0.5 text-[10px] text-[#382A30]/55">
+                                      <ImageIcon className="w-2.5 h-2.5 text-[#B9788B]" />
+                                      <span>{1 + prod.galleryImages.length} fotos</span>
+                                    </span>
+                                  )}
+                                </div>
                               </div>
-                              <div>
-                                <span className="font-semibold text-[#382A30] block">
-                                  {prod.name}
+                            </td>
+                            <td className="py-3.5 px-3">
+                              <span className="text-[11px] uppercase tracking-wider text-[#B9788B] font-medium block">
+                                {prod.category}
+                              </span>
+                              {prod.subcategory && (
+                                <span className="text-[11px] text-[#382A30]/65 block">
+                                  › {prod.subcategory}
                                 </span>
-                                <span className="text-[11px] text-[#382A30]/50 line-clamp-1 max-w-sm">
-                                  {prod.shortDescription}
+                              )}
+                              {prod.isRecognizedBrand && prod.brandId && brandById.get(prod.brandId) && (
+                                <span className="inline-flex items-center gap-1 mt-1 text-[10.5px] font-medium text-[#382A30]/80 bg-[#FDF6F8] border border-[#E8BFCB]/70 px-2 py-0.5 rounded-md">
+                                  <Tag className="w-2.5 h-2.5 text-[#B9788B]" />
+                                  <span>{brandById.get(prod.brandId)!.name}</span>
                                 </span>
-                                {prod.shades && prod.shades.length > 0 && (
-                                  <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                                    {prod.shades.map((s) => (
-                                      <SwatchCircle
-                                        key={s.id}
-                                        colorHex={s.colorHex}
-                                        finish={s.finish}
-                                        name={`${s.name} (${s.stock} disp.)`}
-                                        stock={s.stock}
-                                        size="xs"
-                                      />
-                                    ))}
-                                    <span className="text-[10px] font-medium text-[#B9788B]">
-                                      {prod.shades.length} {getVariantLabel(prod.variantType).toLowerCase()}s
+                              )}
+                            </td>
+                            <td className="py-3.5 px-3 whitespace-nowrap">
+                              {isSupplier ? (
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#F3EEF8] text-[#5B3E6D] border border-[#D8C6E8]">
+                                  <Building2 className="w-3 h-3 text-[#6D4C82]" />
+                                  <span>L.A. Cosmetics</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[#F7E5E9]/70 text-[#382A30] border border-[#E8BFCB]">
+                                  <Package className="w-3 h-3 text-[#B9788B]" />
+                                  <span>Nuestro stock</span>
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-3 text-right tabular-nums whitespace-nowrap">
+                              <span className="font-bold text-[#382A30] block">
+                                {formatCOP(prod.price)}
+                              </span>
+                              {hasSupplierCost && (
+                                <span
+                                  className="text-[10.5px] text-[#5B3E6D]/85 block mt-0.5"
+                                  title={
+                                    marginAmount !== null
+                                      ? `Margen bruto estimado: ${formatCOP(Math.max(0, marginAmount))}`
+                                      : undefined
+                                  }
+                                >
+                                  Costo: {formatCOP(inv.supplierCost!)}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-3 text-center">
+                              {isSupplier ? (
+                                <div className="inline-flex flex-col items-center gap-0.5">
+                                  <select
+                                    value={supplierStatus}
+                                    disabled={updatingStatusProductId === prod.id}
+                                    onChange={(e) =>
+                                      handleQuickSupplierStatusChange(
+                                        prod.id,
+                                        e.target.value as SupplierAvailabilityStatus
+                                      )
+                                    }
+                                    aria-label={`Disponibilidad de ${prod.name} con L.A. Cosmetics`}
+                                    className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg border focus:outline-none cursor-pointer transition-colors disabled:opacity-50 ${
+                                      supplierStatus === 'disponible'
+                                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                        : supplierStatus === 'agotado_temporal'
+                                        ? 'bg-red-50 text-red-700 border-red-200'
+                                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                                    }`}
+                                  >
+                                    <option value="disponible">Disponible</option>
+                                    <option value="agotado_temporal">Temp. agotado</option>
+                                    <option value="pendiente_confirmacion">Pend. confirmación</option>
+                                  </select>
+                                  <span className="text-[9.5px] text-[#382A30]/50">
+                                    Sin conteo físico
+                                  </span>
+                                </div>
+                              ) : (
+                                /* Direct Quick Stock Control (Nuestro stock) */
+                                <div className="inline-flex items-center border border-[#E8BFCB] rounded-lg bg-white overflow-hidden">
+                                  <button
+                                    onClick={() => handleQuickStockChange(prod.id, prod.stock, -1)}
+                                    className="px-2 py-0.5 text-xs hover:bg-[#F7E5E9] transition-colors cursor-pointer"
+                                    title="Reducir stock físico"
+                                  >
+                                    -
+                                  </button>
+                                  <span
+                                    className={`px-2.5 py-0.5 font-bold tabular-nums min-w-8 text-center ${
+                                      isZero ? 'text-red-600' : isLow ? 'text-amber-700' : 'text-[#382A30]'
+                                    }`}
+                                  >
+                                    {prod.stock}
+                                  </span>
+                                  <button
+                                    onClick={() => handleQuickStockChange(prod.id, prod.stock, 1)}
+                                    className="px-2 py-0.5 text-xs hover:bg-[#F7E5E9] transition-colors cursor-pointer"
+                                    title="Aumentar stock físico"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-3 text-center whitespace-nowrap">
+                              {isSupplier ? (
+                                supplierStatus === 'disponible' ? (
+                                  <div className="inline-flex flex-col items-center">
+                                    <span className="text-emerald-700 font-semibold text-[11px]">
+                                      Visible en tienda
+                                    </span>
+                                    <span className="text-[9.5px] text-[#5B3E6D]/75">
+                                      Por proveedor
                                     </span>
                                   </div>
-                                )}
+                                ) : supplierStatus === 'agotado_temporal' ? (
+                                  <div className="inline-flex flex-col items-center">
+                                    <span className="text-red-700 font-semibold text-[11px]">
+                                      Agotado prov.
+                                    </span>
+                                    <span className="text-[9.5px] text-[#382A30]/60">
+                                      Oculto a clientes
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <div className="inline-flex flex-col items-center">
+                                    <span className="text-amber-700 font-semibold text-[11px]">
+                                      Por confirmar
+                                    </span>
+                                    <span className="text-[9.5px] text-[#382A30]/60">
+                                      Oculto a clientes
+                                    </span>
+                                  </div>
+                                )
+                              ) : isZero ? (
+                                <div className="inline-flex flex-col items-center">
+                                  <span className="text-red-700 font-semibold text-[11px]">Agotado</span>
+                                  <span className="text-[9.5px] text-[#382A30]/60">Oculto a clientes</span>
+                                </div>
+                              ) : isLow ? (
+                                <span className="text-amber-700 font-semibold text-[11px]">Bajo ({prod.stock})</span>
+                              ) : (
+                                <span className="text-emerald-700 font-medium text-[11px]">Normal</span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-3 text-center">
+                              <div className="flex items-center justify-center gap-1.5">
+                                <button
+                                  onClick={() => handleOpenEditProduct(prod)}
+                                  className="p-1.5 text-[#382A30]/70 hover:text-[#B9788B] hover:bg-[#F7E5E9] rounded-lg transition-colors cursor-pointer"
+                                  title="Editar producto"
+                                >
+                                  <Edit2 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteProductClick(prod.id, prod.name)}
+                                  className="p-1.5 text-[#382A30]/50 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                                  title="Eliminar producto"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
                               </div>
-                            </div>
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <span className="text-[11px] uppercase tracking-wider text-[#B9788B] font-medium">
-                              {prod.category}
-                            </span>
-                          </td>
-                          <td className="py-3.5 px-4 text-right font-bold tabular-nums text-[#382A30]">
-                            {formatCOP(prod.price)}
-                          </td>
-                          <td className="py-3.5 px-4 text-center">
-                            {/* Direct Quick Stock Control */}
-                            <div className="inline-flex items-center border border-[#E8BFCB] rounded-lg bg-white overflow-hidden">
-                              <button
-                                onClick={() => handleQuickStockChange(prod.id, prod.stock, -1)}
-                                className="px-2 py-0.5 text-xs hover:bg-[#F7E5E9] transition-colors"
-                                title="Reducir stock"
-                              >
-                                -
-                              </button>
-                              <span className={`px-2.5 py-0.5 font-bold tabular-nums min-w-8 text-center ${
-                                isZero ? 'text-red-600' : isLow ? 'text-amber-700' : 'text-[#382A30]'
-                              }`}>
-                                {prod.stock}
-                              </span>
-                              <button
-                                onClick={() => handleQuickStockChange(prod.id, prod.stock, 1)}
-                                className="px-2 py-0.5 text-xs hover:bg-[#F7E5E9] transition-colors"
-                                title="Aumentar stock"
-                              >
-                                +
-                              </button>
-                            </div>
-                          </td>
-                          <td className="py-3.5 px-4 text-center">
-                            {isZero ? (
-                              <div className="inline-flex flex-col items-center">
-                                <span className="text-red-700 font-semibold text-[11px]">Agotado</span>
-                                <span className="text-[9.5px] text-[#382A30]/60">Oculto a clientes</span>
-                              </div>
-                            ) : isLow ? (
-                              <span className="text-amber-700 font-semibold text-[11px]">Bajo ({prod.stock})</span>
-                            ) : (
-                              <span className="text-emerald-700 font-medium text-[11px]">Normal</span>
-                            )}
-                          </td>
-                          <td className="py-3.5 px-4 text-center">
-                            <div className="flex items-center justify-center gap-1.5">
-                              <button
-                                onClick={() => handleOpenEditProduct(prod)}
-                                className="p-1.5 text-[#382A30]/70 hover:text-[#B9788B] hover:bg-[#F7E5E9] rounded-lg transition-colors"
-                                title="Editar producto"
-                              >
-                                <Edit2 className="w-4 h-4" />
-                              </button>
-                              <button
-                                onClick={() => handleDeleteProductClick(prod.id, prod.name)}
-                                className="p-1.5 text-[#382A30]/50 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                                title="Eliminar producto"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
           </div>
         )}
 
-        {/* TAB 3: CONFIGURACIÓN & FIREBASE INTEGRATION */}
+        {/* TAB 3: CATEGORÍAS Y SUBCATEGORÍAS */}
+        {activeTab === 'categorias' && (
+          <AdminCategoriesTab
+            categories={categoryOptions}
+            products={products}
+            externalCreateTrigger={categoryCreateTrigger}
+          />
+        )}
+
+        {/* TAB 4: MARCAS */}
+        {activeTab === 'marcas' && (
+          <AdminBrandsTab
+            brands={brands}
+            products={products}
+            categories={categoryOptions}
+            onRefreshData={onRefreshData}
+            onShowFeedback={showFeedback}
+            externalCreateTrigger={brandCreateTrigger}
+          />
+        )}
+
+        {/* TAB 4: CONFIGURACIÓN & FIREBASE INTEGRATION */}
         {activeTab === 'configuracion' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
 
@@ -1709,19 +2626,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div className="text-xs text-[#382A30]/80 space-y-2">
-                <h4 className="font-semibold text-[#382A30]">Esquema Firestore preparado:</h4>
+                <h4 className="font-semibold text-[#382A30]">Esquema Firestore protegido:</h4>
                 <ul className="list-disc pl-4 space-y-1">
-                  <li><code>/products/{'{id}'}</code>: Lectura pública sin autenticación, escritura restringida a administradores.</li>
-                  <li><code>/orders/{'{id}'}</code>: Creación permitida para clientes sin cuenta; lectura y actualización de estado protegida para administradores.</li>
-                  <li><code>/settings/store</code>: Parámetros de la tienda y WhatsApp.</li>
+                  <li><code>/products/{'{id}'}</code>: Lectura pública sin exponer procedencia ni costos; escritura exclusiva de administradores.</li>
+                  <li><code>/product_inventory/{'{id}'}</code>: Colección privada administrativa para procedencia (Nuestro stock / L.A. Cosmetics), disponibilidad de abastecimiento y costo de adquisición.</li>
+                  <li><code>/categories/{'{id}'}</code>: Categorías, subcategorías, orden e imágenes con lectura pública y escritura exclusiva de administradores.</li>
+                  <li><code>/brands/{'{id}'}</code>: Marcas reconocidas con lectura pública para clientes/SEO y escritura exclusiva de administradores.</li>
+                  <li><code>/orders/{'{id}'}</code>: Creación permitida en checkout; lectura, listado y gestión protegidos únicamente para administradores.</li>
+                  <li><code>/settings/store</code>: Parámetros públicos y tiempos estimados de entrega con escritura exclusiva de administradores.</li>
                 </ul>
               </div>
 
               <div className="p-3.5 bg-[#F7E5E9]/50 border border-[#E8BFCB]/50 rounded-2xl text-xs text-[#382A30]/80 space-y-1">
-                <span className="font-semibold text-[#382A30] block">Reglas de Seguridad listas:</span>
+                <span className="font-semibold text-[#382A30] block">Aislamiento de inventario activo:</span>
                 <p className="text-[11px] font-mono bg-white p-2 rounded-lg border border-[#E8BFCB]/40 overflow-x-auto">
-                  allow read: if true;<br />
-                  allow write: if request.auth != null;
+                  match /product_inventory/{'{productId}'} {'{'}<br />
+                  &nbsp;&nbsp;allow read, write: if isAdmin();<br />
+                  {'}'}
                 </p>
               </div>
             </div>
@@ -1820,50 +2741,133 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               </div>
 
+              {/* Fulfillment Breakdown Summary (Snapshotted at Order Time) */}
+              {(() => {
+                const summary = getOrderSourceSummary(selectedOrder);
+                let estimatedSupplierCost = 0;
+                let hasAnyRecordedCost = false;
+                for (const it of selectedOrder.items) {
+                  if (resolveOrderItemSource(it) === 'la_cosmetics') {
+                    const invCost = inventoryMap[it.productId]?.supplierCost;
+                    if (typeof invCost === 'number' && invCost > 0) {
+                      estimatedSupplierCost += invCost * it.quantity;
+                      hasAnyRecordedCost = true;
+                    }
+                  }
+                }
+                return (
+                  <div className="p-3.5 rounded-2xl bg-[#FFFDF9] border border-[#E8BFCB]/70 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#382A30] text-[11px] uppercase tracking-wider inline-flex items-center gap-1.5">
+                        <ClipboardList className="w-3.5 h-3.5 text-[#B9788B]" />
+                        <span>Resumen de Abastecimiento</span>
+                      </span>
+                      <span className="text-[10px] text-[#382A30]/55">
+                        Origen al momento de compra
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div className="p-2.5 rounded-xl bg-[#FDF6F8] border border-[#E8BFCB]/60 flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 font-medium text-[#382A30]">
+                          <Package className="w-3.5 h-3.5 text-[#B9788B]" />
+                          <span>Nuestro stock</span>
+                        </span>
+                        <strong className="tabular-nums text-[#382A30]">
+                          {summary.ownUnits} {summary.ownUnits === 1 ? 'unid.' : 'unid.'}
+                        </strong>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-[#FAF7FD] border border-[#D8C6E8] flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-[#5B3E6D]">
+                          <Building2 className="w-3.5 h-3.5 text-[#6D4C82]" />
+                          <span>Pedir a L.A. Cosmetics</span>
+                        </span>
+                        <strong className="tabular-nums text-[#5B3E6D]">
+                          {summary.supplierUnits} {summary.supplierUnits === 1 ? 'unid.' : 'unid.'}
+                        </strong>
+                      </div>
+                    </div>
+
+                    {summary.hasSupplier && hasAnyRecordedCost && (
+                      <div className="pt-1.5 border-t border-[#F7E5E9] flex items-center justify-between text-[11px] text-[#5B3E6D]">
+                        <span>Costo estimado de compra al proveedor:</span>
+                        <strong className="tabular-nums">{formatCOP(estimatedSupplierCost)}</strong>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Items */}
               <div className="space-y-2">
                 <h4 className="font-semibold text-[#382A30] text-[11px] uppercase tracking-wider">
                   Productos Solicitados:
                 </h4>
                 <div className="divide-y divide-[#F7E5E9] border border-[#E8BFCB]/40 rounded-xl overflow-hidden bg-white">
-                  {selectedOrder.items.map((it) => (
-                    <div
-                      key={getCartItemKey(it.productId, it.selectedShade?.id)}
-                      className="p-3 flex items-center justify-between gap-2"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-10 h-10 rounded-lg overflow-hidden bg-[#F7E5E9]/40 shrink-0">
-                          <BeautyImage
-                            src={it.imageUrl}
-                            alt={it.name}
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                        <div>
-                          <span className="font-medium text-[#382A30] block">{it.name}</span>
-                          {it.selectedShade && (
-                            <span className="inline-flex items-center gap-1.5 text-[11px] text-[#382A30]/85 bg-[#F7E5E9]/70 px-2 py-0.5 rounded-full my-0.5 border border-[#E8BFCB]/50">
-                              <SwatchCircle
-                                colorHex={it.selectedShade.colorHex}
-                                finish={it.selectedShade.finish}
-                                name={it.selectedShade.name}
-                                size="xs"
-                              />
-                              <span className="font-medium">
-                                {getVariantLabel(it.variantType)}: {it.selectedShade.name}
+                  {selectedOrder.items.map((it) => {
+                    const itemSource = resolveOrderItemSource(it);
+                    const isItemSupplier = itemSource === 'la_cosmetics';
+                    const recordedUnitCost = isItemSupplier
+                      ? inventoryMap[it.productId]?.supplierCost
+                      : undefined;
+                    return (
+                      <div
+                        key={getCartItemKey(it.productId, it.selectedShade?.id)}
+                        className="p-3 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-10 h-10 rounded-lg overflow-hidden bg-[#F7E5E9]/40 shrink-0">
+                            <BeautyImage
+                              src={it.imageUrl}
+                              alt={it.name}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium text-[#382A30]">{it.name}</span>
+                              {isItemSupplier ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[#F3EEF8] text-[#5B3E6D] border border-[#D8C6E8] shrink-0">
+                                  <Building2 className="w-2.5 h-2.5 text-[#6D4C82]" />
+                                  <span>Obtener de L.A. Cosmetics</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-[#F7E5E9]/70 text-[#382A30] border border-[#E8BFCB]/70 shrink-0">
+                                  <Package className="w-2.5 h-2.5 text-[#B9788B]" />
+                                  <span>Nuestro stock</span>
+                                </span>
+                              )}
+                            </div>
+                            {it.selectedShade && (
+                              <span className="inline-flex items-center gap-1.5 text-[11px] text-[#382A30]/85 bg-[#F7E5E9]/70 px-2 py-0.5 rounded-full my-0.5 border border-[#E8BFCB]/50">
+                                <SwatchCircle
+                                  colorHex={it.selectedShade.colorHex}
+                                  finish={it.selectedShade.finish}
+                                  name={it.selectedShade.name}
+                                  size="xs"
+                                />
+                                <span className="font-medium">
+                                  {getVariantLabel(it.variantType)}: {it.selectedShade.name}
+                                </span>
                               </span>
+                            )}
+                            <span className="text-[#382A30]/55 text-[11px] block">
+                              {it.quantity} unid. × {formatCOP(it.price)}
+                              {typeof recordedUnitCost === 'number' && recordedUnitCost > 0 && (
+                                <span className="text-[#5B3E6D] ml-1.5">
+                                  · Costo prov.: {formatCOP(recordedUnitCost)} c/u
+                                </span>
+                              )}
                             </span>
-                          )}
-                          <span className="text-[#382A30]/50 text-[11px] block">
-                            {it.quantity} unid. × {formatCOP(it.price)}
-                          </span>
+                          </div>
                         </div>
+                        <span className="font-bold tabular-nums text-[#382A30] shrink-0">
+                          {formatCOP(it.price * it.quantity)}
+                        </span>
                       </div>
-                      <span className="font-bold tabular-nums text-[#382A30] shrink-0">
-                        {formatCOP(it.price * it.quantity)}
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1949,58 +2953,354 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block font-semibold text-[#382A30] mb-1">
-                    Categoría *
-                  </label>
-                  <select
-                    value={productFormData.category}
-                    onChange={(e) =>
-                      setProductFormData({
-                        ...productFormData,
-                        category: e.target.value as Product['category'],
-                      })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8BFCB] bg-white focus:outline-none"
-                  >
-                    {OFFICIAL_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
+              {/* PROCEDENCIA DEL PRODUCTO (Selector deslizante administrativo) */}
+              <div className="p-4 rounded-2xl bg-[#FFFDF9] border border-[#E8BFCB] space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <label className="font-serif-brand font-semibold text-sm text-[#382A30] block">
+                      Procedencia del producto
+                    </label>
+                    <span className="text-[11px] text-[#382A30]/60 block">
+                      Define si este artículo se controla en nuestro inventario físico o mediante abastecimiento con proveedor.
+                    </span>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-[#B9788B] bg-[#F7E5E9]/75 px-2 py-0.5 rounded-md border border-[#E8BFCB]/70">
+                    <Lock className="w-2.5 h-2.5" />
+                    <span>Solo admin</span>
+                  </span>
                 </div>
 
-                <div>
-                  <label className="block font-semibold text-[#382A30] mb-1">
-                    Existencias en Bodega (Stock) *
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={0}
-                    disabled={hasVariants && productFormData.shades.length > 0}
-                    value={
-                      hasVariants && productFormData.shades.length > 0
-                        ? computeProductStock(productFormData.shades, productFormData.stock)
-                        : productFormData.stock
-                    }
-                    onChange={(e) =>
-                      setProductFormData({ ...productFormData, stock: Number(e.target.value) })
-                    }
-                    className={`w-full px-3.5 py-2.5 rounded-xl border border-[#E8BFCB] focus:border-[#B9788B] focus:outline-none ${
-                      hasVariants && productFormData.shades.length > 0
-                        ? 'bg-[#F7E5E9]/50 text-[#382A30]/75 cursor-not-allowed font-bold'
-                        : ''
-                    }`}
+                {/* Aesthetic Sliding Segmented Control */}
+                <div
+                  role="radiogroup"
+                  aria-label="Procedencia del producto"
+                  className="relative grid grid-cols-2 p-1 rounded-2xl bg-[#F7E5E9]/75 border border-[#E8BFCB]/80 select-none"
+                >
+                  {/* Sliding Active Thumb */}
+                  <div
+                    aria-hidden="true"
+                    className="absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-xl bg-white shadow-sm border border-[#E8BFCB]/80 transition-transform duration-200 ease-out pointer-events-none"
+                    style={{
+                      transform:
+                        productFormData.source === 'la_cosmetics'
+                          ? 'translateX(100%)'
+                          : 'translateX(0%)',
+                    }}
                   />
-                  {hasVariants && productFormData.shades.length > 0 && (
-                    <span className="text-[10px] text-[#B9788B] font-medium block mt-0.5">
-                      ✦ Calculado automáticamente como la suma del stock de sus {productFormData.shades.length} variantes.
-                    </span>
-                  )}
+
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={productFormData.source === 'nuestro_stock'}
+                    onClick={() =>
+                      setProductFormData((prev) => ({
+                        ...prev,
+                        source: 'nuestro_stock',
+                      }))
+                    }
+                    className={`relative z-10 py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                      productFormData.source === 'nuestro_stock'
+                        ? 'text-[#382A30]'
+                        : 'text-[#382A30]/60 hover:text-[#382A30]'
+                    }`}
+                  >
+                    <Package
+                      className={`w-4 h-4 shrink-0 ${
+                        productFormData.source === 'nuestro_stock'
+                          ? 'text-[#B9788B]'
+                          : 'text-[#382A30]/45'
+                      }`}
+                    />
+                    <div className="text-left leading-tight">
+                      <span className="block text-xs font-semibold">Nuestro stock</span>
+                      <span className="hidden sm:block text-[10px] text-[#382A30]/55">
+                        Existencias físicas propias
+                      </span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={productFormData.source === 'la_cosmetics'}
+                    onClick={() =>
+                      setProductFormData((prev) => ({
+                        ...prev,
+                        source: 'la_cosmetics',
+                      }))
+                    }
+                    className={`relative z-10 py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                      productFormData.source === 'la_cosmetics'
+                        ? 'text-[#5B3E6D]'
+                        : 'text-[#382A30]/60 hover:text-[#382A30]'
+                    }`}
+                  >
+                    <Building2
+                      className={`w-4 h-4 shrink-0 ${
+                        productFormData.source === 'la_cosmetics'
+                          ? 'text-[#6D4C82]'
+                          : 'text-[#382A30]/45'
+                      }`}
+                    />
+                    <div className="text-left leading-tight">
+                      <span className="block text-xs font-semibold">L.A. Cosmetics</span>
+                      <span className="hidden sm:block text-[10px] text-[#382A30]/55">
+                        Proveedor bajo abastecimiento
+                      </span>
+                    </div>
+                  </button>
                 </div>
+
+                {/* Adaptive Stock vs. Supplier Fulfillment Panel */}
+                {(() => {
+                  const activeCatObj =
+                    categoryOptions.find((c) => c.id === productFormData.categoryId) ||
+                    categoryOptions.find(
+                      (c) => c.name.toLowerCase() === (productFormData.category || '').toLowerCase()
+                    );
+                  const availableSubs = activeCatObj?.subcategories || [];
+
+                  const handleCategorySelectChange = (selectedName: string) => {
+                    const nextCat = categoryOptions.find((c) => c.name === selectedName);
+                    setProductFormData((prev) => ({
+                      ...prev,
+                      category: selectedName,
+                      categoryId: nextCat && !nextCat.id.startsWith('fallback-') ? nextCat.id : '',
+                      subcategory: '',
+                      subcategoryId: '',
+                    }));
+                  };
+
+                  const handleSubcategorySelectChange = (selectedSubId: string) => {
+                    if (!selectedSubId) {
+                      setProductFormData((prev) => ({
+                        ...prev,
+                        subcategory: '',
+                        subcategoryId: '',
+                      }));
+                      return;
+                    }
+                    const foundSub = availableSubs.find((s) => s.id === selectedSubId);
+                    setProductFormData((prev) => ({
+                      ...prev,
+                      subcategory: foundSub ? foundSub.name : '',
+                      subcategoryId: foundSub ? foundSub.id : '',
+                    }));
+                  };
+
+                  const categorySelectors = (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-semibold text-[#382A30] mb-1">
+                          Categoría *
+                        </label>
+                        <select
+                          value={productFormData.category}
+                          onChange={(e) => handleCategorySelectChange(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8BFCB] bg-white focus:outline-none"
+                        >
+                          {categoryNamesList.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold text-[#382A30] mb-1">
+                          Subcategoría <span className="font-normal text-[#382A30]/50">(opcional)</span>
+                        </label>
+                        {availableSubs.length > 0 ? (
+                          <select
+                            value={
+                              productFormData.subcategoryId ||
+                              availableSubs.find(
+                                (s) =>
+                                  s.name.toLowerCase() ===
+                                  (productFormData.subcategory || '').toLowerCase()
+                              )?.id ||
+                              ''
+                            }
+                            onChange={(e) => handleSubcategorySelectChange(e.target.value)}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8BFCB] bg-white focus:outline-none"
+                          >
+                            <option value="">Sin subcategoría</option>
+                            {availableSubs.map((sub) => (
+                              <option key={sub.id} value={sub.id}>
+                                {sub.name}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <div className="px-3.5 py-2.5 rounded-xl border border-dashed border-[#E8BFCB]/80 bg-[#FFFDF9] text-[11px] text-[#382A30]/55">
+                            Crea subcategorías en el apartado «Categorías»
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+
+                  return productFormData.source === 'nuestro_stock' ? (
+                    <div className="space-y-3.5 pt-1">
+                      {categorySelectors}
+
+                      <div>
+                        <label className="block font-semibold text-[#382A30] mb-1">
+                          Existencias en Bodega (Stock físico) *
+                        </label>
+                        <input
+                          type="number"
+                          required
+                          min={0}
+                          disabled={hasVariants && productFormData.shades.length > 0}
+                          value={
+                            hasVariants && productFormData.shades.length > 0
+                              ? computeProductStock(productFormData.shades, productFormData.stock)
+                              : productFormData.stock
+                          }
+                          onChange={(e) =>
+                            setProductFormData({ ...productFormData, stock: Number(e.target.value) })
+                          }
+                          className={`w-full px-3.5 py-2.5 rounded-xl border border-[#E8BFCB] bg-white focus:border-[#B9788B] focus:outline-none tabular-nums ${
+                            hasVariants && productFormData.shades.length > 0
+                              ? 'bg-[#F7E5E9]/50 text-[#382A30]/75 cursor-not-allowed font-bold'
+                              : ''
+                          }`}
+                        />
+                        {hasVariants && productFormData.shades.length > 0 && (
+                          <span className="text-[10px] text-[#B9788B] font-medium block mt-0.5">
+                            ✦ Calculado automáticamente como la suma del stock físico de sus {productFormData.shades.length} variantes.
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3.5 pt-1 animate-in fade-in duration-150">
+                      {categorySelectors}
+
+                      <div className="grid grid-cols-1 gap-4">
+
+                      <div>
+                        <label className="block font-semibold text-[#5B3E6D] mb-1">
+                          Costo de adquisición al proveedor (COP · Interno)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={productFormData.supplierCost}
+                          onChange={(e) =>
+                            setProductFormData({
+                              ...productFormData,
+                              supplierCost: e.target.value.replace(/[^\d.]/g, ''),
+                            })
+                          }
+                          onBlur={() =>
+                            setProductFormData((prev) => ({
+                              ...prev,
+                              supplierCost: formatCOPInputString(prev.supplierCost),
+                            }))
+                          }
+                          placeholder="Ej: 22.000 (opcional)"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8C6E8] bg-white focus:border-[#6D4C82] focus:outline-none tabular-nums"
+                        />
+                        {(() => {
+                          const sale = parseCOPInteger(productFormData.price);
+                          const cost = parseCOPInteger(productFormData.supplierCost);
+                          if (sale > 0 && cost > 0) {
+                            const margin = sale - cost;
+                            const pct = Math.round((margin / sale) * 100);
+                            return (
+                              <span
+                                className={`text-[10.5px] font-medium block mt-0.5 tabular-nums ${
+                                  margin >= 0 ? 'text-emerald-700' : 'text-red-600'
+                                }`}
+                              >
+                                Margen estimado: {margin >= 0 ? '+' : '-'}
+                                {formatCOP(Math.abs(margin))} ({pct}%) · Privado
+                              </span>
+                            );
+                          }
+                          return (
+                            <span className="text-[10px] text-[#382A30]/55 block mt-0.5">
+                              Registro interno para control de compras. Nunca se muestra a clientes.
+                            </span>
+                          );
+                        })()}
+                      </div>
+                    </div>
+
+                    {/* Supplier Fulfillment Availability 3-State Control */}
+                    <div className="space-y-1.5">
+                      <label className="block font-semibold text-[#382A30]">
+                        Disponibilidad para abastecimiento (L.A. Cosmetics) *
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {(
+                          [
+                            {
+                              value: 'disponible',
+                              label: 'Disponible',
+                              desc: 'Visible para compra',
+                              activeClass:
+                                'bg-emerald-50 border-emerald-400 text-emerald-900 ring-1 ring-emerald-200',
+                            },
+                            {
+                              value: 'agotado_temporal',
+                              label: 'Temp. agotado',
+                              desc: 'Oculto en tienda',
+                              activeClass:
+                                'bg-red-50 border-red-300 text-red-900 ring-1 ring-red-200',
+                            },
+                            {
+                              value: 'pendiente_confirmacion',
+                              label: 'Pend. confirmación',
+                              desc: 'Oculto hasta confirmar',
+                              activeClass:
+                                'bg-amber-50 border-amber-300 text-amber-900 ring-1 ring-amber-200',
+                            },
+                          ] as {
+                            value: SupplierAvailabilityStatus;
+                            label: string;
+                            desc: string;
+                            activeClass: string;
+                          }[]
+                        ).map((opt) => {
+                          const isSelectedOpt =
+                            productFormData.supplierStatus === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() =>
+                                setProductFormData((prev) => ({
+                                  ...prev,
+                                  supplierStatus: opt.value,
+                                }))
+                              }
+                              className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                                isSelectedOpt
+                                  ? opt.activeClass
+                                  : 'bg-white border-[#E8BFCB]/70 text-[#382A30]/75 hover:border-[#B9788B]'
+                              }`}
+                            >
+                              <span className="block text-xs font-semibold leading-tight">
+                                {opt.label}
+                              </span>
+                              <span className="block text-[10px] opacity-75 mt-0.5">
+                                {opt.desc}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[10.5px] text-[#5B3E6D]/80">
+                        Los productos de L.A. Cosmetics no se contabilizan como existencias físicas propias ni requieren inventar cantidades.
+                      </p>
+                    </div>
+                  </div>
+                  );
+                })()}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2055,6 +3355,106 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               </div>
 
+              {/* CLASIFICACIÓN DE MARCA RECONOCIDA (Interruptor desactivado por defecto) */}
+              <div className="p-4 rounded-2xl bg-[#FFFDF9] border border-[#E8BFCB] space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <span className="font-serif-brand font-semibold text-sm text-[#382A30] block">
+                      ¿Es una marca reconocida?
+                    </span>
+                    <span className="text-[11px] text-[#382A30]/65 block">
+                      {productFormData.isRecognizedBrand
+                        ? 'Este producto aparecerá simultáneamente en el catálogo general y en la página exclusiva de su marca.'
+                        : 'Desactivado: el producto funcionará únicamente dentro del catálogo general de Dulzara.'}
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={productFormData.isRecognizedBrand}
+                    aria-label="¿Es una marca reconocida?"
+                    onClick={() =>
+                      setProductFormData((prev) => ({
+                        ...prev,
+                        isRecognizedBrand: !prev.isRecognizedBrand,
+                        brandId: !prev.isRecognizedBrand ? prev.brandId : '',
+                      }))
+                    }
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                      productFormData.isRecognizedBrand
+                        ? 'bg-[#B9788B] border-[#B9788B]'
+                        : 'bg-[#F7E5E9] border-[#E8BFCB]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                        productFormData.isRecognizedBrand ? 'translate-x-5.5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {productFormData.isRecognizedBrand && (
+                  <div className="pt-3 border-t border-[#F7E5E9] space-y-2.5 animate-in fade-in duration-150">
+                    {brands.length === 0 ? (
+                      <div className="p-3 rounded-xl bg-[#FDF6F8] border border-[#E8BFCB]/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[#382A30]/80">
+                        <span>
+                          Aún no has creado marcas en el panel administrativo. Crea una primero en la pestaña <strong>Marcas</strong>.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsProductModalOpen(false);
+                            setActiveTab('marcas');
+                            setBrandCreateTrigger((c) => c + 1);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#B9788B] text-white font-semibold hover:bg-[#a6687a] transition-colors shrink-0 cursor-pointer"
+                        >
+                          Crear marca ahora
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <label className="block text-[11px] font-semibold text-[#382A30]">
+                          Selecciona la marca *
+                        </label>
+                        <div className="flex items-center gap-3">
+                          <select
+                            required
+                            value={productFormData.brandId}
+                            onChange={(e) =>
+                              setProductFormData({
+                                ...productFormData,
+                                brandId: e.target.value,
+                              })
+                            }
+                            className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#E8BFCB] bg-white focus:border-[#B9788B] focus:outline-none text-xs font-medium text-[#382A30]"
+                          >
+                            <option value="">— Elegir una marca registrada —</option>
+                            {brands.map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.name}
+                              </option>
+                            ))}
+                          </select>
+
+                          {productFormData.brandId && brandById.get(productFormData.brandId) && (
+                            <div className="w-11 h-11 rounded-xl bg-white border border-[#E8BFCB]/70 p-1.5 flex items-center justify-center shrink-0">
+                              <img
+                                src={brandById.get(productFormData.brandId)!.logoUrl}
+                                alt={brandById.get(productFormData.brandId)!.name}
+                                className="max-w-full max-h-full object-contain"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* GESTOR RÁPIDO DE TONOS, ACABADOS Y VARIACIONES (1-CLICK TEMPLATES) */}
               <div className="p-4 rounded-2xl bg-[#FFFDF9] border border-[#E8BFCB] space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2077,8 +3477,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </label>
 
                   {hasVariants && (
-                    <span className="text-[11px] font-semibold text-[#B9788B] bg-[#F7E5E9] px-2.5 py-0.5 rounded-full border border-[#E8BFCB]">
-                      Stock total variantes: {computeProductStock(productFormData.shades, 0)} unid.
+                    <span className="text-[11px] font-semibold text-[#B9788B] bg-[#F7E5E9] px-2.5 py-0.5 rounded-full border border-[#E8BFCB] tabular-nums">
+                      {productFormData.source === 'la_cosmetics'
+                        ? `${
+                            productFormData.shades.filter((s) => s.available !== false).length
+                          } de ${productFormData.shades.length} disponibles`
+                        : `Stock físico variantes: ${computeProductStock(productFormData.shades, 0)} unid.`}
                     </span>
                   )}
                 </div>
@@ -2158,6 +3562,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 finish={shade.finish}
                                 name={shade.name || `Variante ${idx + 1}`}
                                 stock={shade.stock}
+                                isAvailable={
+                                  productFormData.source === 'la_cosmetics'
+                                    ? shade.available !== false
+                                    : shade.stock > 0
+                                }
                                 size="md"
                               />
                               <span className="text-xs font-semibold text-[#382A30]">
@@ -2243,22 +3652,47 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               </select>
                             </div>
 
-                            {/* Stock */}
+                            {/* Stock (Nuestro stock) OR Availability Toggle (L.A. Cosmetics) */}
                             <div className="sm:col-span-3">
-                              <label className="block text-[10px] font-semibold text-[#382A30]/70 mb-0.5">
-                                Stock del tono
-                              </label>
-                              <input
-                                type="number"
-                                min={0}
-                                value={shade.stock}
-                                onChange={(e) =>
-                                  handleUpdateShadeRow(shade.id, {
-                                    stock: Math.max(0, Number(e.target.value) || 0),
-                                  })
-                                }
-                                className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8BFCB] focus:border-[#B9788B] focus:outline-none text-xs font-semibold tabular-nums"
-                              />
+                              {productFormData.source === 'la_cosmetics' ? (
+                                <>
+                                  <label className="block text-[10px] font-semibold text-[#382A30]/70 mb-0.5">
+                                    Disponibilidad
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateShadeRow(shade.id, {
+                                        available: shade.available === false ? true : false,
+                                      })
+                                    }
+                                    className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                                      shade.available !== false
+                                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100/70'
+                                        : 'bg-red-50 border-red-200 text-red-700 hover:bg-red-100/70'
+                                    }`}
+                                  >
+                                    {shade.available !== false ? 'Disponible' : 'Agotado'}
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <label className="block text-[10px] font-semibold text-[#382A30]/70 mb-0.5">
+                                    Stock del tono
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={shade.stock}
+                                    onChange={(e) =>
+                                      handleUpdateShadeRow(shade.id, {
+                                        stock: Math.max(0, Number(e.target.value) || 0),
+                                      })
+                                    }
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8BFCB] focus:border-[#B9788B] focus:outline-none text-xs font-semibold tabular-nums"
+                                  />
+                                </>
+                              )}
                             </div>
                           </div>
 
@@ -2465,6 +3899,95 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </p>
                   </div>
                 </div>
+              </div>
+
+              {/* Galería adicional de fotos (hasta 4 fotos extra) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block font-semibold text-[#382A30]">
+                    Galería adicional de fotos{' '}
+                    <span className="font-normal text-[#382A30]/55">
+                      ({productFormData.galleryImages.length}/4 opcional)
+                    </span>
+                  </label>
+                  {productFormData.galleryImages.length < 4 && (
+                    <label
+                      htmlFor="product-gallery-file-upload"
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#FDF6F8] hover:bg-[#F7E5E9] border border-[#E8BFCB] text-[#382A30] text-[11px] font-semibold cursor-pointer transition-colors"
+                    >
+                      {isCompressingGalleryImage ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B9788B]" />
+                          <span>Optimizando...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-3.5 h-3.5 text-[#B9788B]" />
+                          <span>Agregar fotos</span>
+                        </>
+                      )}
+                    </label>
+                  )}
+                  <input
+                    id="product-gallery-file-upload"
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={handleGalleryImageUpload}
+                    className="hidden"
+                  />
+                </div>
+
+                {productFormData.galleryImages.length > 0 ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 rounded-2xl bg-[#FFFDF9] border border-[#E8BFCB]/70">
+                    {productFormData.galleryImages.map((imgUrl, idx) => (
+                      <div
+                        key={`gallery-${idx}`}
+                        className="relative group rounded-xl overflow-hidden border border-[#E8BFCB]/70 bg-white aspect-square"
+                      >
+                        <img
+                          src={imgUrl}
+                          alt={`Foto adicional ${idx + 1}`}
+                          className="w-full h-full object-cover"
+                        />
+                        <div className="absolute inset-x-1 bottom-1 flex items-center justify-between gap-1 bg-[#382A30]/75 backdrop-blur-xs rounded-lg px-1 py-0.5">
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => handleMoveGalleryImage(idx, -1)}
+                              disabled={idx === 0}
+                              aria-label="Mover foto a la izquierda"
+                              className="p-0.5 text-white/90 hover:text-white disabled:opacity-35 cursor-pointer"
+                            >
+                              <ChevronLeft className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMoveGalleryImage(idx, 1)}
+                              disabled={idx === productFormData.galleryImages.length - 1}
+                              aria-label="Mover foto a la derecha"
+                              className="p-0.5 text-white/90 hover:text-white disabled:opacity-35 cursor-pointer"
+                            >
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveGalleryImage(idx)}
+                            aria-label="Eliminar foto adicional"
+                            className="p-0.5 text-red-200 hover:text-white cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[#382A30]/55">
+                    Agrega fotos de textura, swatches o empaque para enriquecer la vista rápida del producto.
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

@@ -1,5 +1,15 @@
 User-agent: *
 Allow: /
 Disallow: /admin
+Disallow: /api/
+Disallow: /*?q=
+Disallow: /*?*q=
+Disallow: /*?*min=
+Disallow: /*?*max=
+Disallow: /*?*sort=
+Disallow: /*?*disp=
+Disallow: /*?*marca=
+Disallow: /*?*producto=
+Disallow: /*?*categoria=
 
 Sitemap: https://dulzara.vercel.app/sitemap.xml

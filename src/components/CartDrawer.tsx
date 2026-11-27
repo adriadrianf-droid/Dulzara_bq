@@ -1,7 +1,8 @@
 import React from 'react';
 import { X, Trash2, ArrowRight, ShoppingBag, Truck } from 'lucide-react';
-import { CartItem } from '../types/store';
+import { CartItem, StoreSettings } from '../types/store';
 import { formatCOP, getCartItemKey, getVariantLabel } from '../utils/formatters';
+import { getMaxOrderQuantity } from '../utils/availability';
 import { BeautyImage } from './BeautyImage';
 import { SwatchCircle } from './SwatchCircle';
 
@@ -13,6 +14,7 @@ interface CartDrawerProps {
   onRemoveItem: (cartItemKey: string) => void;
   onProceedToCheckout: () => void;
   freeShippingThreshold: number;
+  settings?: StoreSettings;
 }
 
 export const CartDrawer: React.FC<CartDrawerProps> = ({
@@ -118,9 +120,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   item.selectedShade && item.product.shades
                     ? item.product.shades.find((s) => s.id === item.selectedShade?.id)
                     : undefined;
-                const maxStock = matchingShade
-                  ? matchingShade.stock
-                  : item.product.stock;
+                const maxStock = getMaxOrderQuantity(item.product, matchingShade);
                 const itemImageUrl =
                   matchingShade?.imageUrl?.trim()
                     ? matchingShade.imageUrl
@@ -157,9 +157,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
-                        <span className="text-[11px] uppercase tracking-wider text-[#B9788B]">
-                          {item.product.category}
-                        </span>
+                        <div className="mt-0.5">
+                          <span className="text-[11px] uppercase tracking-wider text-[#B9788B]">
+                            {item.product.category}
+                          </span>
+                        </div>
 
                         {/* Selected Shade Pill */}
                         {item.selectedShade && (

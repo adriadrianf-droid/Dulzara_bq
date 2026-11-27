@@ -1,0 +1,617 @@
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import {
+  ArrowLeft,
+  ChevronRight,
+  Search,
+  Share2,
+  Check,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import {
+  Brand,
+  CatalogSortOption,
+  CategoryItem,
+  Product,
+  SelectedShade,
+  OFFICIAL_CATEGORIES,
+} from '../types/store';
+import { getBrandSlug, CANONICAL_ORIGIN } from '../utils/seo';
+import { matchesSearchQuery } from '../utils/formatters';
+import { ProductCard } from './ProductCard';
+import { CatalogFilterBar } from './CatalogFilterBar';
+
+interface BrandDetailViewProps {
+  brand: Brand | null;
+  hasLoadedBrands: boolean;
+  customerProducts: Product[];
+  categories?: CategoryItem[];
+  inCartProductIds: Set<string>;
+  onAddToCart: (product: Product, selectedShade?: SelectedShade) => void;
+  onQuickView: (product: Product) => void;
+  onOpenProduct?: (product: Product) => void;
+  onNavigateBrands: () => void;
+  onNavigateHome: () => void;
+}
+
+const BRAND_PAGE_BATCH = 16;
+
+export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
+  brand,
+  hasLoadedBrands,
+  customerProducts,
+  categories = [],
+  inCartProductIds,
+  onAddToCart,
+  onQuickView,
+  onOpenProduct,
+  onNavigateBrands,
+  onNavigateHome,
+}) => {
+  const [localSearch, setLocalSearch] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [selectedSubcategory, setSelectedSubcategory] = useState<string | null>(null);
+  const [minPrice, setMinPrice] = useState('');
+  const [maxPrice, setMaxPrice] = useState('');
+  const [isDiscountsActive, setIsDiscountsActive] = useState(false);
+  const [sortBy, setSortBy] = useState<CatalogSortOption>('all');
+  const [visibleCount, setVisibleCount] = useState(BRAND_PAGE_BATCH);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  // Reset local filters when switching brands
+  useEffect(() => {
+    setLocalSearch('');
+    setSelectedCategory(null);
+    setSelectedSubcategory(null);
+    setMinPrice('');
+    setMaxPrice('');
+    setIsDiscountsActive(false);
+    setSortBy('all');
+  }, [brand?.id]);
+
+  useEffect(() => {
+    setSelectedSubcategory(null);
+  }, [selectedCategory]);
+
+  useEffect(() => {
+    setVisibleCount(BRAND_PAGE_BATCH);
+  }, [
+    brand?.id,
+    localSearch,
+    selectedCategory,
+    selectedSubcategory,
+    minPrice,
+    maxPrice,
+    isDiscountsActive,
+    sortBy,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  // All purchasable catalog products belonging to this brand (same single source of truth)
+  const allBrandProducts = useMemo(() => {
+    if (!brand) return [];
+    return customerProducts.filter((p) => p.isRecognizedBrand && p.brandId === brand.id);
+  }, [brand, customerProducts]);
+
+  const brandCategories = useMemo(() => {
+    const orderedNames =
+      categories.length > 0 ? categories.map((c) => c.name) : OFFICIAL_CATEGORIES;
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const cat of orderedNames) {
+      if (allBrandProducts.some((p) => p.category === cat)) {
+        seen.add(cat.toLowerCase());
+        list.push(cat);
+      }
+    }
+    for (const p of allBrandProducts) {
+      if (p.category && !seen.has(p.category.toLowerCase())) {
+        seen.add(p.category.toLowerCase());
+        list.push(p.category);
+      }
+    }
+    return list;
+  }, [categories, allBrandProducts]);
+
+  const activeCategorySubcategories = useMemo(() => {
+    if (!selectedCategory) return [];
+    const matchedCat = categories.find(
+      (c) => c.name.trim().toLowerCase() === selectedCategory.trim().toLowerCase()
+    );
+    if (!matchedCat || !matchedCat.subcategories) return [];
+    return matchedCat.subcategories.filter((sub) =>
+      allBrandProducts.some(
+        (p) =>
+          p.category.trim().toLowerCase() === selectedCategory.trim().toLowerCase() &&
+          (p.subcategory || '').trim().toLowerCase() === sub.name.trim().toLowerCase()
+      )
+    );
+  }, [selectedCategory, categories, allBrandProducts]);
+
+  const handleToggleDiscounts = () => {
+    setIsDiscountsActive((prev) => !prev);
+  };
+
+  const filteredProducts = useMemo(() => {
+    const q = localSearch.trim();
+    const minVal = minPrice.trim() !== '' ? Number(minPrice) : null;
+    const maxVal = maxPrice.trim() !== '' ? Number(maxPrice) : null;
+
+    const list = allBrandProducts.filter((product) => {
+      if (isDiscountsActive) {
+        if (!(product.originalPrice && product.originalPrice > product.price)) {
+          return false;
+        }
+      }
+      if (selectedCategory && product.category !== selectedCategory) {
+        return false;
+      }
+      if (
+        selectedSubcategory &&
+        (product.subcategory || '').trim().toLowerCase() !==
+          selectedSubcategory.trim().toLowerCase()
+      ) {
+        return false;
+      }
+      if (minVal !== null && Number.isFinite(minVal) && product.price < minVal) {
+        return false;
+      }
+      if (maxVal !== null && Number.isFinite(maxVal) && product.price > maxVal) {
+        return false;
+      }
+
+      if (q) {
+        const matchesShade =
+          Array.isArray(product.shades) &&
+          product.shades.some((s) => matchesSearchQuery(s.name, q));
+        return (
+          matchesSearchQuery(product.name, q) ||
+          matchesSearchQuery(product.shortDescription || '', q) ||
+          matchesSearchQuery(product.description || '', q) ||
+          matchesSearchQuery(product.category || '', q) ||
+          matchesSearchQuery(product.subcategory || '', q) ||
+          matchesShade
+        );
+      }
+      return true;
+    });
+
+    if (sortBy === 'price_asc') {
+      return [...list].sort((a, b) => a.price - b.price);
+    }
+    if (sortBy === 'price_desc') {
+      return [...list].sort((a, b) => b.price - a.price);
+    }
+    if (isDiscountsActive) {
+      const getSavingsRatio = (p: Product) =>
+        p.originalPrice && p.originalPrice > p.price
+          ? (p.originalPrice - p.price) / p.originalPrice
+          : 0;
+      return [...list].sort((a, b) => {
+        const diff = getSavingsRatio(b) - getSavingsRatio(a);
+        if (Math.abs(diff) > 0.0001) return diff;
+        return (b.isFeatured ? 1 : 0) - (a.isFeatured ? 1 : 0);
+      });
+    }
+    return [...list].sort((a, b) => (b.isFeatured ? 1 : 0) - (a.isFeatured ? 1 : 0));
+  }, [
+    allBrandProducts,
+    localSearch,
+    selectedCategory,
+    selectedSubcategory,
+    minPrice,
+    maxPrice,
+    isDiscountsActive,
+    sortBy,
+  ]);
+
+  const resetAllBrandFilters = () => {
+    setLocalSearch('');
+    setSelectedCategory(null);
+    setSelectedSubcategory(null);
+    setMinPrice('');
+    setMaxPrice('');
+    setIsDiscountsActive(false);
+    setSortBy('all');
+  };
+
+  const handleLinkClick = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    callback: () => void
+  ) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    e.preventDefault();
+    callback();
+  };
+
+  const handleShareBrand = async () => {
+    if (!brand) return;
+    const slug = getBrandSlug(brand);
+    const shareUrl =
+      typeof window !== 'undefined' && window.location.origin
+        ? `${window.location.origin}/marcas/${slug}`
+        : `${CANONICAL_ORIGIN}/marcas/${slug}`;
+
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: `${brand.name} en Dulzara`,
+          text: `Descubre los productos de ${brand.name} disponibles en Dulzara`,
+          url: shareUrl,
+        });
+        return;
+      }
+    } catch {
+      // Fallback to clipboard copy
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      setLinkCopied(true);
+      copyTimerRef.current = window.setTimeout(() => {
+        setLinkCopied(false);
+        copyTimerRef.current = null;
+      }, 2200);
+    } catch {
+      // Ignored
+    }
+  };
+
+  // Loading state on cold direct URL reload before Firestore responds
+  if (!brand && !hasLoadedBrands) {
+    return (
+      <section className="py-10 sm:py-14 max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-8">
+        <div className="h-4 w-48 rounded-full bg-[#F7E5E9]/70 animate-pulse" />
+        <div className="rounded-3xl bg-white border border-[#E8BFCB]/50 p-6 sm:p-8 flex flex-col sm:flex-row items-center gap-6 animate-pulse">
+          <div className="w-28 h-28 rounded-2xl bg-[#F7E5E9]/60 shrink-0" />
+          <div className="flex-1 space-y-3 w-full">
+            <div className="h-7 w-56 rounded-full bg-[#F7E5E9]/80" />
+            <div className="h-4 w-full max-w-md rounded-full bg-[#F7E5E9]/50" />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+          {[1, 2, 3, 4, 5].map((i) => (
+            <div
+              key={i}
+              className="aspect-[3/4] rounded-2xl bg-white border border-[#E8BFCB]/40 animate-pulse"
+            />
+          ))}
+        </div>
+      </section>
+    );
+  }
+
+  // Brand not found (after Firestore loaded)
+  if (!brand) {
+    return (
+      <section className="py-12 sm:py-16 max-w-3xl mx-auto px-4 text-center space-y-5">
+        <div className="w-16 h-16 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+          <Sparkles className="w-7 h-7" />
+        </div>
+        <div className="space-y-2">
+          <h1 className="text-2xl sm:text-3xl font-serif-brand font-semibold text-[#382A30]">
+            No encontramos esta marca
+          </h1>
+          <p className="text-xs sm:text-sm text-[#382A30]/70 max-w-md mx-auto">
+            Es posible que el enlace haya cambiado o que la marca ya no esté activa en nuestro catálogo.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <a
+            href="/marcas"
+            onClick={(e) => handleLinkClick(e, onNavigateBrands)}
+            className="px-5 py-2.5 bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs sm:text-sm font-semibold rounded-full transition-all shadow-xs"
+          >
+            Ver todas las marcas
+          </a>
+          <a
+            href="/"
+            onClick={(e) => handleLinkClick(e, onNavigateHome)}
+            className="px-5 py-2.5 bg-white hover:bg-[#F7E5E9]/60 text-[#382A30] border border-[#E8BFCB] text-xs sm:text-sm font-semibold rounded-full transition-colors"
+          >
+            Ir al inicio
+          </a>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="py-6 sm:py-10 lg:py-12 max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-6 sm:space-y-8">
+      {/* Breadcrumb & Back link */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <nav
+          aria-label="Ruta de navegación"
+          className="flex items-center flex-wrap gap-1.5 text-xs text-[#382A30]/60"
+        >
+          <a
+            href="/"
+            onClick={(e) => handleLinkClick(e, onNavigateHome)}
+            className="hover:text-[#B9788B] transition-colors"
+          >
+            Inicio
+          </a>
+          <ChevronRight className="w-3.5 h-3.5 text-[#E8BFCB]" aria-hidden="true" />
+          <a
+            href="/marcas"
+            onClick={(e) => handleLinkClick(e, onNavigateBrands)}
+            className="hover:text-[#B9788B] transition-colors"
+          >
+            Marcas
+          </a>
+          <ChevronRight className="w-3.5 h-3.5 text-[#E8BFCB]" aria-hidden="true" />
+          <span className="text-[#382A30] font-medium" aria-current="page">
+            {brand.name}
+          </span>
+        </nav>
+
+        <a
+          href="/marcas"
+          onClick={(e) => handleLinkClick(e, onNavigateBrands)}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B9788B] hover:text-[#382A30] transition-colors"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Todas las marcas</span>
+        </a>
+      </div>
+
+      {/* Brand Editorial Header Banner */}
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-white via-[#FFFDF9] to-[#FDF3F6] border border-[#E8BFCB]/65 p-5 sm:p-7 lg:p-9 shadow-[0_6px_24px_-12px_rgba(185,120,139,0.22)]">
+        <div className="flex flex-col sm:flex-row items-center sm:items-center gap-5 sm:gap-7 lg:gap-9">
+          {/* Brand Logo Frame */}
+          <div className="w-28 h-28 sm:w-32 sm:h-32 lg:w-36 lg:h-36 rounded-2xl bg-white border border-[#E8BFCB]/70 shadow-xs flex items-center justify-center p-4 shrink-0 overflow-hidden">
+            <img
+              src={brand.logoUrl}
+              alt={`Logotipo oficial de ${brand.name}`}
+              className="max-w-full max-h-full object-contain"
+            />
+          </div>
+
+          {/* Brand Copy & Share Action */}
+          <div className="flex-1 min-w-0 text-center sm:text-left space-y-2.5">
+            <div className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#B9788B]">
+              <span aria-hidden="true" className="w-4 h-[1.5px] bg-[#B9788B]/60 rounded-full" />
+              <span>Colección Oficial</span>
+              <span aria-hidden="true" className="text-[10px] font-serif">✦</span>
+            </div>
+
+            <h1 className="text-2xl sm:text-3xl lg:text-4xl font-serif-brand font-semibold text-[#382A30] leading-tight">
+              {brand.name}
+            </h1>
+
+            <p className="text-xs sm:text-sm text-[#382A30]/75 max-w-2xl leading-relaxed">
+              {brand.description ||
+                `Descubre nuestra selección de productos originales de ${brand.name} disponibles en Dulzara.`}
+            </p>
+
+            <div className="pt-1 flex flex-wrap items-center justify-center sm:justify-start gap-3 text-xs">
+              <button
+                type="button"
+                onClick={handleShareBrand}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B9788B] hover:text-[#382A30] transition-colors cursor-pointer"
+              >
+                {linkCopied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                    <span className="text-emerald-700">¡Enlace copiado!</span>
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>Compartir marca</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Brand Search + Category/Subcategory + Combinable Filter Bar */}
+      {allBrandProducts.length > 0 && (
+        <div className="space-y-4">
+          {/* Search & Category Pills */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="relative w-full md:w-80">
+              <Search className="w-4 h-4 text-[#B9788B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={localSearch}
+                onChange={(e) => setLocalSearch(e.target.value)}
+                placeholder={`Buscar en ${brand.name}...`}
+                aria-label={`Buscar productos de ${brand.name}`}
+                className="w-full pl-10 pr-8 py-2 text-xs sm:text-[13px] bg-white border border-[#E8BFCB] focus:border-[#B9788B] focus:ring-2 focus:ring-[#F7E5E9] rounded-xl focus:outline-none text-[#382A30] placeholder-[#382A30]/45 transition-all"
+              />
+              {localSearch && (
+                <button
+                  type="button"
+                  onClick={() => setLocalSearch('')}
+                  aria-label="Limpiar búsqueda"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#382A30]/50 hover:text-[#382A30] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {brandCategories.length > 1 && (
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory(null)}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                    selectedCategory === null
+                      ? 'bg-[#382A30] text-white border-[#382A30]'
+                      : 'bg-white text-[#382A30]/75 border-[#E8BFCB] hover:border-[#B9788B]'
+                  }`}
+                >
+                  Todo
+                </button>
+                {brandCategories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                      selectedCategory === cat
+                        ? 'bg-[#382A30] text-white border-[#382A30]'
+                        : 'bg-white text-[#382A30]/75 border-[#E8BFCB] hover:border-[#B9788B]'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Subcategories if selected category has any */}
+          {selectedCategory && activeCategorySubcategories.length > 0 && (
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+              <button
+                type="button"
+                onClick={() => setSelectedSubcategory(null)}
+                className={`px-3 py-1 rounded-xl text-[11px] font-semibold border cursor-pointer whitespace-nowrap ${
+                  !selectedSubcategory
+                    ? 'bg-[#382A30] text-white border-[#382A30]'
+                    : 'bg-white text-[#5C4952] border-[#E8BFCB]'
+                }`}
+              >
+                Todo en {selectedCategory}
+              </button>
+              {activeCategorySubcategories.map((sub) => {
+                const active =
+                  selectedSubcategory?.toLowerCase() === sub.name.toLowerCase();
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => setSelectedSubcategory(active ? null : sub.name)}
+                    className={`px-3 py-1 rounded-xl text-[11px] font-medium border cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-[#FDF4F6] border-[#B9788B] text-[#382A30] font-semibold'
+                        : 'bg-white border-[#E8BFCB] text-[#5C4952]'
+                    }`}
+                  >
+                    {sub.name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Combinable Filters: Filtrar Panel & Synchronized Sort */}
+          <CatalogFilterBar
+            brands={[]}
+            selectedBrandId={null}
+            onSelectBrand={() => {}}
+            minPrice={minPrice}
+            maxPrice={maxPrice}
+            onChangeMinPrice={setMinPrice}
+            onChangeMaxPrice={setMaxPrice}
+            sortBy={sortBy}
+            onChangeSortBy={setSortBy}
+            hideBrandFilter={true}
+            isDiscountsActive={isDiscountsActive}
+            onToggleDiscounts={handleToggleDiscounts}
+            activeSubcategoryLabel={selectedSubcategory}
+            onClearSubcategory={() => setSelectedSubcategory(null)}
+            onResetAllFilters={resetAllBrandFilters}
+          />
+        </div>
+      )}
+
+      {/* Brand Product Grid or Empty States */}
+      {allBrandProducts.length === 0 ? (
+        <div className="py-14 px-6 text-center bg-white rounded-3xl border border-[#E8BFCB]/60 space-y-3.5 shadow-2xs">
+          <div className="w-14 h-14 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+            <Sparkles className="w-6 h-6" />
+          </div>
+          <h2 className="text-lg font-serif-brand font-semibold text-[#382A30]">
+            Pronto tendremos nuevos productos de {brand.name}
+          </h2>
+          <p className="text-xs sm:text-sm text-[#382A30]/70 max-w-md mx-auto">
+            En este momento no hay referencias publicadas para esta marca. Puedes explorar otras marcas o el catálogo completo de Dulzara.
+          </p>
+          <div className="flex flex-wrap justify-center gap-2.5 pt-2">
+            <a
+              href="/marcas"
+              onClick={(e) => handleLinkClick(e, onNavigateBrands)}
+              className="px-5 py-2.5 bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs font-semibold rounded-full transition-all shadow-xs"
+            >
+              Ver otras marcas
+            </a>
+            <a
+              href="/"
+              onClick={(e) => handleLinkClick(e, onNavigateHome)}
+              className="px-5 py-2.5 bg-white hover:bg-[#F7E5E9]/60 text-[#382A30] border border-[#E8BFCB] text-xs font-semibold rounded-full transition-colors"
+            >
+              Ir al catálogo general
+            </a>
+          </div>
+        </div>
+      ) : filteredProducts.length === 0 ? (
+        <div className="py-12 px-6 text-center bg-white rounded-3xl border border-[#E8BFCB]/60 space-y-3">
+          <h2 className="text-base font-serif-brand font-semibold text-[#382A30]">
+            No encontramos productos de {brand.name} con ese filtro
+          </h2>
+          <p className="text-xs text-[#382A30]/65">
+            Intenta limpiando los filtros o ajustando el rango de precio.
+          </p>
+          <button
+            type="button"
+            onClick={resetAllBrandFilters}
+            className="px-5 py-2 rounded-full bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs font-semibold transition-colors cursor-pointer"
+          >
+            Ver todos los productos de {brand.name}
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          <div
+            id="grid-productos-marca"
+            className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-3.5 md:gap-4 lg:gap-4 animate-in fade-in slide-in-from-bottom-1 duration-300"
+          >
+            {filteredProducts.slice(0, visibleCount).map((product) => (
+              <ProductCard
+                key={product.id}
+                product={product}
+                brandName={brand.name}
+                onAddToCart={onAddToCart}
+                onQuickView={onQuickView}
+                onOpenProduct={onOpenProduct}
+                isItemInCart={inCartProductIds.has(product.id)}
+              />
+            ))}
+          </div>
+
+          {filteredProducts.length > visibleCount && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + BRAND_PAGE_BATCH)}
+                className="px-6 py-2.5 rounded-full bg-white hover:bg-[#F7E5E9]/70 border border-[#E8BFCB] hover:border-[#B9788B] text-xs font-semibold text-[#382A30] transition-colors shadow-2xs cursor-pointer"
+              >
+                Mostrar más productos
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+};
+

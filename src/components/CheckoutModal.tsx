@@ -189,7 +189,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       const result = await storeService.createOrder(formData, rawOrderPayload);
       const order = result.order;
 
-      // Construct formatted WhatsApp text
+      // Construct formatted WhatsApp text without promising a specific delivery timeframe
       const message = buildWhatsAppMessage(
         order.id,
         order.customer,
@@ -475,7 +475,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       key={key}
                       className="flex items-center justify-between gap-2 text-[#382A30]/90"
                     >
-                      <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                         <span className="font-semibold shrink-0">{item.quantity}x</span>
                         <span className="truncate">{item.product.name}</span>
                         {item.selectedShade && (

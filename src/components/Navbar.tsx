@@ -1,12 +1,31 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { ShoppingBag, Search, ShieldCheck, Menu, X, ArrowRight, Sparkles, TrendingUp, CornerDownLeft } from 'lucide-react';
+import {
+  ShoppingBag,
+  Search,
+  ShieldCheck,
+  Menu,
+  X,
+  ArrowRight,
+  Sparkles,
+  TrendingUp,
+  CornerDownLeft,
+  ChevronLeft,
+  ChevronRight,
+  ChevronDown,
+  LayoutGrid,
+  Tag,
+  Layers,
+} from 'lucide-react';
 import {
   formatCOP,
   normalizeSearchText,
   matchesSearchQuery,
   getSpanishWordVariants,
 } from '../utils/formatters';
-import { Product, OFFICIAL_CATEGORIES } from '../types/store';
+import { Product, Brand, CategoryItem, OFFICIAL_CATEGORIES } from '../types/store';
+import { StoreView, getBrandSlug, getCategorySlug, getSubcategorySlug } from '../utils/seo';
+import { isCatalogProductAvailable } from '../utils/availability';
+import { BrandLogoCard } from './BrandLogoCard';
 
 interface NavbarProps {
   cartCount: number;
@@ -14,8 +33,16 @@ interface NavbarProps {
   onOpenCart: () => void;
   onOpenAdmin: () => void;
   isAdminLoggedIn: boolean;
-  onNavigateCategory: (category: string | null) => void;
+  onNavigateCategory: (category: string | null, subcategory?: string | null) => void;
+  onNavigateHome?: () => void;
+  onNavigateCatalog?: () => void;
+  onNavigateCategories?: () => void;
   activeCategory: string | null;
+  categories?: CategoryItem[];
+  activeView?: StoreView;
+  onNavigateBrands?: () => void;
+  onSelectBrand?: (brand: Brand) => void;
+  brands?: Brand[];
   onSearchChange: (query: string) => void;
   searchQuery: string;
   products?: Product[];
@@ -30,7 +57,15 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenAdmin,
   isAdminLoggedIn,
   onNavigateCategory,
+  onNavigateHome,
+  onNavigateCatalog,
+  onNavigateCategories,
   activeCategory,
+  categories = [],
+  activeView = 'home',
+  onNavigateBrands,
+  onSelectBrand,
+  brands = [],
   onSearchChange,
   searchQuery,
   products = [],
@@ -41,23 +76,52 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileMenuLevel, setMobileMenuLevel] = useState<'root' | 'categories' | 'brands'>('root');
+  const [expandedMobileCat, setExpandedMobileCat] = useState<string | null>(null);
 
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
+  const closeMobileMenu = () => {
+    setMobileMenuOpen(false);
+    setMobileMenuLevel('root');
+    setExpandedMobileCat(null);
+  };
+
   // Filtered predictive suggestions with diacritics, casing, and plural tolerance
   const normalizedQuery = normalizeSearchText(searchQuery);
+
+  const brandById = useMemo(() => {
+    const map = new Map<string, Brand>();
+    for (const b of brands) {
+      map.set(b.id, b);
+    }
+    return map;
+  }, [brands]);
+
+  const matchingBrands = useMemo(() => {
+    if (!normalizedQuery || brands.length === 0) return [];
+    return brands.filter((b) => matchesSearchQuery(b.name, normalizedQuery)).slice(0, 3);
+  }, [normalizedQuery, brands]);
 
   const { suggestions, totalMatches } = useMemo(() => {
     if (!normalizedQuery || products.length === 0) {
       return { suggestions: [], totalMatches: 0 };
     }
     const matches = products.filter((p) => {
+      const linkedBrand =
+        p.isRecognizedBrand && p.brandId ? brandById.get(p.brandId) : undefined;
+      const matchesShade =
+        Array.isArray(p.shades) &&
+        p.shades.some((s) => matchesSearchQuery(s.name, normalizedQuery));
       return (
         matchesSearchQuery(p.name, normalizedQuery) ||
         matchesSearchQuery(p.category || '', normalizedQuery) ||
+        matchesSearchQuery(p.subcategory || '', normalizedQuery) ||
         matchesSearchQuery(p.description || '', normalizedQuery) ||
-        matchesSearchQuery(p.shortDescription || '', normalizedQuery)
+        matchesSearchQuery(p.shortDescription || '', normalizedQuery) ||
+        (linkedBrand ? matchesSearchQuery(linkedBrand.name, normalizedQuery) : false) ||
+        matchesShade
       );
     });
 
@@ -76,7 +140,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       suggestions: matches.slice(0, 5),
       totalMatches: matches.length,
     };
-  }, [normalizedQuery, products]);
+  }, [normalizedQuery, products, brandById]);
 
   // Click outside listener to dismiss search dropdown
   useEffect(() => {
@@ -97,13 +161,18 @@ export const Navbar: React.FC<NavbarProps> = ({
     }
   }, [searchQuery]);
 
-  const handleCategoryClick = (cat: string | null) => {
-    onNavigateCategory(cat);
-    setMobileMenuOpen(false);
-    const catalogEl = document.getElementById('catalogo');
-    if (catalogEl) {
-      catalogEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+  const handleLinkClick = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    callback: () => void
+  ) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    callback();
+  };
+
+  const handleCategoryClick = (cat: string | null, sub?: string | null) => {
+    onNavigateCategory(cat, sub ?? null);
+    closeMobileMenu();
   };
 
   const handleSelectProduct = (product: Product) => {
@@ -196,22 +265,95 @@ export const Navbar: React.FC<NavbarProps> = ({
     );
   };
 
-  const visibleCategories = useMemo(
-    () =>
-      OFFICIAL_CATEGORIES.filter((cat) =>
-        products.some((p) => p.category === cat && p.stock > 0)
-      ),
-    [products]
-  );
+  // Dynamic categories + subcategories derived live from admin records and active catalog products
+  const dynamicMobileCategories = useMemo(() => {
+    const orderedNames =
+      categories.length > 0 ? categories.map((c) => c.name) : [...OFFICIAL_CATEGORIES];
+    const allNames = [...orderedNames];
+
+    for (const p of products) {
+      if (
+        p.category &&
+        isCatalogProductAvailable(p) &&
+        !allNames.some((n) => n.trim().toLowerCase() === p.category.trim().toLowerCase())
+      ) {
+        allNames.push(p.category);
+      }
+    }
+
+    return allNames
+      .map((name) => {
+        const catObj = categories.find(
+          (c) => c.name.trim().toLowerCase() === name.trim().toLowerCase()
+        );
+        const catProducts = products.filter(
+          (p) =>
+            p.category.trim().toLowerCase() === name.trim().toLowerCase() &&
+            isCatalogProductAvailable(p)
+        );
+        if (catProducts.length === 0) return null;
+
+        const slug = getCategorySlug(name, categories);
+        // Mobile menu automatically derives a representative thumbnail from an associated product photo
+        const productThumbUrl =
+          catProducts.find((p) => p.imageUrl?.trim())?.imageUrl?.trim() ||
+          catObj?.imageUrl?.trim() ||
+          '';
+
+        const subList: Array<{ id: string; name: string; slug: string }> = [];
+        const seenSubs = new Set<string>();
+
+        for (const sub of catObj?.subcategories || []) {
+          const hasSubProducts = catProducts.some(
+            (p) => (p.subcategory || '').trim().toLowerCase() === sub.name.trim().toLowerCase()
+          );
+          if (hasSubProducts) {
+            seenSubs.add(sub.name.trim().toLowerCase());
+            subList.push({
+              id: sub.id,
+              name: sub.name,
+              slug: getSubcategorySlug(sub.name, name, categories),
+            });
+          }
+        }
+
+        for (const p of catProducts) {
+          const subName = (p.subcategory || '').trim();
+          if (subName && !seenSubs.has(subName.toLowerCase())) {
+            seenSubs.add(subName.toLowerCase());
+            subList.push({
+              id: `${slug}-${subName.toLowerCase()}`,
+              name: subName,
+              slug: getSubcategorySlug(subName, name, categories),
+            });
+          }
+        }
+
+        return {
+          name,
+          slug,
+          imageUrl: productThumbUrl,
+          subcategories: subList,
+        };
+      })
+      .filter(Boolean) as Array<{
+      name: string;
+      slug: string;
+      imageUrl: string;
+      subcategories: Array<{ id: string; name: string; slug: string }>;
+    }>;
+  }, [categories, products]);
+
 
   const popularSearches = useMemo(() => {
     const candidates = ['Base', 'Corrector', 'Pestañina', 'Rubor', 'Polvo', 'Labial', 'Delineador', 'Gloss'];
     const matching = candidates.filter((term) =>
       products.some(
         (p) =>
-          p.stock > 0 &&
+          isCatalogProductAvailable(p) &&
           (matchesSearchQuery(p.name, term) ||
             matchesSearchQuery(p.category || '', term) ||
+            matchesSearchQuery(p.subcategory || '', term) ||
             matchesSearchQuery(p.shortDescription || '', term) ||
             matchesSearchQuery(p.description || '', term))
       )
@@ -226,17 +368,26 @@ export const Navbar: React.FC<NavbarProps> = ({
         
         {/* Zone 1: Brand Wordmark with Centered Imagotipo */}
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-          <button
-            onClick={() => {
-              onNavigateCategory(null);
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
+          <a
+            href="/"
+            onClick={(e) =>
+              handleLinkClick(e, () => {
+                if (onNavigateHome) {
+                  onNavigateHome();
+                } else {
+                  onNavigateCategory(null);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }
+              })
+            }
             className="text-left group cursor-pointer focus-visible:outline-none flex items-center gap-1.5 sm:gap-2.5 md:gap-2 lg:gap-3"
           >
             <div className="w-8 h-8 sm:w-10 sm:h-10 md:w-9.5 md:h-9.5 lg:w-11 lg:h-11 rounded-full flex items-center justify-center overflow-hidden shrink-0 relative">
               <img
                 src="/assets/aistudio/dulzara_logo_transparent.png"
                 alt="Logo Dulzara"
+                width={44}
+                height={44}
                 className="w-full h-full object-contain pointer-events-none mix-blend-multiply"
               />
             </div>
@@ -251,38 +402,89 @@ export const Navbar: React.FC<NavbarProps> = ({
                 Belleza & Cuidado
               </span>
             </div>
-          </button>
+          </a>
         </div>
 
-        {/* Zone 2: Desktop & Tablet Airy Editorial Category Navigation — only categories with available products */}
+        {/* Zone 2: Desktop & Tablet Airy Editorial Navigation (Crawlable Links, Single-Line) */}
         <nav
+          aria-label="Navegación principal"
           className={`hidden md:flex md:flex-1 items-center justify-center ${
-            showSearchInput ? 'md:gap-2.5 lg:gap-9 xl:gap-11' : 'md:gap-4 lg:gap-9 xl:gap-11'
-          } md:text-[13px] lg:text-[15px] tracking-[0.01em] min-w-0 md:px-1.5 lg:px-4 overflow-x-auto no-scrollbar transition-all duration-200`}
+            showSearchInput ? 'md:gap-3 lg:gap-5 xl:gap-7' : 'md:gap-4 lg:gap-6 xl:gap-8'
+          } md:text-[13px] lg:text-[14px] xl:text-[14.5px] tracking-[0.01em] min-w-0 md:px-1.5 lg:px-3 overflow-x-auto no-scrollbar transition-all duration-200`}
         >
-          <button
-            onClick={() => handleCategoryClick(null)}
+          <a
+            href="/"
+            onClick={(e) =>
+              handleLinkClick(e, () => {
+                if (onNavigateHome) {
+                  onNavigateHome();
+                } else {
+                  handleCategoryClick(null);
+                }
+              })
+            }
             className={`relative whitespace-nowrap shrink-0 py-1.5 transition-colors duration-200 cursor-pointer after:content-[''] after:absolute after:left-1/2 after:-translate-x-1/2 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[#B9788B] after:transition-all after:duration-300 ${
-              activeCategory === null && !searchQuery
+              activeView === 'home' && activeCategory === null && !searchQuery
                 ? 'text-[#382A30] font-semibold after:w-5 after:opacity-100'
                 : 'text-[#382A30]/75 font-medium hover:text-[#B9788B] after:w-0 after:opacity-0 hover:after:w-3.5 hover:after:opacity-60'
             }`}
           >
-            Inicio & Todo
-          </button>
-          {visibleCategories.map((cat) => (
-            <button
-              key={cat}
-              onClick={() => handleCategoryClick(cat)}
-              className={`relative whitespace-nowrap shrink-0 py-1.5 transition-colors duration-200 cursor-pointer after:content-[''] after:absolute after:left-1/2 after:-translate-x-1/2 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[#B9788B] after:transition-all after:duration-300 ${
-                activeCategory === cat
-                  ? 'text-[#382A30] font-semibold after:w-5 after:opacity-100'
-                  : 'text-[#382A30]/75 font-medium hover:text-[#B9788B] after:w-0 after:opacity-0 hover:after:w-3.5 hover:after:opacity-60'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
+            Inicio
+          </a>
+          <a
+            href="/catalogo"
+            onClick={(e) =>
+              handleLinkClick(e, () => {
+                if (onNavigateCatalog) {
+                  onNavigateCatalog();
+                } else {
+                  handleCategoryClick(null);
+                }
+              })
+            }
+            className={`relative whitespace-nowrap shrink-0 py-1.5 transition-colors duration-200 cursor-pointer after:content-[''] after:absolute after:left-1/2 after:-translate-x-1/2 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[#B9788B] after:transition-all after:duration-300 ${
+              activeView === 'catalog'
+                ? 'text-[#382A30] font-semibold after:w-5 after:opacity-100'
+                : 'text-[#382A30]/75 font-medium hover:text-[#B9788B] after:w-0 after:opacity-0 hover:after:w-3.5 hover:after:opacity-60'
+            }`}
+          >
+            Catálogo
+          </a>
+          <a
+            href="/categorias"
+            onClick={(e) =>
+              handleLinkClick(e, () => {
+                if (onNavigateCategories) {
+                  onNavigateCategories();
+                }
+              })
+            }
+            className={`relative whitespace-nowrap shrink-0 py-1.5 transition-colors duration-200 cursor-pointer after:content-[''] after:absolute after:left-1/2 after:-translate-x-1/2 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[#B9788B] after:transition-all after:duration-300 ${
+              activeView === 'categories'
+                ? 'text-[#382A30] font-semibold after:w-5 after:opacity-100'
+                : 'text-[#382A30]/75 font-medium hover:text-[#B9788B] after:w-0 after:opacity-0 hover:after:w-3.5 hover:after:opacity-60'
+            }`}
+          >
+            Categorías
+          </a>
+
+          <a
+            href="/marcas"
+            onClick={(e) =>
+              handleLinkClick(e, () => {
+                if (onNavigateBrands) {
+                  onNavigateBrands();
+                }
+              })
+            }
+            className={`relative whitespace-nowrap shrink-0 py-1.5 transition-colors duration-200 cursor-pointer after:content-[''] after:absolute after:left-1/2 after:-translate-x-1/2 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[#B9788B] after:transition-all after:duration-300 ${
+              activeView === 'brands' || activeView === 'brand-detail'
+                ? 'text-[#382A30] font-semibold after:w-5 after:opacity-100'
+                : 'text-[#382A30]/75 font-medium hover:text-[#B9788B] after:w-0 after:opacity-0 hover:after:w-3.5 hover:after:opacity-60'
+            }`}
+          >
+            Marcas
+          </a>
         </nav>
 
         {/* Zone 3: Search, Admin Access, Shopping Bag, and Mobile Menu Pill */}
@@ -352,6 +554,43 @@ export const Navbar: React.FC<NavbarProps> = ({
             {dropdownOpen && showSearchInput && (
               <div className="absolute left-2.5 right-2.5 sm:left-auto sm:right-0 top-full mt-2 sm:w-96 max-w-none sm:max-w-md bg-white/98 backdrop-blur-md rounded-2xl shadow-2xl border border-[#E8BFCB] overflow-hidden z-50 animate-in fade-in slide-in-from-top-2 duration-150">
                 
+                {/* Matching Brand Quick Links */}
+                {normalizedQuery.length > 0 && matchingBrands.length > 0 && (
+                  <div className="border-b border-[#E8BFCB]/45 bg-[#FFFDF9]">
+                    <div className="px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#B9788B]">
+                      Marcas
+                    </div>
+                    <div className="px-2.5 pb-2 flex flex-wrap gap-1.5">
+                      {matchingBrands.map((brand) => (
+                        <a
+                          key={brand.id}
+                          href={`/marcas/${getBrandSlug(brand)}`}
+                          onClick={(e) => {
+                            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                            e.preventDefault();
+                            setDropdownOpen(false);
+                            searchInputRef.current?.blur();
+                            if (onSelectBrand) {
+                              onSelectBrand(brand);
+                            }
+                          }}
+                          className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-white hover:bg-[#F7E5E9]/70 border border-[#E8BFCB]/70 transition-colors"
+                        >
+                          <img
+                            src={brand.logoUrl}
+                            alt={brand.name}
+                            className="w-5 h-5 object-contain shrink-0"
+                          />
+                          <span className="text-xs font-semibold text-[#382A30]">
+                            {brand.name}
+                          </span>
+                          <ArrowRight className="w-3 h-3 text-[#B9788B]" />
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Active search with suggestions */}
                 {normalizedQuery.length > 0 && suggestions.length > 0 && (
                   <div>
@@ -393,14 +632,17 @@ export const Navbar: React.FC<NavbarProps> = ({
                           {/* Product Meta & Price */}
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <span className="text-[9px] font-semibold uppercase tracking-wider text-[#B9788B]">
+                              <span className="text-[9px] font-semibold uppercase tracking-wider text-[#B9788B] truncate">
                                 {item.category}
+                                {item.subcategory ? ` › ${item.subcategory}` : ''}
                               </span>
-                              {item.stock <= 3 && item.stock > 0 && (
-                                <span className="text-[9px] bg-rose-100 text-rose-700 px-1 rounded-sm font-medium">
-                                  ¡Últimas unidades!
-                                </span>
-                              )}
+                              {item.catalogAvailability !== 'available' &&
+                                item.stock <= 3 &&
+                                item.stock > 0 && (
+                                  <span className="text-[9px] bg-rose-100 text-rose-700 px-1 rounded-sm font-medium shrink-0">
+                                    ¡Últimas unidades!
+                                  </span>
+                                )}
                             </div>
                             <h5 className="text-xs font-medium text-[#382A30] truncate group-hover:text-[#B9788B] transition-colors">
                               {renderHighlightedText(item.name, searchQuery)}
@@ -437,7 +679,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 )}
 
                 {/* Active search with NO matches */}
-                {normalizedQuery.length > 0 && suggestions.length === 0 && (
+                {normalizedQuery.length > 0 && suggestions.length === 0 && matchingBrands.length === 0 && (
                   <div className="p-5 text-center space-y-2">
                     <div className="w-10 h-10 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
                       <Search className="w-5 h-5" />
@@ -446,7 +688,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       No encontramos coincidencias para "{searchQuery}"
                     </p>
                     <p className="text-[11px] text-[#382A30]/60 max-w-xs mx-auto">
-                      Intenta con palabras clave como labial, bruma, crema, o explora las categorías del menú.
+                      Intenta con palabras clave como labial, bruma, crema, o explora las categorías y marcas del menú.
                     </p>
                   </div>
                 )}
@@ -475,7 +717,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </div>
 
                     <div className="pt-2 border-t border-[#E8BFCB]/30 flex items-center justify-between text-[11px] text-[#382A30]/70">
-                      <span>Catálogo completo ({products.length} productos)</span>
+                      <span>Explora el catálogo completo</span>
                       <button
                         onClick={() => handleExecuteSearch('')}
                         className="text-[#B9788B] font-semibold hover:underline cursor-pointer flex items-center gap-1"
@@ -519,10 +761,17 @@ export const Navbar: React.FC<NavbarProps> = ({
             </span>
           </button>
 
-          {/* Mobile Menu Pill Button (mantiene siempre su tono rosa suave original) */}
+          {/* Mobile Menu Pill Button */}
           {!showSearchInput && (
             <button
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              onClick={() => {
+                if (mobileMenuOpen) {
+                  closeMobileMenu();
+                } else {
+                  setMobileMenuLevel('root');
+                  setMobileMenuOpen(true);
+                }
+              }}
               aria-label="Menú móvil"
               aria-expanded={mobileMenuOpen}
               className="md:hidden bg-[#F7E5E9] text-[#382A30] border border-[#E8BFCB] rounded-full px-2.5 sm:px-3 py-1.5 flex items-center gap-1 text-xs font-medium hover:bg-[#ebd3d9] transition-colors shrink-0 shadow-xs active:scale-95 cursor-pointer"
@@ -538,215 +787,346 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
       </div>
 
-      {/* Mobile Navigation Drawer — Boutique Tactile Category Experience */}
+      {/* Redesigned 2-Level Mobile Navigation Drawer */}
       {mobileMenuOpen && (
-        <div className="md:hidden border-t border-[#E8BFCB]/60 bg-gradient-to-b from-[#FFFDF9] via-[#FFF9FA] to-[#FDF3F6] px-3 sm:px-6 pt-3 sm:pt-4 pb-2.5 sm:pb-3.5 shadow-[0_14px_30px_-10px_rgba(56,42,48,0.12)] animate-in fade-in slide-in-from-top-1 duration-200">
-          {/* Div 1: Tactile Boutique Category Grid (zero truncated text, hand-crafted multi-tone cosmetic illustrations) */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5 pb-2.5 border-b border-[#E8BFCB]/45">
-            {(() => {
-              const isAllSelected = activeCategory === null && !searchQuery;
-              const totalCards = 1 + visibleCategories.length;
-              const spanFullFirstCard = totalCards % 2 !== 0;
+        <div className="md:hidden border-t border-[#E8BFCB]/60 bg-gradient-to-b from-[#FFFDF9] via-[#FFF9FB] to-[#FDF3F6] px-3.5 sm:px-6 pt-3.5 pb-3 shadow-[0_16px_32px_-12px_rgba(56,42,48,0.16)] animate-in fade-in slide-in-from-top-1 duration-200">
+          {mobileMenuLevel === 'root' && (
+            <div className="space-y-3">
+              {/* Level 1: Strictly 3 Boutique Cards — Full-width primary + 2 equal secondary */}
+              <div className="grid grid-cols-2 gap-2.5">
+                {/* Card 1: Todos los productos (Full Width, Primary Emphasis) */}
+                <a
+                  href="/catalogo"
+                  onClick={(e) =>
+                    handleLinkClick(e, () => {
+                      closeMobileMenu();
+                      if (onNavigateCatalog) {
+                        onNavigateCatalog();
+                      } else {
+                        handleCategoryClick(null);
+                      }
+                    })
+                  }
+                  className={`col-span-2 group relative rounded-2xl border px-4 py-3.5 transition-all duration-200 active:scale-[0.99] flex items-center justify-between gap-3 ${
+                    activeView === 'catalog' && !activeCategory && !searchQuery
+                      ? 'bg-gradient-to-r from-[#F9E8EE] via-[#FDF4F6] to-white border-[#B9788B] shadow-[0_6px_18px_-8px_rgba(185,120,139,0.38)]'
+                      : 'bg-gradient-to-r from-[#FDF2F5] via-[#FFF9FB] to-white border-[#E8BFCB] hover:border-[#B9788B] shadow-[0_4px_14px_-8px_rgba(56,42,48,0.12)]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-11 h-11 rounded-xl bg-[#B9788B] text-white flex items-center justify-center shrink-0 shadow-[0_4px_12px_-4px_rgba(185,120,139,0.55)]">
+                      <ShoppingBag className="w-5 h-5" strokeWidth={1.9} />
+                    </span>
+                    <div className="min-w-0">
+                      <span className="block text-[15px] font-serif-brand font-semibold text-[#382A30] leading-tight">
+                        Todos los productos
+                      </span>
+                      <span className="block text-[11.5px] text-[#382A30]/65 mt-0.5 leading-snug">
+                        Explora el catálogo completo
+                      </span>
+                    </div>
+                  </div>
+                  <span className="w-8 h-8 rounded-full bg-white/90 border border-[#E8BFCB]/80 flex items-center justify-center text-[#B9788B] group-hover:translate-x-0.5 transition-transform shrink-0">
+                    <ArrowRight className="w-4 h-4" />
+                  </span>
+                </a>
 
-              const getCategoryMeta = (cat: string) => {
-                switch (cat) {
-                  case 'Rostro':
-                    return {
-                      subtitle: 'Bases, rubor y piel',
-                      // Hand-crafted blush compact mirror with rosy powder pan & mirror sheen
-                      icon: (
-                        <svg viewBox="0 0 28 28" fill="none" className="w-6 h-6">
-                          {/* Upper mirror lid */}
-                          <ellipse cx="14" cy="8.5" rx="7.5" ry="4.8" fill="#F5DCE3" stroke="#9E586D" strokeWidth="1.35" />
-                          <ellipse cx="14" cy="8.5" rx="5.6" ry="3.2" fill="#FFFDF9" />
-                          <path d="M11 7.2 13.5 9.8M14.5 6.8l1.6 1.7" stroke="#E5B2C2" strokeWidth="1.2" strokeLinecap="round" />
-                          {/* Hinge */}
-                          <rect x="10.5" y="12.5" width="7" height="1.8" rx="0.9" fill="#B9788B" />
-                          {/* Lower blush pan */}
-                          <ellipse cx="14" cy="18.5" rx="8.2" ry="5.2" fill="#F2C6D4" stroke="#9E586D" strokeWidth="1.35" />
-                          <ellipse cx="14" cy="18.5" rx="5.8" ry="3.4" fill="#DF88A1" />
-                          {/* Cute puff overlapping corner */}
-                          <circle cx="19.2" cy="19.5" r="3" fill="#FFFDF9" stroke="#B9788B" strokeWidth="1.2" />
-                          <path d="M17.8 19.3h2.8" stroke="#E5B2C2" strokeWidth="1.1" strokeLinecap="round" />
-                        </svg>
-                      ),
-                    };
-                  case 'Ojos y Cejas':
-                    return {
-                      subtitle: 'Pestañinas y mirada',
-                      // Expressive lashed eye with soft rose eyeshadow wash & cute heart glint
-                      icon: (
-                        <svg viewBox="0 0 28 28" fill="none" className="w-6 h-6">
-                          {/* Soft blush eyeshadow wash */}
-                          <path d="M4.5 14.5c2.4-4.8 6-7.2 9.5-7.2s7.1 2.4 9.5 7.2c-2.6-2.2-5.8-3.3-9.5-3.3s-6.9 1.1-9.5 3.3Z" fill="#F4C2D1" />
-                          {/* Upper brow arch */}
-                          <path d="M6.5 8.2c2.2-1.8 5-2.5 8-2.2 2.4.2 4.6 1 6.8 2.4" stroke="#7A4455" strokeWidth="1.4" strokeLinecap="round" />
-                          {/* Lash line & curved lashes */}
-                          <path d="M4.8 15c2.6 3.6 5.8 5.2 9.2 5.2s6.6-1.6 9.2-5.2" stroke="#7A4455" strokeWidth="1.55" strokeLinecap="round" />
-                          <path d="M7.2 17.5 5.4 20.2M10.5 19.3l-1 3.1M14 20.2v3.3M17.5 19.3l1 3.1M20.8 17.5l1.8 2.7" stroke="#7A4455" strokeWidth="1.35" strokeLinecap="round" />
-                          {/* Cute rose heart accent */}
-                          <path d="M14 11.8c-.7-.9-2.1-.8-2.5.2-.4.9.3 1.9 2.5 3.2 2.2-1.3 2.9-2.3 2.5-3.2-.4-1-1.8-1.1-2.5-.2Z" fill="#D46A89" />
-                        </svg>
-                      ),
-                    };
-                  case 'Labios':
-                    return {
-                      subtitle: 'Tintas, gloss y color',
-                      // Hand-crafted tilted glossy lipstick with berry bullet, rose casing & shine highlight
-                      icon: (
-                        <svg viewBox="0 0 28 28" fill="none" className="w-6 h-6">
-                          <g transform="rotate(-16 14 14)">
-                            {/* Lipstick glossy bullet */}
-                            <path d="M10.5 6.8c0-2.1 2.5-3.8 3.5-3.8 1 0 3.5 .8 3.5 3.8v5.5h-7V6.8Z" fill="#D95B7B" stroke="#8F3D54" strokeWidth="1.3" />
-                            {/* Glossy bevel & white shine */}
-                            <ellipse cx="14" cy="6.6" rx="2.3" ry="1.3" fill="#F08CA5" />
-                            <path d="M12 8.5v2.2" stroke="#FFFDF9" strokeWidth="1.2" strokeLinecap="round" />
-                            {/* Rose-gold collar */}
-                            <rect x="9.6" y="12" width="8.8" height="3.2" rx="1" fill="#F7E5E9" stroke="#9E586D" strokeWidth="1.3" />
-                            {/* Lower berry case */}
-                            <rect x="9" y="15.2" width="10" height="8.5" rx="2.2" fill="#B9788B" stroke="#7A4455" strokeWidth="1.3" />
-                            <path d="M11.3 17.5v4" stroke="#F7E5E9" strokeWidth="1.2" strokeLinecap="round" />
-                          </g>
-                        </svg>
-                      ),
-                    };
-                  case 'Skincare y Cuidado':
-                    return {
-                      subtitle: 'Cuidado e hidratación',
-                      // Cute botanical serum bottle with rose droplet & leaf
-                      icon: (
-                        <svg viewBox="0 0 28 28" fill="none" className="w-6 h-6">
-                          {/* Dropper bulb & cap */}
-                          <path d="M11.5 5.5a2.5 2.5 0 0 1 5 0v2h-5v-2Z" fill="#DF88A1" stroke="#8F465C" strokeWidth="1.3" />
-                          <rect x="10.2" y="7.5" width="7.6" height="2.4" rx="1" fill="#FFFDF9" stroke="#8F465C" strokeWidth="1.3" />
-                          {/* Bottle body */}
-                          <rect x="8" y="10" width="12" height="13.5" rx="4" fill="#F7DCE4" stroke="#8F465C" strokeWidth="1.35" />
-                          {/* Label with heart drop */}
-                          <rect x="9.8" y="13" width="8.4" height="7.5" rx="2" fill="#FFFDF9" />
-                          <path d="M14 14.5c-1.3 1.6-2.2 2.7-2.2 3.8a2.2 2.2 0 0 0 4.4 0c0-1.1-.9-2.2-2.2-3.8Z" fill="#D95B7B" />
-                        </svg>
-                      ),
-                    };
-                  default:
-                    return {
-                      subtitle: 'Brochas y sets',
-                      // Plush two-tone makeup brush with blush bristles
-                      icon: (
-                        <svg viewBox="0 0 28 28" fill="none" className="w-6 h-6">
-                          <g transform="rotate(20 14 14)">
-                            {/* Fluffy brush head */}
-                            <path d="M9 9.5C9 5.5 11.2 3.5 14 3.5s5 2 5 6c0 2-1.2 3.2-5 3.2S9 11.5 9 9.5Z" fill="#F2BACB" stroke="#8F465C" strokeWidth="1.3" />
-                            <path d="M9.6 7.5c1.4.8 3 .9 4.4.9s3-.1 4.4-.9" stroke="#D97392" strokeWidth="1.3" strokeLinecap="round" />
-                            {/* Ferrule */}
-                            <rect x="11.5" y="12.5" width="5" height="3.5" rx="0.8" fill="#FFFDF9" stroke="#8F465C" strokeWidth="1.3" />
-                            {/* Handle */}
-                            <path d="M12 16h4l-.6 7.2a1.4 1.4 0 0 1-2.8 0L12 16Z" fill="#B9788B" stroke="#8F465C" strokeWidth="1.3" />
-                          </g>
-                        </svg>
-                      ),
-                    };
+                {/* Card 2: Categorías (Half Width, Opens Level 2 Categories) */}
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuLevel('categories')}
+                  className={`col-span-1 group text-left rounded-2xl border p-3.5 transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-3 ${
+                    activeView === 'categories' || activeView === 'category-detail'
+                      ? 'bg-[#F9EAEF] border-[#B9788B] shadow-[0_4px_14px_-8px_rgba(185,120,139,0.32)]'
+                      : 'bg-white/95 hover:bg-white border-[#E8BFCB]/80 hover:border-[#B9788B]/80 shadow-[0_2px_10px_-6px_rgba(56,42,48,0.08)]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between w-full">
+                    <span className="w-10 h-10 rounded-xl bg-[#FDF2F5] border border-[#E8BFCB]/70 text-[#B9788B] flex items-center justify-center shrink-0">
+                      <LayoutGrid className="w-4.5 h-4.5" strokeWidth={1.9} />
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-[#B9788B]/80 group-hover:translate-x-0.5 transition-transform" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block text-[14px] font-serif-brand font-semibold text-[#382A30] leading-tight">
+                      Categorías
+                    </span>
+                    <span className="block text-[11px] text-[#382A30]/60 mt-0.5 leading-snug">
+                      Explorar secciones
+                    </span>
+                  </div>
+                </button>
+
+                {/* Card 3: Marcas (Half Width, Opens Level 2 Brands) */}
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuLevel('brands')}
+                  className={`col-span-1 group text-left rounded-2xl border p-3.5 transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-3 ${
+                    activeView === 'brands' || activeView === 'brand-detail'
+                      ? 'bg-[#F9EAEF] border-[#B9788B] shadow-[0_4px_14px_-8px_rgba(185,120,139,0.32)]'
+                      : 'bg-white/95 hover:bg-white border-[#E8BFCB]/80 hover:border-[#B9788B]/80 shadow-[0_2px_10px_-6px_rgba(56,42,48,0.08)]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between w-full">
+                    <span className="w-10 h-10 rounded-xl bg-[#FDF2F5] border border-[#E8BFCB]/70 text-[#B9788B] flex items-center justify-center shrink-0">
+                      <Tag className="w-4.5 h-4.5" strokeWidth={1.9} />
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-[#B9788B]/80 group-hover:translate-x-0.5 transition-transform" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block text-[14px] font-serif-brand font-semibold text-[#382A30] leading-tight">
+                      Marcas
+                    </span>
+                    <span className="block text-[11px] text-[#382A30]/60 mt-0.5 leading-snug">
+                      Tus favoritas
+                    </span>
+                  </div>
+                </button>
+              </div>
+
+              {/* Subtle Boutique Delivery Footer + Discreet Admin Access */}
+              <div className="relative pt-2.5 border-t border-[#E8BFCB]/40 flex items-center justify-center">
+                <span className="text-[11px] text-[#382A30]/75 text-center">
+                  Domicilios en{' '}
+                  <strong className="font-serif-brand italic font-semibold text-[#B9788B] text-[12px]">
+                    Barranquilla y Soledad
+                  </strong>
+                </span>
+                <button
+                  onClick={() => {
+                    onOpenAdmin();
+                    closeMobileMenu();
+                  }}
+                  aria-label="Acceso interno"
+                  title="Acceso interno"
+                  className="absolute right-0 top-1/2 -translate-y-1/2 mt-1 w-7 h-7 rounded-full flex items-center justify-center text-[#382A30]/25 hover:text-[#B9788B] hover:bg-[#F7E5E9]/60 transition-colors cursor-pointer"
+                >
+                  <ShieldCheck className={`w-3.5 h-3.5 ${isAdminLoggedIn ? 'text-emerald-600/75' : ''}`} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Level 2: Dynamic Categories & Subcategories */}
+          {mobileMenuLevel === 'categories' && (
+            <div className="space-y-3 animate-in fade-in slide-in-from-right-2 duration-200">
+              {/* Submenu Header */}
+              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#E8BFCB]/45">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuLevel('root');
+                    setExpandedMobileCat(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 -ml-1 rounded-full text-xs font-semibold text-[#9A5A6D] hover:text-[#382A30] hover:bg-[#F7E5E9]/60 transition-colors cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>Volver</span>
+                </button>
+                <span className="text-sm font-serif-brand font-semibold text-[#382A30]">
+                  Categorías
+                </span>
+                <span className="w-14" aria-hidden="true" />
+              </div>
+
+              {/* Direct access to full Categories page */}
+              <a
+                href="/categorias"
+                onClick={(e) =>
+                  handleLinkClick(e, () => {
+                    closeMobileMenu();
+                    if (onNavigateCategories) {
+                      onNavigateCategories();
+                    }
+                  })
                 }
-              };
+                className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#FDF2F5] hover:bg-[#F8E4EB] text-xs font-semibold text-[#382A30] transition-colors"
+              >
+                <span className="flex items-center gap-2">
+                  <LayoutGrid className="w-3.5 h-3.5 text-[#B9788B]" />
+                  <span>Ver todas las categorías</span>
+                </span>
+                <ArrowRight className="w-3.5 h-3.5 text-[#B9788B]" />
+              </a>
 
-              return (
-                <>
-                  <button
-                    onClick={() => handleCategoryClick(null)}
-                    className={`group relative text-left px-2.5 py-2.5 rounded-2xl border transition-all duration-200 active:scale-[0.98] cursor-pointer flex items-center gap-2.5 ${
-                      spanFullFirstCard ? 'col-span-2 sm:col-span-1' : ''
-                    } ${
-                      isAllSelected
-                        ? 'bg-[#F7E5E9] border-[#B9788B] shadow-[0_3px_12px_-4px_rgba(185,120,139,0.28)]'
-                        : 'bg-white/95 hover:bg-white border-[#E8BFCB]/75 shadow-[0_2px_8px_-3px_rgba(56,42,48,0.06)] hover:border-[#B9788B]/60'
-                    }`}
-                  >
-                    <span
-                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105 ${
-                        isAllSelected
-                          ? 'bg-white shadow-2xs ring-1 ring-[#E8BFCB]'
-                          : 'bg-[#FDF4F6] ring-1 ring-[#E8BFCB]/60'
-                      }`}
-                    >
-                      {/* Boutique shopping bag with satin bow & rose heart */}
-                      <svg viewBox="0 0 28 28" fill="none" className="w-6 h-6">
-                        <path d="M10.5 9.5V8a3.5 3.5 0 0 1 7 0v1.5" stroke="#8F465C" strokeWidth="1.4" strokeLinecap="round" />
-                        <path d="M6.8 9.5h14.4l1.2 12.2a2.4 2.4 0 0 1-2.4 2.6H8a2.4 2.4 0 0 1-2.4-2.6L6.8 9.5Z" fill="#F4C6D4" stroke="#8F465C" strokeWidth="1.35" strokeLinejoin="round" />
-                        <path d="M7.3 12.2h13.4" stroke="#FFFDF9" strokeWidth="1.2" strokeLinecap="round" />
-                        <path d="M14 15.6c-.8-1-2.3-.9-2.8.2-.4 1 .4 2.1 2.8 3.5 2.4-1.4 3.2-2.5 2.8-3.5-.5-1.1-2-1.2-2.8-.2Z" fill="#D45B7A" />
-                      </svg>
-                    </span>
-                    <span className="flex-1 min-w-0 leading-tight">
-                      <span className="block text-[13px] font-semibold text-[#382A30]">
-                        Ver Todo
-                      </span>
-                      <span className="block text-[11px] text-[#382A30]/65 mt-0.5">
-                        Catálogo completo
-                      </span>
-                    </span>
-                  </button>
+              {/* Dynamic Category List: Clean unified surface with hairline dividers (zero excessive boxes, zero counters) */}
+              <div className="max-h-[56vh] overflow-y-auto pr-0.5">
+                {dynamicMobileCategories.length === 0 ? (
+                  <p className="text-xs text-[#382A30]/60 text-center py-5">
+                    No hay categorías activas en este momento.
+                  </p>
+                ) : (
+                  <div className="rounded-2xl bg-white/95 border border-[#E8BFCB]/55 divide-y divide-[#F4E4E9] overflow-hidden shadow-[0_2px_12px_-8px_rgba(56,42,48,0.08)]">
+                    {dynamicMobileCategories.map((cat) => {
+                      const hasSubs = cat.subcategories.length > 0;
+                      const isExpanded = expandedMobileCat === cat.slug;
+                      const isSelected =
+                        activeView === 'category-detail' &&
+                        activeCategory?.trim().toLowerCase() === cat.name.trim().toLowerCase();
 
-                  {visibleCategories.map((cat) => {
-                    const isSelected = activeCategory === cat;
-                    const meta = getCategoryMeta(cat);
-                    return (
-                      <button
-                        key={cat}
-                        onClick={() => handleCategoryClick(cat)}
-                        className={`group relative text-left px-2.5 py-2.5 rounded-2xl border transition-all duration-200 active:scale-[0.98] cursor-pointer flex items-center gap-2.5 ${
-                          isSelected
-                            ? 'bg-[#F7E5E9] border-[#B9788B] shadow-[0_3px_12px_-4px_rgba(185,120,139,0.28)]'
-                            : 'bg-white/95 hover:bg-white border-[#E8BFCB]/75 shadow-[0_2px_8px_-3px_rgba(56,42,48,0.06)] hover:border-[#B9788B]/60'
-                        }`}
-                      >
-                        <span
-                          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105 ${
-                            isSelected
-                              ? 'bg-white shadow-2xs ring-1 ring-[#E8BFCB]'
-                              : 'bg-[#FDF4F6] ring-1 ring-[#E8BFCB]/60'
+                      return (
+                        <div
+                          key={cat.slug}
+                          className={`transition-colors ${
+                            isSelected ? 'bg-[#FDF5F7]/80' : 'bg-transparent'
                           }`}
                         >
-                          {meta.icon}
-                        </span>
-                        <span className="flex-1 min-w-0 leading-tight">
-                          <span className="block text-[13px] font-semibold text-[#382A30]">
-                            {cat}
-                          </span>
-                          <span className="block text-[11px] text-[#382A30]/65 mt-0.5">
-                            {meta.subtitle}
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </>
-              );
-            })()}
-          </div>
+                          <div className="flex items-center min-h-[52px]">
+                            <a
+                              href={`/categorias/${cat.slug}`}
+                              onClick={(e) =>
+                                handleLinkClick(e, () => handleCategoryClick(cat.name, null))
+                              }
+                              className="flex-1 min-w-0 flex items-center gap-3 px-3 py-2.5 text-left"
+                            >
+                              <span className="w-9 h-9 rounded-xl bg-[#FAF2F4] border border-[#F0DCE3]/80 flex items-center justify-center shrink-0 overflow-hidden">
+                                {cat.imageUrl ? (
+                                  <img
+                                    src={cat.imageUrl}
+                                    alt=""
+                                    aria-hidden="true"
+                                    loading="lazy"
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-cover object-center"
+                                  />
+                                ) : (
+                                  <Layers className="w-4 h-4 text-[#B9788B]/80" />
+                                )}
+                              </span>
+                              <span
+                                className={`text-[13.5px] leading-snug truncate ${
+                                  isSelected
+                                    ? 'font-semibold text-[#B9788B]'
+                                    : 'font-medium text-[#382A30]'
+                                }`}
+                              >
+                                {cat.name}
+                              </span>
+                            </a>
 
-          {/* Div 2: Perfectly Centered Boutique Delivery Signature + Whisper-Quiet Admin Icon */}
-          <div className="relative pt-2.5 flex items-center justify-center">
-            <span className="inline-flex items-center justify-center gap-2 px-3.5 py-1 rounded-full bg-white/85 border border-[#E8BFCB]/60 shadow-2xs text-[11px] text-[#382A30]/80 text-center">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#B9788B] shrink-0" aria-hidden="true" />
-              <span>
-                Entregas en puerta en{' '}
-                <strong className="font-serif-brand italic font-semibold text-[#B9788B] text-[12px] tracking-wide">
-                  Barranquilla y Soledad
-                </strong>
-              </span>
-            </span>
+                            {hasSubs ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedMobileCat((prev) =>
+                                    prev === cat.slug ? null : cat.slug
+                                  )
+                                }
+                                aria-expanded={isExpanded}
+                                aria-label={`Ver subcategorías de ${cat.name}`}
+                                className="w-11 h-11 mr-1 rounded-xl text-[#9A5A6D] hover:bg-[#FDF4F6] transition-colors cursor-pointer shrink-0 flex items-center justify-center"
+                              >
+                                <ChevronDown
+                                  className={`w-4 h-4 transition-transform duration-200 ${
+                                    isExpanded ? 'rotate-180 text-[#382A30]' : ''
+                                  }`}
+                                />
+                              </button>
+                            ) : (
+                              <span className="pr-3.5 text-[#B9788B]/65 pointer-events-none shrink-0">
+                                <ChevronRight className="w-4 h-4" />
+                              </span>
+                            )}
+                          </div>
 
-            <button
-              onClick={() => {
-                onOpenAdmin();
-                setMobileMenuOpen(false);
-              }}
-              aria-label="Acceso interno"
-              title="Acceso interno"
-              className="absolute right-0.5 top-1/2 -translate-y-1/2 mt-1 w-7 h-7 rounded-full flex items-center justify-center text-[#382A30]/25 hover:text-[#B9788B] hover:bg-[#F7E5E9]/60 transition-colors cursor-pointer"
-            >
-              <ShieldCheck className={`w-3.5 h-3.5 ${isAdminLoggedIn ? 'text-emerald-600/75' : ''}`} />
-            </button>
-          </div>
+                          {/* Indented Subcategories Panel (distinct hierarchy, clean links, zero counters) */}
+                          {hasSubs && isExpanded && (
+                            <div className="bg-[#FDF7F9]/90 border-t border-[#F4E4E9] pl-14 pr-3.5 py-2 space-y-0.5 animate-in fade-in duration-150">
+                              <a
+                                href={`/categorias/${cat.slug}`}
+                                onClick={(e) =>
+                                  handleLinkClick(e, () => handleCategoryClick(cat.name, null))
+                                }
+                                className="flex items-center justify-between py-2 text-[12px] font-semibold text-[#B9788B] hover:text-[#382A30] transition-colors"
+                              >
+                                <span>Ver todo en {cat.name}</span>
+                                <ArrowRight className="w-3.5 h-3.5 opacity-75" />
+                              </a>
+                              {cat.subcategories.map((sub) => (
+                                <a
+                                  key={sub.id}
+                                  href={`/categorias/${cat.slug}/${sub.slug}`}
+                                  onClick={(e) =>
+                                    handleLinkClick(e, () =>
+                                      handleCategoryClick(cat.name, sub.name)
+                                    )
+                                  }
+                                  className="flex items-center justify-between py-2 text-[12.5px] font-normal text-[#4A3840] hover:text-[#B9788B] border-t border-[#F4E4E9]/75 transition-colors"
+                                >
+                                  <span className="truncate">{sub.name}</span>
+                                  <ChevronRight className="w-3.5 h-3.5 text-[#C79AA8] shrink-0" />
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Level 2: Dynamic Brands Showcase Grid */}
+          {mobileMenuLevel === 'brands' && (
+            <div className="space-y-3 animate-in fade-in slide-in-from-right-2 duration-200">
+              {/* Submenu Header */}
+              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#E8BFCB]/45">
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuLevel('root')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 -ml-1 rounded-full text-xs font-semibold text-[#9A5A6D] hover:text-[#382A30] hover:bg-[#F7E5E9]/60 transition-colors cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>Volver</span>
+                </button>
+                <span className="text-sm font-serif-brand font-semibold text-[#382A30]">
+                  Marcas
+                </span>
+                <span className="w-14" aria-hidden="true" />
+              </div>
+
+              {brands.length === 0 ? (
+                <p className="text-xs text-[#382A30]/60 text-center py-5">
+                  Pronto descubrirás nuestras marcas registradas aquí.
+                </p>
+              ) : (
+                <div className="max-h-[50vh] overflow-y-auto grid grid-cols-2 gap-2.5 pr-0.5">
+                  {brands.map((brand) => (
+                    <BrandLogoCard
+                      key={brand.id}
+                      brand={brand}
+                      variant="compact"
+                      onSelect={(selected) => {
+                        closeMobileMenu();
+                        if (onSelectBrand) {
+                          onSelectBrand(selected);
+                        }
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {/* Footer CTA: Explorar todas las marcas */}
+              <a
+                href="/marcas"
+                onClick={(e) =>
+                  handleLinkClick(e, () => {
+                    closeMobileMenu();
+                    if (onNavigateBrands) {
+                      onNavigateBrands();
+                    }
+                  })
+                }
+                className="flex items-center justify-center gap-2 w-full px-4 py-2.5 rounded-full bg-[#382A30] hover:bg-[#B9788B] text-white text-xs font-semibold transition-colors"
+              >
+                <span>Explorar todas las marcas</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </a>
+            </div>
+          )}
         </div>
       )}
     </header>

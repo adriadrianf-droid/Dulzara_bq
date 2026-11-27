@@ -1,15 +1,159 @@
 {
+  "redirects": [
+    {
+      "source": "/categoria/:slug",
+      "destination": "/categorias/:slug",
+      "permanent": true
+    },
+    {
+      "source": "/categoria/:slug/:subSlug",
+      "destination": "/categorias/:slug/:subSlug",
+      "permanent": true
+    },
+    {
+      "source": "/producto/:slug",
+      "destination": "/productos/:slug",
+      "permanent": true
+    },
+    {
+      "source": "/marca",
+      "destination": "/marcas",
+      "permanent": true
+    },
+    {
+      "source": "/marca/:slug",
+      "destination": "/marcas/:slug",
+      "permanent": true
+    }
+  ],
+  "headers": [
+    {
+      "source": "/assets/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/api/(.*)",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
+      "source": "/admin(.*)",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    }
+  ],
   "rewrites": [
     {
-      "source": "/productos/:slug*",
+      "source": "/sitemap.xml",
+      "destination": "/api/sitemap"
+    },
+    {
+      "source": "/",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot).*"
+        }
+      ],
+      "destination": "/api/seo-page?path=/"
+    },
+    {
+      "source": "/catalogo",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot).*"
+        }
+      ],
+      "destination": "/api/seo-page?path=/catalogo"
+    },
+    {
+      "source": "/categorias",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot).*"
+        }
+      ],
+      "destination": "/api/seo-page?path=/categorias"
+    },
+    {
+      "source": "/categorias/:slug",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot).*"
+        }
+      ],
+      "destination": "/api/seo-page?path=/categorias/:slug"
+    },
+    {
+      "source": "/categorias/:slug/:subSlug",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot).*"
+        }
+      ],
+      "destination": "/api/seo-page?path=/categorias/:slug/:subSlug"
+    },
+    {
+      "source": "/marcas",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot).*"
+        }
+      ],
+      "destination": "/api/seo-page?path=/marcas"
+    },
+    {
+      "source": "/marcas/:slug",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot).*"
+        }
+      ],
+      "destination": "/api/seo-page?path=/marcas/:slug"
+    },
+    {
+      "source": "/productos/:slug",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot).*"
+        }
+      ],
+      "destination": "/api/seo-page?path=/productos/:slug"
+    },
+    {
+      "source": "/catalogo",
       "destination": "/index.html"
     },
     {
-      "source": "/producto/:slug*",
-      "destination": "/index.html"
-    },
-    {
-      "source": "/categoria/:slug*",
+      "source": "/categorias",
       "destination": "/index.html"
     },
     {
@@ -17,7 +161,19 @@
       "destination": "/index.html"
     },
     {
-      "source": "/((?!assets/|favicon|apple-touch-icon|robots\\.txt|sitemap\\.xml|site\\.webmanifest).*)",
+      "source": "/marcas",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/marcas/:slug*",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/productos/:slug*",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/((?!api/|assets/|favicon|apple-touch-icon|robots\\.txt|sitemap\\.xml|site\\.webmanifest).*)",
       "destination": "/index.html"
     }
   ]

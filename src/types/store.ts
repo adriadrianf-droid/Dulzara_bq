@@ -13,8 +13,71 @@ export const OFFICIAL_CATEGORIES: ProductCategory[] = [
   'Kits y Accesorios',
 ];
 
+export interface SubcategoryItem {
+  id: string;
+  name: string;
+  slug: string;
+  imageUrl?: string;
+  order: number;
+}
+
+export interface CategoryItem {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  imageUrl?: string;
+  order: number;
+  subcategories: SubcategoryItem[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export type VariantType = 'tono' | 'aroma' | 'estilo';
 export type ShadeFinish = 'matte' | 'glossy' | 'shimmer';
+
+/**
+ * Neutral public storefront availability mode.
+ * Never reveals supplier name, provenance, or internal acquisition cost.
+ * - 'in_stock' (or omitted): standard physical stock counting (`stock > 0`)
+ * - 'available': available for customer order without displaying physical warehouse unit counts (bajo pedido)
+ * - 'unavailable': temporarily unavailable to customers
+ */
+export type CatalogAvailability = 'in_stock' | 'available' | 'unavailable';
+
+/** Customer-facing commercial availability state (never reveals internal supplier provenance) */
+export type CommercialAvailability = 'immediate' | 'on_demand' | 'out_of_stock';
+
+/** Storefront sorting & availability filter options */
+export type CatalogSortOption = 'all' | 'newest' | 'price_asc' | 'price_desc';
+export type AvailabilityFilterOption =
+  | 'available'
+  | 'immediate'
+  | 'on_demand'
+  | 'out_of_stock'
+  | 'all';
+
+/** Admin-only product provenance (stored exclusively in private /product_inventory/{productId}) */
+export type ProductSource = 'nuestro_stock' | 'la_cosmetics';
+
+/** Admin-only supplier fulfillment availability for L.A. Cosmetics products */
+export type SupplierAvailabilityStatus =
+  | 'disponible'
+  | 'agotado_temporal'
+  | 'pendiente_confirmacion';
+
+/** Neutral fulfillment snapshot stored on each OrderItem at order creation time */
+export type OrderFulfillmentType = 'stock' | 'catalog';
+
+/** Admin-only private inventory record linked 1:1 with Product via productId */
+export interface ProductInventoryRecord {
+  productId: string;
+  source: ProductSource;
+  supplierStatus?: SupplierAvailabilityStatus;
+  supplierCost?: number; // Internal acquisition cost in COP (never exposed publicly)
+  physicalStockBackup?: number; // Preserves prior physical stock if switched temporarily to supplier
+  updatedAt: string;
+}
 
 export interface ProductShade {
   id: string;
@@ -23,6 +86,7 @@ export interface ProductShade {
   finish?: ShadeFinish;
   hint?: string;
   stock: number;
+  available?: boolean; // Used when catalogAvailability === 'available' (no simulated stock quantities)
   imageUrl?: string;
 }
 
@@ -31,6 +95,16 @@ export interface SelectedShade {
   name: string;
   colorHex: string;
   finish?: string;
+}
+
+export interface Brand {
+  id: string;
+  name: string;
+  slug: string;
+  logoUrl: string;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface Product {
@@ -42,9 +116,16 @@ export interface Product {
   price: number; // in COP
   originalPrice?: number; // for showing discount
   category: ProductCategory | string;
+  categoryId?: string;
+  subcategory?: string;
+  subcategoryId?: string;
   stock: number;
+  catalogAvailability?: CatalogAvailability;
   imageUrl: string;
+  galleryImages?: string[];
   isFeatured?: boolean;
+  isRecognizedBrand?: boolean;
+  brandId?: string;
   benefits?: string[];
   ingredients?: string;
   howToUse?: string;
@@ -80,6 +161,7 @@ export interface OrderItem {
   imageUrl: string;
   variantType?: VariantType;
   selectedShade?: SelectedShade;
+  fulfillmentType?: OrderFulfillmentType; // Immutable provenance snapshot captured at order time
 }
 
 export interface Order {
@@ -107,6 +189,10 @@ export interface StoreSettings {
   instagramHandle: string;
   contactEmail: string;
   cityOrigin: string;
+  // Configurable commercial delivery estimates (never expose internal supplier info)
+  immediateDeliveryEta?: string;
+  onDemandDeliveryEta?: string;
+  mixedOrderDeliveryNote?: string;
   // Hero Customization
   heroKicker?: string;
   heroTitle?: string;

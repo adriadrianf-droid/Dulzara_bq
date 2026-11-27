@@ -52,7 +52,8 @@ export function buildWhatsAppMessage(
   items: OrderItem[],
   subtotal: number,
   shippingCost: number,
-  total: number
+  total: number,
+  deliveryNotice?: string
 ): string {
   const itemsText = items
     .map((item) => {
@@ -70,6 +71,11 @@ export function buildWhatsAppMessage(
     ? `\n*Observaciones:* ${customer.notes.trim()}`
     : '';
 
+  const deliveryBlock =
+    deliveryNotice && deliveryNotice.trim()
+      ? `\n*PLAZO ESTIMADO DE ENTREGA:*\n${deliveryNotice.trim()}\n`
+      : '';
+
   return `*NUEVO PEDIDO DULZARA*
 Ref: *#${orderId}*
 *----------------------------------------*
@@ -86,7 +92,7 @@ Ref: *#${orderId}*
 *RESUMEN DE PRODUCTOS:*
 
 ${itemsText}
-
+${deliveryBlock}
 *----------------------------------------*
 *TOTALES:*
 • *Subtotal:* ${formatCOP(subtotal)}

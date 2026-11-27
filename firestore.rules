@@ -8,6 +8,10 @@ service cloud.firestore {
     }
 
     // Security Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
     function isValidId(id) {
       return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -16,41 +20,174 @@ service cloud.firestore {
       return request.resource.data;
     }
 
-    // 1. Catálogo de Productos
-    // Permite lectura pública y operaciones de inventario/catálogo gestionadas desde la tienda y el panel de Dulzara
+    function isVerifiedAdminEmail() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true && (
+          request.auth.token.email == 'rosalessanjuancristian@gmail.com' ||
+          request.auth.token.email == 'dulzara.bq@gmail.com'
+        );
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        isVerifiedAdminEmail()
+      );
+    }
+
+    function isValidBrand(data) {
+      return data.keys().hasAll(['id', 'name', 'slug', 'logoUrl', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'slug', 'logoUrl', 'description', 'createdAt', 'updatedAt']) &&
+        data.id is string && isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 140 &&
+        data.slug.matches('^[a-z0-9]+(-[a-z0-9]+)*$') &&
+        data.logoUrl is string && data.logoUrl.size() >= 1 && data.logoUrl.size() <= 300000 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['id', 'name', 'slug', 'sortOrder', 'subcategories', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'slug', 'description', 'imageUrl', 'sortOrder', 'subcategories', 'createdAt', 'updatedAt']) &&
+        data.id is string && isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 120 &&
+        data.slug.matches('^[a-z0-9]+(-[a-z0-9]+)*$') &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 250000)) &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+        data.subcategories is list && data.subcategories.size() <= 50 &&
+        (data.subcategories.size() == 0 || data.subcategories[0] is map) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function hasNoPrivateInventoryFields(data) {
+      return !('source' in data) &&
+        !('supplierStatus' in data) &&
+        !('supplierCost' in data) &&
+        !('supplierName' in data) &&
+        !('physicalStockBackup' in data);
+    }
+
+    function isValidCatalogAvailability(data) {
+      return !('catalogAvailability' in data) ||
+        data.catalogAvailability in ['in_stock', 'available', 'unavailable'];
+    }
+
+    function isValidProductTaxonomyAndGallery(data) {
+      return (!('categoryId' in data) || (data.categoryId is string && data.categoryId.size() <= 128)) &&
+        (!('subcategory' in data) || (data.subcategory is string && data.subcategory.size() <= 100)) &&
+        (!('subcategoryId' in data) || (data.subcategoryId is string && data.subcategoryId.size() <= 128)) &&
+        (!('galleryImages' in data) || (
+          data.galleryImages is list &&
+          data.galleryImages.size() <= 6 &&
+          (data.galleryImages.size() == 0 || data.galleryImages[0] is string)
+        ));
+    }
+
+    function isValidProductInventory(data) {
+      return data.keys().hasAll(['productId', 'source', 'updatedAt']) &&
+        data.keys().hasOnly(['productId', 'source', 'supplierStatus', 'supplierCost', 'physicalStockBackup', 'updatedAt']) &&
+        data.productId is string && isValidId(data.productId) &&
+        data.source in ['nuestro_stock', 'la_cosmetics'] &&
+        (!('supplierStatus' in data) || data.supplierStatus in ['disponible', 'agotado_temporal', 'pendiente_confirmacion']) &&
+        (!('supplierCost' in data) || (data.supplierCost is number && data.supplierCost >= 0 && data.supplierCost <= 100000000)) &&
+        (!('physicalStockBackup' in data) || (data.physicalStockBackup is number && data.physicalStockBackup >= 0 && data.physicalStockBackup <= 1000000)) &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
+    }
+
+    // 1. Catálogo de Productos (Público — nunca almacena procedencia, proveedor ni costos internos)
     match /products/{productId} {
       allow get, list: if true;
-      allow create: if isValidId(productId) &&
+      allow create: if isAdmin() && isValidId(productId) &&
+        hasNoPrivateInventoryFields(incoming()) &&
+        isValidCatalogAvailability(incoming()) &&
+        isValidProductTaxonomyAndGallery(incoming()) &&
         incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 200 &&
         incoming().price is number && incoming().price >= 0 &&
         incoming().stock is number && incoming().stock >= 0;
-      allow update: if isValidId(productId);
-      allow delete: if true;
+      allow update: if isAdmin() && isValidId(productId) &&
+        hasNoPrivateInventoryFields(incoming()) &&
+        isValidCatalogAvailability(incoming()) &&
+        isValidProductTaxonomyAndGallery(incoming());
+      allow delete: if isAdmin() && isValidId(productId);
     }
 
-    // 2. Pedidos de Clientes
-    // Permite creación pública de pedidos y gestión de estados/notas de despacho
-    match /orders/{orderId} {
+    // 1B. Inventario Híbrido y Datos de Proveedor (PRIVADO — exclusivamente administradores autorizados)
+    // Nunca accesible mediante consultas públicas de clientes ni buscadores
+    match /product_inventory/{productId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(productId) &&
+        incoming().productId == productId &&
+        isValidProductInventory(incoming());
+      allow update: if isAdmin() && isValidId(productId) &&
+        incoming().productId == productId &&
+        isValidProductInventory(incoming());
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // 1C. Categorías y Subcategorías Dinámicas
+    // Lectura pública para navegación y SEO; gestión exclusiva de administradores autorizados
+    match /categories/{categoryId} {
       allow get, list: if true;
+      allow create: if isAdmin() && isValidId(categoryId) &&
+        incoming().id == categoryId &&
+        isValidCategory(incoming());
+      allow update: if isAdmin() && isValidId(categoryId) &&
+        incoming().id == categoryId &&
+        incoming().createdAt == resource.data.createdAt &&
+        isValidCategory(incoming());
+      allow delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    // 2. Marcas Reconocidas
+    // Lectura pública para clientes y SEO; creación, edición y eliminación exclusivamente por administradores autorizados
+    match /brands/{brandId} {
+      allow get, list: if true;
+      allow create: if isAdmin() && isValidId(brandId) &&
+        incoming().id == brandId &&
+        isValidBrand(incoming());
+      allow update: if isAdmin() && isValidId(brandId) &&
+        incoming().id == brandId &&
+        incoming().createdAt == resource.data.createdAt &&
+        isValidBrand(incoming());
+      allow delete: if isAdmin() && isValidId(brandId);
+    }
+
+    // 3. Pedidos de Clientes
+    // Creación pública desde checkout; lectura, gestión y eliminación restringidas a administradores autorizados
+    match /orders/{orderId} {
+      allow get, list: if isAdmin();
       allow create: if isValidId(orderId) &&
         incoming().id == orderId &&
         incoming().customer is map &&
-        incoming().items is list && incoming().items.size() > 0 &&
+        incoming().items is list && incoming().items.size() > 0 && incoming().items.size() <= 100 &&
         incoming().total is number && incoming().total > 0;
-      allow update: if isValidId(orderId);
-      allow delete: if true;
+      allow update: if isValidId(orderId) && (
+        isAdmin() || (
+          incoming().diff(resource.data).affectedKeys().hasOnly(['whatsappSent', 'updatedAt']) &&
+          incoming().whatsappSent is bool &&
+          incoming().updatedAt is string && incoming().updatedAt.size() <= 64
+        )
+      );
+      allow delete: if isAdmin() && isValidId(orderId);
     }
 
-    // 3. Control de Acceso Administrativo
+    // 4. Control de Acceso Administrativo
     match /admins/{adminId} {
-      allow read, write: if true;
+      allow get: if isSignedIn() && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isSignedIn() && request.auth.uid == adminId && isVerifiedAdminEmail();
+      allow delete: if false;
     }
 
-    // 4. Parámetros de la Tienda (WhatsApp, tarifas, Instagram, Ciudad)
+    // 5. Parámetros de la Tienda (WhatsApp, tarifas, tiempos estimados de entrega, Instagram, Ciudad)
     match /settings/{settingId} {
       allow get, list: if true;
-      allow create, update: if true;
-      allow delete: if true;
+      allow create, update, delete: if isAdmin() && isValidId(settingId);
     }
   }
 }

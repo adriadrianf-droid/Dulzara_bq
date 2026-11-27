@@ -12,10 +12,17 @@
         "shortDescription": { "type": "string", "maxLength": 500 },
         "price": { "type": "number" },
         "originalPrice": { "type": "number" },
-        "category": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "maxLength": 100 },
+        "categoryId": { "type": "string", "maxLength": 128 },
+        "subcategory": { "type": "string", "maxLength": 100 },
+        "subcategoryId": { "type": "string", "maxLength": 128 },
         "stock": { "type": "number" },
-        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "catalogAvailability": { "type": "string", "enum": ["in_stock", "available", "unavailable"] },
+        "imageUrl": { "type": "string", "maxLength": 300000 },
+        "galleryImages": { "type": "array" },
         "isFeatured": { "type": "boolean" },
+        "isRecognizedBrand": { "type": "boolean" },
+        "brandId": { "type": "string", "maxLength": 128 },
         "benefits": { "type": "array" },
         "ingredients": { "type": "string", "maxLength": 2000 },
         "howToUse": { "type": "string", "maxLength": 2000 },
@@ -25,6 +32,52 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "name", "price", "category", "stock", "imageUrl"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Categorías principales y subcategorías del catálogo multimarca gestionadas desde el panel administrativo.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "slug": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "imageUrl": { "type": "string", "maxLength": 250000 },
+        "sortOrder": { "type": "number" },
+        "subcategories": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "name", "slug", "sortOrder", "subcategories", "createdAt", "updatedAt"]
+    },
+    "ProductInventory": {
+      "title": "ProductInventory",
+      "description": "Metadatos privados y exclusivamente administrativos sobre procedencia del producto (Nuestro stock vs L.A. Cosmetics), disponibilidad de abastecimiento y costo interno.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128 },
+        "source": { "type": "string", "enum": ["nuestro_stock", "la_cosmetics"] },
+        "supplierStatus": { "type": "string", "enum": ["disponible", "agotado_temporal", "pendiente_confirmacion"] },
+        "supplierCost": { "type": "number" },
+        "physicalStockBackup": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["productId", "source", "updatedAt"]
+    },
+    "Brand": {
+      "title": "Brand",
+      "description": "Marcas reconocidas de belleza y maquillaje gestionadas en Dulzara.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "slug": { "type": "string", "maxLength": 140 },
+        "logoUrl": { "type": "string", "maxLength": 300000 },
+        "description": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "name", "slug", "logoUrl", "createdAt", "updatedAt"]
     },
     "Order": {
       "title": "Order",
@@ -58,16 +111,21 @@
     },
     "StoreSettings": {
       "title": "StoreSettings",
-      "description": "Configuración general de la tienda Dulzara y tarifas de envío en Colombia.",
+      "description": "Configuración general de la tienda Dulzara, tarifas de envío y tiempos estimados de entrega.",
       "type": "object",
       "properties": {
         "brandName": { "type": "string", "maxLength": 100 },
         "whatsappNumber": { "type": "string", "maxLength": 30 },
         "freeShippingThreshold": { "type": "number" },
         "standardShippingCost": { "type": "number" },
+        "barranquillaShippingCost": { "type": "number" },
+        "soledadShippingCost": { "type": "number" },
         "instagramHandle": { "type": "string", "maxLength": 100 },
         "contactEmail": { "type": "string", "maxLength": 100 },
-        "cityOrigin": { "type": "string", "maxLength": 100 }
+        "cityOrigin": { "type": "string", "maxLength": 100 },
+        "immediateDeliveryEta": { "type": "string", "maxLength": 240 },
+        "onDemandDeliveryEta": { "type": "string", "maxLength": 240 },
+        "mixedOrderDeliveryNote": { "type": "string", "maxLength": 500 }
       },
       "required": ["brandName", "whatsappNumber", "freeShippingThreshold", "standardShippingCost"]
     }
@@ -75,11 +133,23 @@
   "firestore": {
     "/products/{productId}": {
       "schema": "Product",
-      "description": "Colección de productos visible públicamente para clientes y administrada por la tienda."
+      "description": "Colección de productos visible públicamente para clientes y administrada por la tienda (sin datos privados de procedencia ni costos)."
+    },
+    "/categories/{categoryId}": {
+      "schema": "Category",
+      "description": "Colección de categorías y subcategorías del catálogo multimarca visible públicamente y gestionada exclusivamente por administradores."
+    },
+    "/product_inventory/{productId}": {
+      "schema": "ProductInventory",
+      "description": "Colección privada solo para administradores con procedencia del producto, estado de abastecimiento del proveedor y costo de adquisición."
+    },
+    "/brands/{brandId}": {
+      "schema": "Brand",
+      "description": "Colección de marcas reconocidas visible públicamente y gestionada exclusivamente por administradores."
     },
     "/orders/{orderId}": {
       "schema": "Order",
-      "description": "Colección de pedidos creados por clientes y gestionados por administradores."
+      "description": "Colección de pedidos creados por clientes y gestionados exclusivamente por administradores."
     },
     "/admins/{adminId}": {
       "schema": "Admin",
@@ -87,7 +157,7 @@
     },
     "/settings/store": {
       "schema": "StoreSettings",
-      "description": "Documento único de configuración de la tienda."
+      "description": "Documento único de configuración de la tienda y tiempos estimados de entrega."
     }
   }
 }

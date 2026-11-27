@@ -1,13 +1,32 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { X, ShoppingBag, Check, ShieldCheck, Truck, Sparkles, MessageCircle, Share2 } from 'lucide-react';
-import { Product, ProductShade, SelectedShade } from '../types/store';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import {
+  X,
+  ShoppingBag,
+  Check,
+  ShieldCheck,
+  Truck,
+  Sparkles,
+  MessageCircle,
+  Share2,
+  ChevronLeft,
+  ChevronRight,
+} from 'lucide-react';
+import { Product, Brand, ProductShade, SelectedShade, StoreSettings } from '../types/store';
 import { formatCOP, createWhatsAppUrl, getVariantLabel } from '../utils/formatters';
-import { getProductSlug, CANONICAL_ORIGIN } from '../utils/seo';
+import { getProductSlug, getBrandSlug, CANONICAL_ORIGIN } from '../utils/seo';
+import {
+  isCatalogShadeAvailable,
+  getMaxOrderQuantity,
+} from '../utils/availability';
 import { BeautyImage } from './BeautyImage';
 import { SwatchCircle } from './SwatchCircle';
 
 interface ProductDetailModalProps {
   product: Product | null;
+  brand?: Brand | null;
+  settings?: StoreSettings;
+  onNavigateBrand?: (brand: Brand) => void;
+  onOpenFullPage?: (product: Product) => void;
   onClose: () => void;
   onAddToCart: (product: Product, quantity: number, selectedShade?: SelectedShade) => void;
   whatsappNumber: string;
@@ -15,6 +34,9 @@ interface ProductDetailModalProps {
 
 export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   product,
+  brand,
+  onNavigateBrand,
+  onOpenFullPage,
   onClose,
   onAddToCart,
   whatsappNumber,
@@ -23,6 +45,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const [justAdded, setJustAdded] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const [selectedShade, setSelectedShade] = useState<ProductShade | null>(null);
+  const [activePhotoIndex, setActivePhotoIndex] = useState(0);
   const lastProductIdRef = useRef<string | null>(null);
   const addedTimerRef = useRef<number | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
@@ -51,6 +74,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
       setQuantity(1);
       setJustAdded(false);
       setLinkCopied(false);
+      setActivePhotoIndex(0);
     }
 
     if (product.shades && product.shades.length > 0) {
@@ -59,12 +83,39 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           const updatedSameShade = product.shades!.find((s) => s.id === prev.id);
           if (updatedSameShade) return updatedSameShade;
         }
-        return product.shades!.find((s) => s.stock > 0) || product.shades![0];
+        return (
+          product.shades!.find((s) => isCatalogShadeAvailable(product, s)) ||
+          product.shades![0]
+        );
       });
     } else {
       setSelectedShade(null);
     }
   }, [product]);
+
+  // Build deduplicated photo list (main image + additional gallery photos + shade photo if custom)
+  const galleryPhotos = useMemo(() => {
+    if (!product) return [];
+    const urls: string[] = [];
+    const seen = new Set<string>();
+    const addUrl = (url?: string) => {
+      const trimmed = String(url || '').trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        urls.push(trimmed);
+      }
+    };
+    addUrl(product.imageUrl);
+    if (Array.isArray(product.galleryImages)) {
+      for (const extra of product.galleryImages) {
+        addUrl(extra);
+      }
+    }
+    if (selectedShade?.imageUrl) {
+      addUrl(selectedShade.imageUrl);
+    }
+    return urls;
+  }, [product, selectedShade?.imageUrl]);
 
   if (!product) return null;
 
@@ -73,19 +124,32 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
   const hasShades = Array.isArray(product.shades) && product.shades.length > 0;
   const variantLabel = getVariantLabel(product.variantType);
-  const availableStock = hasShades
-    ? selectedShade?.stock ?? 0
-    : product.stock;
+  const availableStock = getMaxOrderQuantity(
+    product,
+    hasShades ? selectedShade || undefined : undefined
+  );
   const isOutOfStock = availableStock <= 0;
+  const hasDiscount = Boolean(product.originalPrice) && product.originalPrice! > product.price;
 
-  const displayImageUrl =
-    selectedShade?.imageUrl?.trim() ? selectedShade.imageUrl : product.imageUrl;
+  const safePhotoIndex =
+    activePhotoIndex >= 0 && activePhotoIndex < galleryPhotos.length ? activePhotoIndex : 0;
+  const displayImageUrl = galleryPhotos[safePhotoIndex] || product.imageUrl;
 
   const handleSelectShade = (shade: ProductShade) => {
     setSelectedShade(shade);
-    if (shade.stock > 0 && quantity > shade.stock) {
-      setQuantity(shade.stock);
-    } else if (shade.stock > 0 && quantity < 1) {
+    if (shade.imageUrl?.trim()) {
+      const trimmed = shade.imageUrl.trim();
+      const idx = galleryPhotos.indexOf(trimmed);
+      if (idx >= 0) {
+        setActivePhotoIndex(idx);
+      } else {
+        setActivePhotoIndex(galleryPhotos.length);
+      }
+    }
+    const shadeMax = getMaxOrderQuantity(product, shade);
+    if (shadeMax > 0 && quantity > shadeMax) {
+      setQuantity(shadeMax);
+    } else if (shadeMax > 0 && quantity < 1) {
       setQuantity(1);
     }
   };
@@ -173,10 +237,45 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
         
         {/* Top close & share bar */}
         <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#F7E5E9] bg-[#FFFDF9] shrink-0 gap-2">
-          <div className="text-[11px] sm:text-xs uppercase tracking-[0.08em] text-[#B9788B] font-semibold min-w-0">
-            {product.category} · Dulzara Original
+          <div className="text-[11px] sm:text-xs uppercase tracking-[0.08em] text-[#B9788B] font-semibold min-w-0 flex items-center gap-1.5 truncate">
+            <span className="truncate">
+              {product.category}
+              {product.subcategory ? ` › ${product.subcategory}` : ''}
+            </span>
+            <span aria-hidden="true">·</span>
+            {brand ? (
+              <a
+                href={`/marcas/${getBrandSlug(brand)}`}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  if (onNavigateBrand) {
+                    onNavigateBrand(brand);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 text-[#382A30] hover:text-[#B9788B] transition-colors truncate"
+              >
+                <span className="truncate">{brand.name}</span>
+              </a>
+            ) : (
+              <span className="truncate">Dulzara Original</span>
+            )}
           </div>
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            {onOpenFullPage && (
+              <a
+                href={`/productos/${productSlug}`}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  onClose();
+                  onOpenFullPage(product);
+                }}
+                className="hidden sm:inline-flex items-center px-2.5 py-1 text-[11px] font-semibold text-[#B9788B] hover:text-[#382A30] hover:bg-[#F7E5E9]/70 rounded-full transition-colors"
+              >
+                Ver página completa
+              </a>
+            )}
             <button
               type="button"
               onClick={handleShareProduct}
@@ -214,7 +313,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6 md:gap-6 lg:gap-8 items-start">
             
             {/* Gallery Left Frame */}
-            <div className="md:col-span-6 space-y-3.5 sm:space-y-4">
+            <div className="md:col-span-6 space-y-3">
               <div className="relative aspect-[4/3.6] sm:aspect-[16/11] md:aspect-square lg:aspect-square w-full rounded-2xl overflow-hidden border border-[#E8BFCB]/40 bg-[#F7E5E9]/20 shadow-xs">
                 <BeautyImage
                   src={displayImageUrl}
@@ -222,13 +321,69 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   category={product.category}
                   className="w-full h-full object-cover"
                 />
-                {product.originalPrice && product.originalPrice > product.price && (
-                  <div className="bg-[#B9788B] text-white text-xs font-bold px-3 py-1 rounded-full shadow-sm absolute top-3 left-3 z-10 tracking-wide flex items-center gap-1">
-                    <span aria-hidden="true">✦</span>
-                    <span>Descuento</span>
+                {hasDiscount && (
+                  <div className="bg-[#B9788B]/95 backdrop-blur-xs text-white text-xs font-semibold px-3 py-1 rounded-full shadow-sm absolute top-3 left-3 z-10 tracking-wide">
+                    Descuento
                   </div>
                 )}
+
+                {galleryPhotos.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActivePhotoIndex((prev) =>
+                          prev <= 0 ? galleryPhotos.length - 1 : prev - 1
+                        )
+                      }
+                      aria-label="Foto anterior"
+                      className="absolute left-2.5 top-1/2 -translate-y-1/2 z-10 p-1.5 rounded-full bg-white/90 hover:bg-white text-[#382A30] shadow-sm border border-[#E8BFCB]/60 cursor-pointer transition-colors"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActivePhotoIndex((prev) =>
+                          prev >= galleryPhotos.length - 1 ? 0 : prev + 1
+                        )
+                      }
+                      aria-label="Foto siguiente"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 z-10 p-1.5 rounded-full bg-white/90 hover:bg-white text-[#382A30] shadow-sm border border-[#E8BFCB]/60 cursor-pointer transition-colors"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                    <span className="absolute bottom-2.5 right-2.5 z-10 px-2.5 py-0.5 rounded-full bg-[#382A30]/70 text-white text-[10px] font-semibold tabular-nums">
+                      {safePhotoIndex + 1} / {galleryPhotos.length}
+                    </span>
+                  </>
+                )}
               </div>
+
+              {/* Multi-Photo Thumbnail Strip */}
+              {galleryPhotos.length > 1 && (
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                  {galleryPhotos.map((photoUrl, idx) => (
+                    <button
+                      key={`${photoUrl.slice(0, 32)}-${idx}`}
+                      type="button"
+                      onClick={() => setActivePhotoIndex(idx)}
+                      aria-label={`Ver foto ${idx + 1}`}
+                      className={`w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden border-2 shrink-0 transition-all cursor-pointer ${
+                        idx === safePhotoIndex
+                          ? 'border-[#B9788B] ring-2 ring-[#E8BFCB]/60'
+                          : 'border-[#F0D9E0] opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      <img
+                        src={photoUrl}
+                        alt={`${product.name} vista ${idx + 1}`}
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Contiguous Purchase Module Right */}
@@ -238,56 +393,25 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 <h2 className="text-xl sm:text-2xl md:text-2xl lg:text-3xl font-serif-brand font-semibold text-[#382A30] leading-snug">
                   {product.name}
                 </h2>
-                <div className="mt-2 flex flex-wrap items-center gap-2.5">
+                <div className="mt-2 flex flex-wrap items-baseline gap-2.5">
                   <span className="text-xl sm:text-2xl font-bold text-[#382A30] tabular-nums">
                     {formatCOP(product.price)}
                   </span>
-                  {product.originalPrice && product.originalPrice > product.price && (
+                  {hasDiscount && (
                     <span className="text-sm text-[#382A30]/40 line-through tabular-nums">
-                      {formatCOP(product.originalPrice)}
+                      {formatCOP(product.originalPrice!)}
                     </span>
                   )}
-
-                  {/* Subtle, natural availability indicator for products without shades */}
-                  {!hasShades && (
-                    <div className="inline-flex items-center gap-2 pl-2 border-l border-[#E8BFCB]/60 text-xs text-[#382A30]/75">
-                      <span className="inline-flex items-center gap-1" aria-hidden="true">
-                        {[1, 2, 3].map((dot) => {
-                          const filledCount = isOutOfStock
-                            ? 0
-                            : product.stock <= 4
-                            ? 1
-                            : product.stock <= 8
-                            ? 2
-                            : 3;
-                          return (
-                            <span
-                              key={dot}
-                              className={`w-1.5 h-1.5 rounded-full transition-colors duration-300 ${
-                                dot <= filledCount
-                                  ? 'bg-[#B9788B]'
-                                  : 'bg-[#E8BFCB]/45'
-                              }`}
-                            />
-                          );
-                        })}
-                      </span>
-                      <span className="tabular-nums">
-                        {isOutOfStock ? (
-                          <span className="text-[#B9788B] italic">Agotado por ahora</span>
-                        ) : product.stock <= 4 ? (
-                          <span>
-                            Últimas <strong className="font-semibold text-[#382A30]">{product.stock}</strong> disp.
-                          </span>
-                        ) : (
-                          <span>
-                            <strong className="font-semibold text-[#382A30]">{product.stock}</strong> disponibles
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                  )}
                 </div>
+
+                {isOutOfStock && (
+                  <div className="mt-3 p-3 rounded-xl border bg-slate-50 border-slate-200 text-slate-700 text-xs space-y-0.5">
+                    <span className="font-semibold block">Agotado</span>
+                    <p className="text-[11px] opacity-85 leading-snug">
+                      Consúltanos por WhatsApp para avisarte apenas regrese.
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* Shade Selector & WhatsApp Lifesaver Button */}
@@ -320,6 +444,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                         finish={shade.finish}
                         name={shade.name}
                         stock={shade.stock}
+                        isAvailable={isCatalogShadeAvailable(product, shade)}
                         size="lg"
                         isSelected={selectedShade.id === shade.id}
                         onClick={() => handleSelectShade(shade)}
@@ -346,60 +471,11 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                       </span>
                     </div>
 
-                    {/* Creative 3-pearl blush gauge + quiet tabular count */}
-                    <div className="inline-flex items-center gap-2 tabular-nums">
-                      <span
-                        className="inline-flex items-center gap-1"
-                        title="Nivel de disponibilidad"
-                        aria-hidden="true"
-                      >
-                        {[1, 2, 3].map((dot) => {
-                          const filledCount =
-                            selectedShade.stock <= 0
-                              ? 0
-                              : selectedShade.stock <= 4
-                              ? 1
-                              : selectedShade.stock <= 8
-                              ? 2
-                              : 3;
-                          return (
-                            <span
-                              key={dot}
-                              className={`w-1.5 h-1.5 rounded-full transition-all duration-300 ${
-                                dot <= filledCount
-                                  ? 'bg-[#B9788B]'
-                                  : 'bg-[#E8BFCB]/45'
-                              }`}
-                            />
-                          );
-                        })}
+                    {!isCatalogShadeAvailable(product, selectedShade) && (
+                      <span className="text-[#B9788B] italic font-medium">
+                        Agotado en este tono
                       </span>
-
-                      {selectedShade.stock > 0 ? (
-                        <span className="text-[#382A30]/75">
-                          {selectedShade.stock <= 4 ? (
-                            <>
-                              Últimas{' '}
-                              <strong className="font-semibold text-[#B9788B]">
-                                {selectedShade.stock}
-                              </strong>{' '}
-                              {selectedShade.stock === 1 ? 'unidad' : 'unidades'}
-                            </>
-                          ) : (
-                            <>
-                              <strong className="font-semibold text-[#382A30]">
-                                {selectedShade.stock}
-                              </strong>{' '}
-                              disponibles
-                            </>
-                          )}
-                        </span>
-                      ) : (
-                        <span className="text-[#B9788B] italic">
-                          Agotado en este tono
-                        </span>
-                      )}
-                    </div>
+                    )}
                   </div>
 
                   {/* Lifesaver Advisory Link */}
@@ -531,7 +607,11 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 </div>
                 <div className="flex items-center gap-2">
                   <Truck className="w-4 h-4 text-[#B9788B] shrink-0" />
-                  <span>Domicilio rápido y directo en Barranquilla y Soledad (sin esperas de transportadora)</span>
+                  <span>
+                    {isOutOfStock
+                      ? 'Consúltanos por WhatsApp para avisarte cuando vuelva a estar disponible'
+                      : 'Domicilios en Barranquilla y Soledad · Coordinamos tu entrega por WhatsApp'}
+                  </span>
                 </div>
               </div>
             </div>
