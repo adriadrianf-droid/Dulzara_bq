@@ -270,6 +270,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isSavingProduct, setIsSavingProduct] = useState(false);
   const [productFormError, setProductFormError] = useState<string | null>(null);
 
+  React.useEffect(() => {
+    const hasOpenModal =
+      showResetCatalogModal ||
+      Boolean(productToDelete) ||
+      Boolean(orderToDelete) ||
+      isProductModalOpen ||
+      Boolean(selectedOrder);
+    if (!hasOpenModal) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showResetCatalogModal && !isResettingCatalog) {
+        setShowResetCatalogModal(false);
+      } else if (productToDelete && !isDeletingProduct) {
+        setProductToDelete(null);
+      } else if (orderToDelete && !isDeletingOrder) {
+        setOrderToDelete(null);
+      } else if (isProductModalOpen && !isSavingProduct) {
+        setIsProductModalOpen(false);
+      } else if (selectedOrder) {
+        setSelectedOrder(null);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    showResetCatalogModal,
+    isResettingCatalog,
+    productToDelete,
+    isDeletingProduct,
+    orderToDelete,
+    isDeletingOrder,
+    isProductModalOpen,
+    isSavingProduct,
+    selectedOrder,
+  ]);
+
   const compressImageFromDevice = (
     file: File,
     maxDim = 760,
@@ -2654,28 +2692,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       {/* Selected Order Detailed Drawer / Modal */}
       {selectedOrder && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-black/40 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <div className="fixed inset-0" onClick={() => setSelectedOrder(null)} />
-          <div className="relative w-full max-w-xl bg-white rounded-3xl shadow-2xl overflow-hidden border border-[#E8BFCB] z-10 max-h-[90vh] flex flex-col">
+          <div className="relative w-full max-w-xl bg-white rounded-3xl shadow-2xl overflow-hidden border border-[#E8BFCB] z-10 max-h-[90dvh] flex flex-col">
             
-            <div className="p-5 border-b border-[#F7E5E9] bg-[#FFFDF9] flex items-center justify-between">
-              <div>
+            <div className="p-4 sm:p-5 border-b border-[#F7E5E9] bg-[#FFFDF9] flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
                 <span className="text-[11px] uppercase tracking-wider text-[#B9788B] font-semibold">
                   Detalle del Pedido
                 </span>
-                <h3 className="text-lg font-serif-brand font-semibold text-[#382A30]">
+                <h3 className="text-lg font-serif-brand font-semibold text-[#382A30] truncate">
                   #{selectedOrder.id}
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setSelectedOrder(null)}
-                className="p-1 text-[#382A30]/50 hover:text-[#382A30] rounded-full"
+                aria-label="Cerrar detalle del pedido"
+                className="p-1.5 text-[#382A30]/50 hover:text-[#382A30] hover:bg-[#F7E5E9] rounded-full cursor-pointer shrink-0"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="overflow-y-auto p-6 space-y-5 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-5 text-xs">
               
               {/* Status and Actions */}
               <div className="p-4 rounded-2xl bg-[#F7E5E9]/50 border border-[#E8BFCB]/50 flex items-center justify-between">
@@ -2916,28 +2956,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       {/* Create / Edit Product Modal */}
       {isProductModalOpen && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="fixed inset-0" onClick={() => setIsProductModalOpen(false)} />
-          <div className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl overflow-hidden border border-[#E8BFCB] z-10 max-h-[92vh] flex flex-col">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-black/40 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+          <div className="fixed inset-0" onClick={() => !isSavingProduct && setIsProductModalOpen(false)} />
+          <div className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl overflow-hidden border border-[#E8BFCB] z-10 max-h-[90dvh] flex flex-col">
             
-            <div className="p-5 border-b border-[#F7E5E9] bg-[#FFFDF9] flex items-center justify-between">
-              <div>
+            <div className="p-4 sm:p-5 border-b border-[#F7E5E9] bg-[#FFFDF9] flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
                 <span className="text-[11px] uppercase tracking-wider text-[#B9788B] font-semibold">
                   Gestión de Inventario
                 </span>
-                <h3 className="text-lg font-serif-brand font-semibold text-[#382A30]">
+                <h3 className="text-lg font-serif-brand font-semibold text-[#382A30] truncate">
                   {editingProduct ? 'Editar Producto' : 'Crear Nuevo Producto'}
                 </h3>
               </div>
               <button
+                type="button"
+                disabled={isSavingProduct}
                 onClick={() => setIsProductModalOpen(false)}
-                className="p-1 text-[#382A30]/50 hover:text-[#382A30] rounded-full"
+                aria-label="Cerrar modal de producto"
+                className="p-1.5 text-[#382A30]/50 hover:text-[#382A30] hover:bg-[#F7E5E9] rounded-full disabled:opacity-40 cursor-pointer shrink-0"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveProduct} className="overflow-y-auto p-6 space-y-4 text-xs">
+            <form onSubmit={handleSaveProduct} className="flex-1 min-h-0 flex flex-col overflow-hidden text-xs">
+              <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-4">
               
               <div>
                 <label className="block font-semibold text-[#382A30] mb-1">
@@ -4057,13 +4101,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   {productFormError}
                 </div>
               )}
+              </div>
 
-              <div className="pt-4 border-t border-[#F7E5E9] flex justify-end gap-3">
+              <div className="px-5 sm:px-6 py-3.5 border-t border-[#F7E5E9] bg-[#FFFDF9] flex justify-end gap-3 shrink-0">
                 <button
                   type="button"
                   disabled={isSavingProduct}
                   onClick={() => setIsProductModalOpen(false)}
-                  className="px-4 py-2 text-xs text-[#382A30]/70 hover:text-[#382A30] disabled:opacity-50"
+                  className="px-4 py-2 text-xs text-[#382A30]/70 hover:text-[#382A30] disabled:opacity-50 cursor-pointer"
                 >
                   Cancelar
                 </button>
@@ -4091,9 +4136,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       {/* MODAL 1: Confirm Order Deletion */}
       {orderToDelete && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <div className="fixed inset-0" onClick={() => !isDeletingOrder && setOrderToDelete(null)} />
-          <div className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden border border-red-100 z-10 animate-in fade-in zoom-in-95 duration-150">
+          <div className="relative w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-3xl shadow-2xl border border-red-100 z-10 animate-in fade-in zoom-in-95 duration-150">
             <div className="p-6 text-center space-y-4">
               <div className="w-14 h-14 bg-red-50 text-red-600 rounded-full flex items-center justify-center mx-auto border border-red-200 shadow-xs">
                 <Trash2 className="w-6 h-6" />
@@ -4160,9 +4205,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       {/* MODAL 2: Confirm Product Deletion */}
       {productToDelete && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <div className="fixed inset-0" onClick={() => !isDeletingProduct && setProductToDelete(null)} />
-          <div className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden border border-red-100 z-10 animate-in fade-in zoom-in-95 duration-150">
+          <div className="relative w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-3xl shadow-2xl border border-red-100 z-10 animate-in fade-in zoom-in-95 duration-150">
             <div className="p-6 text-center space-y-4">
               <div className="w-14 h-14 bg-red-50 text-red-600 rounded-full flex items-center justify-center mx-auto border border-red-200 shadow-xs">
                 <Trash2 className="w-6 h-6" />
@@ -4212,9 +4257,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       {/* MODAL 3: Confirm Reset Catalog */}
       {showResetCatalogModal && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <div className="fixed inset-0" onClick={() => !isResettingCatalog && setShowResetCatalogModal(false)} />
-          <div className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden border border-amber-100 z-10 animate-in fade-in zoom-in-95 duration-150">
+          <div className="relative w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-3xl shadow-2xl border border-amber-100 z-10 animate-in fade-in zoom-in-95 duration-150">
             <div className="p-6 text-center space-y-4">
               <div className="w-14 h-14 bg-amber-50 text-amber-700 rounded-full flex items-center justify-center mx-auto border border-amber-200 shadow-xs">
                 <RotateCcw className="w-6 h-6" />

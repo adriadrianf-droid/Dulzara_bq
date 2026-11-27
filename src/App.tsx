@@ -1186,7 +1186,6 @@ export default function App() {
                   preserveFilters: true,
                 })
               }
-              totalProductsCount={preCategoryFilteredPool.length}
               categoryCounts={categoryCounts}
               availableCategories={availableCategories}
               categoryItems={categories}
@@ -1728,7 +1727,6 @@ export default function App() {
       <ProductDetailModal
         product={quickViewProduct}
         brand={quickViewProductBrand}
-        settings={settings}
         onNavigateBrand={handleNavigateBrand}
         onOpenFullPage={handleOpenProductPage}
         onClose={() => setQuickViewProduct(null)}
@@ -1744,7 +1742,6 @@ export default function App() {
         onRemoveItem={handleRemoveFromCart}
         onProceedToCheckout={() => setIsCheckoutOpen(true)}
         freeShippingThreshold={settings.freeShippingThreshold}
-        settings={settings}
       />
 
       <CheckoutModal

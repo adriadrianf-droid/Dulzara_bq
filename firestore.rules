@@ -22,10 +22,12 @@ service cloud.firestore {
 
     function isVerifiedAdminEmail() {
       return isSignedIn() &&
-        request.auth.token.email_verified == true && (
-          request.auth.token.email == 'rosalessanjuancristian@gmail.com' ||
-          request.auth.token.email == 'dulzara.bq@gmail.com'
-        );
+        request.auth.token.email is string &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email.lower() in [
+          'rosalessanjuancristian@gmail.com',
+          'dulzara.bq@gmail.com'
+        ];
     }
 
     function isAdmin() {
@@ -49,15 +51,15 @@ service cloud.firestore {
     }
 
     function isValidCategory(data) {
-      return data.keys().hasAll(['id', 'name', 'slug', 'sortOrder', 'subcategories', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'slug', 'description', 'imageUrl', 'sortOrder', 'subcategories', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['id', 'name', 'slug', 'order', 'subcategories', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'slug', 'description', 'imageUrl', 'order', 'subcategories', 'createdAt', 'updatedAt']) &&
         data.id is string && isValidId(data.id) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
         data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 120 &&
         data.slug.matches('^[a-z0-9]+(-[a-z0-9]+)*$') &&
         (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
-        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 250000)) &&
-        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 300000)) &&
+        data.order is number && data.order >= 0 && data.order <= 10000 &&
         data.subcategories is list && data.subcategories.size() <= 50 &&
         (data.subcategories.size() == 0 || data.subcategories[0] is map) &&
         data.createdAt is string && data.createdAt.size() <= 64 &&
@@ -138,7 +140,7 @@ service cloud.firestore {
         isValidCategory(incoming());
       allow update: if isAdmin() && isValidId(categoryId) &&
         incoming().id == categoryId &&
-        incoming().createdAt == resource.data.createdAt &&
+        (!('createdAt' in resource.data) || incoming().createdAt == resource.data.createdAt) &&
         isValidCategory(incoming());
       allow delete: if isAdmin() && isValidId(categoryId);
     }
@@ -152,7 +154,7 @@ service cloud.firestore {
         isValidBrand(incoming());
       allow update: if isAdmin() && isValidId(brandId) &&
         incoming().id == brandId &&
-        incoming().createdAt == resource.data.createdAt &&
+        (!('createdAt' in resource.data) || incoming().createdAt == resource.data.createdAt) &&
         isValidBrand(incoming());
       allow delete: if isAdmin() && isValidId(brandId);
     }
@@ -180,7 +182,13 @@ service cloud.firestore {
     match /admins/{adminId} {
       allow get: if isSignedIn() && (request.auth.uid == adminId || isAdmin());
       allow list: if isAdmin();
-      allow create, update: if isSignedIn() && request.auth.uid == adminId && isVerifiedAdminEmail();
+      allow create, update: if isSignedIn() &&
+        request.auth.uid == adminId &&
+        isVerifiedAdminEmail() &&
+        incoming().keys().hasAll(['email', 'role']) &&
+        incoming().keys().hasOnly(['email', 'role', 'createdAt', 'updatedAt']) &&
+        incoming().email is string && incoming().email.size() <= 128 &&
+        incoming().role in ['superadmin', 'admin'];
       allow delete: if false;
     }
 

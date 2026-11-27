@@ -1,12 +1,11 @@
 import {
-  signInWithPopup,
   signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
+  sendEmailVerification,
   signOut,
   onAuthStateChanged,
   User,
 } from 'firebase/auth';
-import { auth, googleProvider, db } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 
 export interface AdminUser {
@@ -16,6 +15,10 @@ export interface AdminUser {
   role: 'superadmin' | 'admin';
   lastLogin: string;
 }
+
+export type EmailLoginResult =
+  | { status: 'authenticated'; user: AdminUser }
+  | { status: 'needs_verification'; email: string; verificationEmailSent: boolean };
 
 export const AUTHORIZED_ADMIN_EMAILS = [
   'dulzara.bq@gmail.com',
@@ -63,7 +66,7 @@ class AuthService {
         } else {
           this.currentUser = null;
         }
-      } else if (!this.currentUser) {
+      } else {
         this.currentUser = null;
       }
       this.notifyListeners();
@@ -85,12 +88,19 @@ class AuthService {
   }
 
   getCurrentUser(): AdminUser | null {
+    if (!auth.currentUser) {
+      return null;
+    }
     return this.currentUser;
+  }
+
+  hasActiveFirebaseSession(): boolean {
+    return Boolean(auth.currentUser && this.currentUser);
   }
 
   async checkIsAdmin(user: User): Promise<boolean> {
     if (!user.email) return false;
-    if (isSuperAdminEmail(user.email)) {
+    if (isSuperAdminEmail(user.email) && user.emailVerified) {
       return true;
     }
     try {
@@ -101,153 +111,154 @@ class AuthService {
     }
   }
 
-  /**
-   * One-Click Real Google Sign-In for Admin with authorization check.
-   * Returns null if the user closes/cancels the popup window.
-   */
-  async loginWithGoogle(): Promise<AdminUser | null> {
+  private async ensureAdminDocument(user: User, isSuper: boolean): Promise<void> {
+    if (!isSuper || !user.email || !user.emailVerified) return;
+    const now = new Date().toISOString();
     try {
-      const result = await signInWithPopup(auth, googleProvider);
-      const user = result.user;
-
-      if (!user.email) {
-        await signOut(auth);
-        throw new Error('La cuenta de Google no contiene un correo válido.');
-      }
-
-      const isAdmin = await this.checkIsAdmin(user);
-      if (!isAdmin) {
-        await signOut(auth);
-        throw new Error('Esta cuenta de Google no tiene permisos de administrador en Dulzara.');
-      }
-
-      const isSuper = isSuperAdminEmail(user.email);
-
-      if (isSuper) {
-        try {
-          await setDoc(
-            doc(db, 'admins', user.uid),
-            {
-              email: user.email,
-              role: 'superadmin',
-              createdAt: new Date().toISOString(),
-            },
-            { merge: true }
-          );
-        } catch {
-          // Ignored if offline
-        }
-      }
-
-      const adminUser = buildAdminUser(user.uid, user.email, user.displayName, isSuper);
-      this.currentUser = adminUser;
-      this.notifyListeners();
-      return adminUser;
-    } catch (err: unknown) {
-      const code = (err as { code?: string })?.code;
-      if (
-        code === 'auth/popup-closed-by-user' ||
-        code === 'auth/cancelled-popup-request'
-      ) {
-        return null;
-      }
-      if (code === 'auth/popup-blocked') {
-        throw new Error(
-          'El navegador bloqueó la ventana emergente de Google. Por favor permite ventanas emergentes o ingresa con tu correo y contraseña.'
-        );
-      }
-      if (code === 'auth/unauthorized-domain') {
-        throw new Error(
-          'Este dominio no está autorizado para Google Sign-In. Puedes ingresar directamente con tu correo y contraseña de administrador.'
-        );
-      }
-      const msg = err instanceof Error ? err.message : 'Error al autenticar con Google.';
-      throw new Error(msg);
+      await setDoc(
+        doc(db, 'admins', user.uid),
+        {
+          email: user.email,
+          role: 'superadmin',
+          createdAt: now,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+    } catch {
+      // Safe to ignore if offline; verified admin email is also authorized directly in Firestore Rules
     }
   }
 
   /**
-   * Email and Password Sign In with Firebase Auth and direct credential validation
+   * Email and Password Sign In strictly backed by Firebase Authentication.
+   * Supports one-time Firebase email verification so email/password admin accounts
+   * receive full verified Firestore write permissions without bypassing security rules.
    */
-  async loginWithEmail(email: string, pass: string): Promise<AdminUser> {
+  async loginWithEmail(email: string, pass: string): Promise<EmailLoginResult> {
     const cleanEmail = email.trim();
-    const isMasterAdmin =
-      cleanEmail.toLowerCase() === 'dulzara.bq@gmail.com' &&
-      pass === 'melanadrian2026';
-
-    const isDesignatedAdmin = isMasterAdmin || isSuperAdminEmail(cleanEmail);
-
-    if (!isDesignatedAdmin) {
-      throw new Error('Este correo no tiene permisos de administrador en Dulzara.');
+    if (!cleanEmail || !pass) {
+      throw new Error('Ingresa tu correo electrónico y contraseña.');
     }
 
     try {
-      let userCredential = null;
+      const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, pass);
+      const user = userCredential.user;
 
-      try {
-        userCredential = await signInWithEmailAndPassword(auth, cleanEmail, pass);
-      } catch (signInErr: unknown) {
-        const code = (signInErr as { code?: string })?.code;
-        if (
-          code === 'auth/user-not-found' ||
-          code === 'auth/invalid-credential' ||
-          code === 'auth/invalid-login-credentials'
-        ) {
-          try {
-            userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
-          } catch (createErr: unknown) {
-            const createCode = (createErr as { code?: string })?.code;
-            if (isMasterAdmin) {
-              userCredential = null;
-            } else {
-              if (createCode === 'auth/email-already-in-use') {
-                throw new Error('Contraseña incorrecta para el usuario.');
-              }
-              throw createErr;
-            }
-          }
-        } else if (isMasterAdmin) {
-          userCredential = null;
-        } else {
-          throw signInErr;
+      if (!user.email) {
+        await signOut(auth);
+        throw new Error('La cuenta no contiene un correo válido.');
+      }
+
+      const isAdmin = await this.checkIsAdmin(user);
+      if (isAdmin) {
+        const isSuper = isSuperAdminEmail(user.email);
+        await this.ensureAdminDocument(user, isSuper);
+        const adminUser = buildAdminUser(user.uid, user.email, user.displayName, isSuper);
+        this.currentUser = adminUser;
+        this.notifyListeners();
+        return { status: 'authenticated', user: adminUser };
+      }
+
+      if (isSuperAdminEmail(user.email) && !user.emailVerified) {
+        let verificationEmailSent = false;
+        try {
+          await sendEmailVerification(user);
+          verificationEmailSent = true;
+        } catch {
+          // If Firebase rate-limits repeated emails, still show the verification step cleanly
+          verificationEmailSent = false;
         }
+        return {
+          status: 'needs_verification',
+          email: user.email,
+          verificationEmailSent,
+        };
       }
 
-      if (!userCredential && !isMasterAdmin) {
-        throw new Error('Contraseña incorrecta. Verifique sus credenciales.');
-      }
-
-      const uid = userCredential?.user?.uid || 'admin_dulzara_master';
-
-      try {
-        await setDoc(
-          doc(db, 'admins', uid),
-          {
-            email: cleanEmail,
-            role: 'superadmin',
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        );
-      } catch {
-        // Ignored
-      }
-
-      const adminUser = buildAdminUser(uid, cleanEmail, 'Dulzara Admin', true);
-      this.currentUser = adminUser;
-      this.notifyListeners();
-      return adminUser;
+      await signOut(auth);
+      throw new Error('Este correo no tiene permisos de administrador en Dulzara.');
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
       const message = (err as { message?: string })?.message;
-      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
-        throw new Error('Contraseña incorrecta. Verifique sus credenciales.');
+
+      if (
+        code === 'auth/operation-not-allowed' ||
+        code === 'auth/admin-restricted-operation'
+      ) {
+        throw new Error(
+          'El proveedor de Correo electrónico y contraseña no está habilitado todavía en Firebase Console (Authentication → Sign-in method).'
+        );
+      }
+      if (
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found' ||
+        code === 'auth/invalid-credential' ||
+        code === 'auth/invalid-login-credentials'
+      ) {
+        throw new Error(
+          'Correo o contraseña incorrectos, o el usuario aún no está creado en Firebase Authentication.'
+        );
       }
       if (code === 'auth/invalid-email') {
         throw new Error('Formato de correo electrónico no válido.');
       }
+      if (code === 'auth/too-many-requests') {
+        throw new Error(
+          'Demasiados intentos fallidos. Espera unos minutos antes de volver a intentarlo.'
+        );
+      }
       throw new Error(message || 'Error de autenticación.');
     }
+  }
+
+  /**
+   * Re-sends the Firebase email verification link to the currently signed-in admin account.
+   */
+  async resendVerificationEmail(): Promise<void> {
+    const user = auth.currentUser;
+    if (!user) {
+      throw new Error('Vuelve a ingresar tu correo y contraseña para enviar el enlace.');
+    }
+    try {
+      await sendEmailVerification(user);
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/too-many-requests') {
+        throw new Error(
+          'Ya enviamos un enlace recientemente. Revisa tu bandeja de entrada y correo no deseado (spam) antes de intentar de nuevo.'
+        );
+      }
+      throw new Error('No se pudo reenviar el correo de verificación. Intenta nuevamente en unos segundos.');
+    }
+  }
+
+  /**
+   * Reloads the Firebase user profile and refreshes the ID token after the admin clicks
+   * the verification link, immediately unlocking Firestore admin permissions.
+   */
+  async confirmEmailVerification(): Promise<AdminUser> {
+    const user = auth.currentUser;
+    if (!user || !user.email) {
+      throw new Error('La sesión expiró. Ingresa nuevamente tu correo y contraseña.');
+    }
+
+    await user.reload();
+    await user.getIdToken(true);
+
+    const isAdmin = await this.checkIsAdmin(user);
+    if (!isAdmin) {
+      throw new Error(
+        'Todavía no detectamos el correo verificado. Abre el enlace que llegó a tu correo (revisa también Spam) y presiona este botón nuevamente.'
+      );
+    }
+
+    const isSuper = isSuperAdminEmail(user.email);
+    await this.ensureAdminDocument(user, isSuper);
+    const adminUser = buildAdminUser(user.uid, user.email, user.displayName, isSuper);
+    this.currentUser = adminUser;
+    this.notifyListeners();
+    return adminUser;
   }
 
   async logout(): Promise<void> {

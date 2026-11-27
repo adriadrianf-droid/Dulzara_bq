@@ -9,7 +9,7 @@ import {
   writeBatch,
   deleteField,
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import {
   Product,
   Brand,
@@ -33,9 +33,6 @@ import {
   getMaxOrderQuantity,
   mapSupplierStatusToCatalogAvailability,
   resolveOrderItemSource,
-  DEFAULT_IMMEDIATE_DELIVERY_ETA,
-  DEFAULT_ON_DEMAND_DELIVERY_ETA,
-  DEFAULT_MIXED_ORDER_DELIVERY_NOTE,
 } from '../utils/availability';
 import { INITIAL_PRODUCTS } from '../data/catalogSnapshot';
 import { authService } from './authService';
@@ -90,9 +87,6 @@ export const DEFAULT_SETTINGS: StoreSettings = {
   instagramHandle: '@dulzara_bq',
   contactEmail: 'contacto@dulzara.com',
   cityOrigin: 'Barranquilla Atlántico, Colombia',
-  immediateDeliveryEta: DEFAULT_IMMEDIATE_DELIVERY_ETA,
-  onDemandDeliveryEta: DEFAULT_ON_DEMAND_DELIVERY_ETA,
-  mixedOrderDeliveryNote: DEFAULT_MIXED_ORDER_DELIVERY_NOTE,
   ...DEFAULT_HERO_SETTINGS,
 };
 
@@ -116,18 +110,6 @@ export function normalizeStoreSettings(raw?: Partial<StoreSettings>): StoreSetti
     standardShippingCost: bqCost,
     barranquillaShippingCost: bqCost,
     soledadShippingCost: solCost,
-    immediateDeliveryEta:
-      typeof merged.immediateDeliveryEta === 'string' && merged.immediateDeliveryEta.trim()
-        ? merged.immediateDeliveryEta.trim()
-        : DEFAULT_IMMEDIATE_DELIVERY_ETA,
-    onDemandDeliveryEta:
-      typeof merged.onDemandDeliveryEta === 'string' && merged.onDemandDeliveryEta.trim()
-        ? merged.onDemandDeliveryEta.trim()
-        : DEFAULT_ON_DEMAND_DELIVERY_ETA,
-    mixedOrderDeliveryNote:
-      typeof merged.mixedOrderDeliveryNote === 'string' && merged.mixedOrderDeliveryNote.trim()
-        ? merged.mixedOrderDeliveryNote.trim()
-        : DEFAULT_MIXED_ORDER_DELIVERY_NOTE,
   };
 }
 
@@ -940,16 +922,46 @@ class StoreService {
   }
 
   private ensureAdminAuthorized() {
-    if (!authService.getCurrentUser()) {
-      throw new Error('Solo administradores autorizados pueden realizar esta operación.');
+    if (!authService.getCurrentUser() || !auth.currentUser) {
+      throw new Error(
+        'Tu sesión administrativa de Firebase no está activa o expiró. Cierra sesión y vuelve a ingresar con tu correo y contraseña para guardar cambios.'
+      );
     }
   }
 
   private formatFirestoreAdminError(error: unknown, fallbackMessage: string): Error {
     const code = (error as { code?: string })?.code;
+    const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+    console.error('[Dulzara Firestore Admin Write Error]', {
+      code,
+      message: rawMessage,
+      hasFirebaseUser: Boolean(auth.currentUser),
+      emailVerified: auth.currentUser?.emailVerified ?? false,
+      userEmail: auth.currentUser?.email ?? null,
+    });
+
     if (code === 'permission-denied') {
+      if (!auth.currentUser) {
+        return new Error(
+          'Tu sesión de Firebase expiró o no está activa. Cierra sesión y vuelve a ingresar con tu correo y contraseña para guardar cambios.'
+        );
+      }
+      if (!auth.currentUser.emailVerified) {
+        return new Error(
+          'Tu correo aún no está verificado en Firebase. Cierra sesión, vuelve a ingresar y confirma el enlace de verificación enviado a tu correo.'
+        );
+      }
       return new Error(
-        'No tienes permisos de escritura en Firebase con la sesión actual. Inicia sesión con Google desde el panel administrativo para gestionar marcas.'
+        'Firebase rechazó el guardado por permisos o validación de datos. Verifica que tu sesión siga activa y que las imágenes no excedan el tamaño permitido.'
+      );
+    }
+    if (
+      code === 'invalid-argument' ||
+      rawMessage.toLowerCase().includes('maximum size') ||
+      rawMessage.toLowerCase().includes('1,048,576')
+    ) {
+      return new Error(
+        'Los datos o la imagen superan el límite permitido por Firebase. Sube una imagen más liviana e inténtalo de nuevo.'
       );
     }
     if (error instanceof Error && error.message) {
@@ -1420,7 +1432,7 @@ class StoreService {
       ...(nextDesc ? { description: nextDesc } : {}),
       ...(nextImg ? { imageUrl: nextImg } : {}),
       subcategories: current.subcategories || [],
-      createdAt: current.createdAt,
+      createdAt: current.createdAt || now,
       updatedAt: now,
     });
 

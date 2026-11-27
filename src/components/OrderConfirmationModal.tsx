@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { MessageCircle, Copy, Check, ArrowRight, Package } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { MessageCircle, Copy, Check, ArrowRight, Package, X } from 'lucide-react';
 import { Order } from '../types/store';
 import {
   formatCOP,
@@ -22,6 +22,17 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
 
+  useEffect(() => {
+    if (!order) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [order, onClose]);
+
   if (!order) return null;
 
   const handleCopyMessage = () => {
@@ -39,17 +50,26 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6 animate-in fade-in duration-200">
-      <div className="relative w-full max-w-xl bg-white rounded-3xl shadow-2xl overflow-hidden border border-[#E8BFCB] z-10 max-h-[92vh] flex flex-col">
+    <div className="fixed inset-0 z-50 overflow-hidden bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200">
+      <div className="fixed inset-0" onClick={onClose} aria-hidden="true" />
+      <div className="relative w-full max-w-xl bg-white rounded-3xl shadow-2xl overflow-hidden border border-[#E8BFCB] z-10 max-h-[90dvh] flex flex-col">
         
         {/* Momento Mágico de Agradecimiento */}
-        <div className="relative pt-6 pb-6 px-6 bg-gradient-to-b from-[#F7E5E9] via-[#F7E5E9]/60 to-[#FFFDF9] flex flex-col items-center justify-center text-center border-b border-[#E8BFCB]/50 overflow-hidden">
+        <div className="relative pt-5 pb-5 px-6 bg-gradient-to-b from-[#F7E5E9] via-[#F7E5E9]/60 to-[#FFFDF9] flex flex-col items-center justify-center text-center border-b border-[#E8BFCB]/50 overflow-hidden shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar confirmación"
+            className="absolute top-3 right-3 z-10 p-1.5 rounded-full text-[#382A30]/60 hover:text-[#382A30] hover:bg-white/80 transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
           {/* Subtle 4-pointed sparkles */}
           <span aria-hidden="true" className="select-none absolute top-3 left-6 text-[#B9788B]/30 text-lg font-serif pointer-events-none">✦</span>
-          <span aria-hidden="true" className="select-none absolute top-4 right-8 text-[#B9788B]/30 text-xl font-serif pointer-events-none">✦</span>
+          <span aria-hidden="true" className="select-none absolute top-4 right-11 text-[#B9788B]/30 text-xl font-serif pointer-events-none">✦</span>
 
           {/* Logo circular centrado con fondo blanco puro */}
-          <div className="bg-white rounded-full h-16 w-16 shadow-sm mb-4 flex items-center justify-center overflow-hidden border border-[#E8BFCB]/60">
+          <div className="bg-white rounded-full h-14 w-14 sm:h-16 sm:w-16 shadow-sm mb-3 flex items-center justify-center overflow-hidden border border-[#E8BFCB]/60">
             <img
               src="/assets/aistudio/dulzara_logo_cropped.png"
               alt="Logo Dulzara"
@@ -57,17 +77,17 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
             />
           </div>
 
-          <h2 className="text-2xl sm:text-3xl font-serif-brand font-semibold text-[#382A30] leading-snug px-2">
+          <h2 className="text-xl sm:text-2xl font-serif-brand font-semibold text-[#382A30] leading-snug px-4">
             ¡Gracias por brillar con Dulzara, hermosa! 💖
           </h2>
 
-          <p className="text-sm font-medium text-[#B9788B] mt-1 font-sans">
+          <p className="text-xs sm:text-sm font-medium text-[#B9788B] mt-1 font-sans">
             Amamos tenerte aquí.
           </p>
         </div>
 
         {/* Content */}
-        <div className="overflow-y-auto p-6 space-y-5">
+        <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-5">
           
           {/* Main Action: Open WhatsApp */}
           <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2.5">
@@ -194,10 +214,11 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-[#F7E5E9] bg-[#FFFDF9]">
+        <div className="p-4 border-t border-[#F7E5E9] bg-[#FFFDF9] shrink-0">
           <button
+            type="button"
             onClick={onClose}
-            className="w-full py-3 px-4 bg-[#382A30] hover:bg-[#4a3941] text-white font-medium text-xs rounded-full transition-colors flex items-center justify-center gap-2"
+            className="w-full py-3 px-4 bg-[#382A30] hover:bg-[#4a3941] text-white font-medium text-xs rounded-full transition-colors flex items-center justify-center gap-2 cursor-pointer"
           >
             <span>Volver a la tienda</span>
             <ArrowRight className="w-3.5 h-3.5" />

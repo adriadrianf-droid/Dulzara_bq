@@ -48,14 +48,8 @@ export type CatalogAvailability = 'in_stock' | 'available' | 'unavailable';
 /** Customer-facing commercial availability state (never reveals internal supplier provenance) */
 export type CommercialAvailability = 'immediate' | 'on_demand' | 'out_of_stock';
 
-/** Storefront sorting & availability filter options */
-export type CatalogSortOption = 'all' | 'newest' | 'price_asc' | 'price_desc';
-export type AvailabilityFilterOption =
-  | 'available'
-  | 'immediate'
-  | 'on_demand'
-  | 'out_of_stock'
-  | 'all';
+/** Storefront sorting options */
+export type CatalogSortOption = 'all' | 'price_asc' | 'price_desc';
 
 /** Admin-only product provenance (stored exclusively in private /product_inventory/{productId}) */
 export type ProductSource = 'nuestro_stock' | 'la_cosmetics';
@@ -189,10 +183,6 @@ export interface StoreSettings {
   instagramHandle: string;
   contactEmail: string;
   cityOrigin: string;
-  // Configurable commercial delivery estimates (never expose internal supplier info)
-  immediateDeliveryEta?: string;
-  onDemandDeliveryEta?: string;
-  mixedOrderDeliveryNote?: string;
   // Hero Customization
   heroKicker?: string;
   heroTitle?: string;

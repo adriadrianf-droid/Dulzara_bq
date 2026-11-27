@@ -34,8 +34,6 @@ interface BrandDetailViewProps {
   onNavigateHome: () => void;
 }
 
-const BRAND_PAGE_BATCH = 16;
-
 export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
   brand,
   hasLoadedBrands,
@@ -55,7 +53,6 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
   const [maxPrice, setMaxPrice] = useState('');
   const [isDiscountsActive, setIsDiscountsActive] = useState(false);
   const [sortBy, setSortBy] = useState<CatalogSortOption>('all');
-  const [visibleCount, setVisibleCount] = useState(BRAND_PAGE_BATCH);
   const [linkCopied, setLinkCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -73,19 +70,6 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
   useEffect(() => {
     setSelectedSubcategory(null);
   }, [selectedCategory]);
-
-  useEffect(() => {
-    setVisibleCount(BRAND_PAGE_BATCH);
-  }, [
-    brand?.id,
-    localSearch,
-    selectedCategory,
-    selectedSubcategory,
-    minPrice,
-    maxPrice,
-    isDiscountsActive,
-    sortBy,
-  ]);
 
   useEffect(() => {
     return () => {
@@ -580,35 +564,21 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
           </button>
         </div>
       ) : (
-        <div className="space-y-6">
-          <div
-            id="grid-productos-marca"
-            className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-3.5 md:gap-4 lg:gap-4 animate-in fade-in slide-in-from-bottom-1 duration-300"
-          >
-            {filteredProducts.slice(0, visibleCount).map((product) => (
-              <ProductCard
-                key={product.id}
-                product={product}
-                brandName={brand.name}
-                onAddToCart={onAddToCart}
-                onQuickView={onQuickView}
-                onOpenProduct={onOpenProduct}
-                isItemInCart={inCartProductIds.has(product.id)}
-              />
-            ))}
-          </div>
-
-          {filteredProducts.length > visibleCount && (
-            <div className="flex justify-center pt-2">
-              <button
-                type="button"
-                onClick={() => setVisibleCount((prev) => prev + BRAND_PAGE_BATCH)}
-                className="px-6 py-2.5 rounded-full bg-white hover:bg-[#F7E5E9]/70 border border-[#E8BFCB] hover:border-[#B9788B] text-xs font-semibold text-[#382A30] transition-colors shadow-2xs cursor-pointer"
-              >
-                Mostrar más productos
-              </button>
-            </div>
-          )}
+        <div
+          id="grid-productos-marca"
+          className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-3.5 md:gap-4 lg:gap-4 animate-in fade-in slide-in-from-bottom-1 duration-300"
+        >
+          {filteredProducts.map((product) => (
+            <ProductCard
+              key={product.id}
+              product={product}
+              brandName={brand.name}
+              onAddToCart={onAddToCart}
+              onQuickView={onQuickView}
+              onOpenProduct={onOpenProduct}
+              isItemInCart={inCartProductIds.has(product.id)}
+            />
+          ))}
         </div>
       )}
     </section>

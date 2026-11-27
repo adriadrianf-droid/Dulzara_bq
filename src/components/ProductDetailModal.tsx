@@ -11,7 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
-import { Product, Brand, ProductShade, SelectedShade, StoreSettings } from '../types/store';
+import { Product, Brand, ProductShade, SelectedShade } from '../types/store';
 import { formatCOP, createWhatsAppUrl, getVariantLabel } from '../utils/formatters';
 import { getProductSlug, getBrandSlug, CANONICAL_ORIGIN } from '../utils/seo';
 import {
@@ -24,7 +24,6 @@ import { SwatchCircle } from './SwatchCircle';
 interface ProductDetailModalProps {
   product: Product | null;
   brand?: Brand | null;
-  settings?: StoreSettings;
   onNavigateBrand?: (brand: Brand) => void;
   onOpenFullPage?: (product: Product) => void;
   onClose: () => void;
@@ -49,6 +48,17 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const lastProductIdRef = useRef<string | null>(null);
   const addedTimerRef = useRef<number | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!product) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [product, onClose]);
 
   useEffect(() => {
     return () => {
@@ -226,14 +236,14 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 overflow-hidden bg-black/40 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200">
       <div 
         className="fixed inset-0" 
         onClick={onClose} 
         aria-hidden="true" 
       />
 
-      <div className="relative w-full max-w-4xl bg-white rounded-3xl shadow-xl overflow-hidden border border-[#E8BFCB]/50 z-10 max-h-[92vh] flex flex-col animate-dulzara-pop">
+      <div className="relative w-full max-w-4xl bg-white rounded-3xl shadow-xl overflow-hidden border border-[#E8BFCB]/50 z-10 max-h-[90dvh] flex flex-col animate-dulzara-pop">
         
         {/* Top close & share bar */}
         <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#F7E5E9] bg-[#FFFDF9] shrink-0 gap-2">
@@ -309,7 +319,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
         </div>
 
         {/* Modal Scrollable Content */}
-        <div className="overflow-y-auto p-4 sm:p-6 md:p-6 lg:p-8">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 md:p-6 lg:p-8">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6 md:gap-6 lg:gap-8 items-start">
             
             {/* Gallery Left Frame */}

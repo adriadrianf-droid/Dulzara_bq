@@ -4,27 +4,23 @@ import { CategoryItem, OFFICIAL_CATEGORIES } from '../types/store';
 interface CategoryFilterProps {
   activeCategory: string | null;
   onSelectCategory: (category: string | null) => void;
-  totalProductsCount: number;
   categoryCounts: Record<string, number>;
   availableCategories?: string[];
   categoryItems?: CategoryItem[];
   activeSubcategory?: string | null;
   onSelectSubcategory?: (subcategory: string | null) => void;
   subcategoryCounts?: Record<string, number>;
-  suppressActiveHighlight?: boolean;
 }
 
 export const CategoryFilter: React.FC<CategoryFilterProps> = ({
   activeCategory,
   onSelectCategory,
-  totalProductsCount,
   categoryCounts,
   availableCategories,
   categoryItems,
   activeSubcategory = null,
   onSelectSubcategory,
   subcategoryCounts = {},
-  suppressActiveHighlight = false,
 }) => {
   const scrollWrapperRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -49,13 +45,13 @@ export const CategoryFilter: React.FC<CategoryFilterProps> = ({
   }, [categoryItems]);
 
   const activeCategoryObj = useMemo(() => {
-    if (!activeCategory || suppressActiveHighlight || !categoryItems) return null;
+    if (!activeCategory || !categoryItems) return null;
     return (
       categoryItems.find(
         (c) => c.name.trim().toLowerCase() === activeCategory.trim().toLowerCase()
       ) || null
     );
-  }, [activeCategory, suppressActiveHighlight, categoryItems]);
+  }, [activeCategory, categoryItems]);
 
   const visibleSubcategories = useMemo(() => {
     if (!activeCategoryObj || !Array.isArray(activeCategoryObj.subcategories)) {
@@ -70,26 +66,21 @@ export const CategoryFilter: React.FC<CategoryFilterProps> = ({
   }, [activeCategoryObj, subcategoryCounts, activeSubcategory]);
 
   const nonEmptyCategories = (availableCategories || OFFICIAL_CATEGORIES).filter(
-    (cat) => (categoryCounts[cat] || 0) > 0 || (!suppressActiveHighlight && activeCategory === cat)
+    (cat) => (categoryCounts[cat] || 0) > 0 || activeCategory === cat
   );
 
   const categories = [
-    { id: null as string | null, label: 'Todo', count: totalProductsCount, imageUrl: undefined },
+    { id: null as string | null, label: 'Todo', imageUrl: undefined },
     ...nonEmptyCategories.map((cat) => ({
       id: cat as string | null,
       label: cat,
-      count: categoryCounts[cat] || 0,
       imageUrl: categoryImageMap.get(cat.trim().toLowerCase()),
     })),
   ];
 
-  const activeKey = suppressActiveHighlight ? null : activeCategory || 'all';
+  const activeKey = activeCategory || 'all';
 
   const updatePillGeometry = useCallback(() => {
-    if (!activeKey) {
-      setPillStyle((prev) => ({ ...prev, ready: false }));
-      return;
-    }
     const activeBtn = buttonRefs.current[activeKey];
     if (!activeBtn) return;
     setPillStyle({
@@ -101,7 +92,7 @@ export const CategoryFilter: React.FC<CategoryFilterProps> = ({
 
   useLayoutEffect(() => {
     updatePillGeometry();
-  }, [updatePillGeometry, categories.length, totalProductsCount]);
+  }, [updatePillGeometry, categories.length]);
 
   useEffect(() => {
     const handleResize = () => updatePillGeometry();
@@ -169,7 +160,7 @@ export const CategoryFilter: React.FC<CategoryFilterProps> = ({
           {/* "Todo" & Dynamic Categories (clean, zero customer-facing counters) */}
           {categories.map((cat) => {
             const key = cat.id || 'all';
-            const isActive = !suppressActiveHighlight && activeCategory === cat.id;
+            const isActive = activeCategory === cat.id;
             return (
               <button
                 key={key}
@@ -200,7 +191,7 @@ export const CategoryFilter: React.FC<CategoryFilterProps> = ({
       </div>
 
       {/* Subcategories Strip (shown cleanly only when an active category has subcategories) */}
-      {!suppressActiveHighlight && activeCategory && onSelectSubcategory && visibleSubcategories.length > 0 && (
+      {activeCategory && onSelectSubcategory && visibleSubcategories.length > 0 && (
         <div className="w-full overflow-x-auto no-scrollbar">
           <div className="flex items-center gap-1.5 w-max py-0.5">
             <button

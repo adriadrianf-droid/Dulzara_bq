@@ -59,13 +59,13 @@ function compressTaxonomyImage(file: File): Promise<string> {
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
 
-        let quality = 0.86;
+        let quality = 0.84;
         let dataUrl = canvas.toDataURL('image/jpeg', quality);
-        while (dataUrl.length > 220000 && quality > 0.4) {
+        while (dataUrl.length > 180000 && quality > 0.36) {
           quality -= 0.08;
           dataUrl = canvas.toDataURL('image/jpeg', quality);
         }
-        if (dataUrl.length > 275000) {
+        if (dataUrl.length > 260000) {
           reject(new Error('La imagen sigue siendo muy pesada. Prueba con una imagen más pequeña.'));
           return;
         }
@@ -145,6 +145,30 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
       openCreateCategory();
     }
   }, [externalCreateTrigger]);
+
+  useEffect(() => {
+    const hasOpenModal =
+      Boolean(deleteTarget) ||
+      Boolean(assocTarget) ||
+      Boolean(subModalParent) ||
+      isCategoryModalOpen;
+    if (!hasOpenModal) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || isBusy) return;
+      if (deleteTarget) {
+        setDeleteTarget(null);
+      } else if (assocTarget) {
+        setAssocTarget(null);
+      } else if (subModalParent) {
+        setSubModalParent(null);
+      } else if (isCategoryModalOpen) {
+        setIsCategoryModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [deleteTarget, assocTarget, subModalParent, isCategoryModalOpen, isBusy]);
 
   const showNotice = (type: 'success' | 'error', text: string) => {
     setStatusMessage({ type, text });
@@ -849,119 +873,129 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
 
       {/* Create / Edit Category Modal */}
       {isCategoryModalOpen && (
-        <div className="fixed inset-0 z-50 bg-[#382A30]/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#FFFDF9] rounded-2xl border border-[#F0D9E0] shadow-xl w-full max-w-md overflow-hidden">
-            <div className="px-6 py-4 border-b border-[#F4E3E8] flex items-center justify-between">
-              <h3 className="font-serif text-lg font-bold text-[#382A30]">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-[#382A30]/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+          <div
+            className="fixed inset-0"
+            onClick={() => !isBusy && setIsCategoryModalOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 bg-[#FFFDF9] rounded-2xl border border-[#F0D9E0] shadow-xl w-full max-w-md max-h-[90dvh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#F4E3E8] bg-[#FFFDF9] flex items-center justify-between gap-3 shrink-0">
+              <h3 className="font-serif text-lg font-bold text-[#382A30] truncate">
                 {editingCategory ? 'Editar Categoría' : 'Nueva Categoría'}
               </h3>
               <button
                 type="button"
+                disabled={isBusy}
                 onClick={() => setIsCategoryModalOpen(false)}
-                className="p-1.5 rounded-full text-[#8B747E] hover:bg-[#F7E5E9]/60 cursor-pointer"
+                aria-label="Cerrar modal de categoría"
+                className="p-1.5 rounded-full text-[#8B747E] hover:text-[#382A30] hover:bg-[#F7E5E9]/60 disabled:opacity-40 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveCategory} className="p-6 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
-                  Nombre de la categoría *
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={80}
-                  value={catName}
-                  onChange={(e) => setCatName(e.target.value)}
-                  placeholder="Ej: Rostro, Skincare, Cejas..."
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8BFCB] bg-white text-sm text-[#382A30] focus:outline-none focus:border-[#B9788B]"
-                />
-              </div>
+            <form onSubmit={handleSaveCategory} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
+                    Nombre de la categoría *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={80}
+                    value={catName}
+                    onChange={(e) => setCatName(e.target.value)}
+                    placeholder="Ej: Rostro, Skincare, Cejas..."
+                    className="w-full px-3.5 py-2 rounded-xl border border-[#E8BFCB] bg-white text-sm text-[#382A30] focus:outline-none focus:border-[#B9788B]"
+                  />
+                </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
-                  Descripción corta (opcional)
-                </label>
-                <textarea
-                  rows={2}
-                  maxLength={280}
-                  value={catDescription}
-                  onChange={(e) => setCatDescription(e.target.value)}
-                  placeholder="Breve resumen para el catálogo y SEO..."
-                  className="w-full px-3.5 py-2 rounded-xl border border-[#E8BFCB] bg-white text-sm text-[#382A30] focus:outline-none focus:border-[#B9788B] resize-none"
-                />
-              </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
+                    Descripción corta (opcional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={280}
+                    value={catDescription}
+                    onChange={(e) => setCatDescription(e.target.value)}
+                    placeholder="Breve resumen para el catálogo y SEO..."
+                    className="w-full px-3.5 py-2 rounded-xl border border-[#E8BFCB] bg-white text-sm text-[#382A30] focus:outline-none focus:border-[#B9788B] resize-none"
+                  />
+                </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
-                  Imagen de portada para la página de Categorías (opcional)
-                </label>
+                <div>
+                  <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
+                    Imagen de portada para la página de Categorías (opcional)
+                  </label>
 
-                {/* Live Editorial Card Preview before saving */}
-                <div className="rounded-2xl border border-[#E8BFCB] bg-white overflow-hidden mb-3 shadow-2xs">
-                  <div className="aspect-[4/3] w-full bg-[#FAF2F4] flex items-center justify-center overflow-hidden relative">
-                    {catImageUrl ? (
-                      <img
-                        src={catImageUrl}
-                        alt="Vista previa de portada"
-                        className="w-full h-full object-cover object-center"
+                  {/* Compact Live Editorial Card Preview before saving */}
+                  <div className="max-w-[240px] mx-auto rounded-2xl border border-[#E8BFCB] bg-white overflow-hidden mb-3 shadow-2xs">
+                    <div className="aspect-[4/3] w-full bg-[#FAF2F4] flex items-center justify-center overflow-hidden relative">
+                      {catImageUrl ? (
+                        <img
+                          src={catImageUrl}
+                          alt="Vista previa de portada"
+                          className="w-full h-full object-cover object-center"
+                        />
+                      ) : (
+                        <div className="flex flex-col items-center justify-center text-center px-3 gap-1 text-[#9A5A6D]/80">
+                          <ImageIcon className="w-6 h-6 text-[#C78F9F]" />
+                          <span className="text-[11px] font-medium">
+                            Sin imagen personalizada
+                          </span>
+                          <span className="text-[10px] text-[#8B747E] leading-snug">
+                            Se usará una foto de producto automáticamente.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="px-3 py-2 bg-white border-t border-[#F4E3E8] flex items-center justify-between gap-2">
+                      <span className="text-xs font-serif font-semibold text-[#382A30] truncate">
+                        {catName.trim() || 'Nombre de la categoría'}
+                      </span>
+                      <span className="text-[10px] font-medium text-[#9A5A6D] shrink-0">
+                        Vista previa
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E8BFCB] bg-white hover:bg-[#FDF4F6] text-xs font-semibold text-[#382A30] cursor-pointer transition-colors">
+                      <Upload className="w-3.5 h-3.5 text-[#B9788B]" />
+                      {catImageUrl ? 'Cambiar imagen' : 'Subir imagen'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleCategoryImageUpload}
+                        className="hidden"
                       />
-                    ) : (
-                      <div className="flex flex-col items-center justify-center text-center px-4 gap-1.5 text-[#9A5A6D]/80">
-                        <ImageIcon className="w-7 h-7 text-[#C78F9F]" />
-                        <span className="text-[11px] font-medium">
-                          Sin imagen personalizada
-                        </span>
-                        <span className="text-[10px] text-[#8B747E] max-w-[230px]">
-                          Se usará automáticamente una fotografía de los productos de esta categoría.
-                        </span>
-                      </div>
+                    </label>
+                    {catImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setCatImageUrl('')}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 text-rose-600 text-xs font-medium hover:bg-rose-50 cursor-pointer transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Eliminar imagen
+                      </button>
                     )}
                   </div>
-                  <div className="px-3.5 py-2.5 bg-white border-t border-[#F4E3E8] flex items-center justify-between">
-                    <span className="text-sm font-serif font-semibold text-[#382A30] truncate">
-                      {catName.trim() || 'Nombre de la categoría'}
-                    </span>
-                    <span className="text-[10px] font-medium text-[#9A5A6D]">
-                      Vista previa
-                    </span>
-                  </div>
+                  <p className="text-[11px] text-[#8B747E] mt-1.5 leading-relaxed">
+                    Recomendado: fotografía horizontal (4:3). En computador y tablet se mostrará esta portada a pantalla completa en la tarjeta; en el menú móvil se muestra automáticamente una miniatura de producto.
+                  </p>
                 </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E8BFCB] bg-white hover:bg-[#FDF4F6] text-xs font-semibold text-[#382A30] cursor-pointer transition-colors">
-                    <Upload className="w-3.5 h-3.5 text-[#B9788B]" />
-                    {catImageUrl ? 'Cambiar imagen' : 'Subir imagen'}
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handleCategoryImageUpload}
-                      className="hidden"
-                    />
-                  </label>
-                  {catImageUrl && (
-                    <button
-                      type="button"
-                      onClick={() => setCatImageUrl('')}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 text-rose-600 text-xs font-medium hover:bg-rose-50 cursor-pointer transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Eliminar imagen
-                    </button>
-                  )}
-                </div>
-                <p className="text-[11px] text-[#8B747E] mt-1.5 leading-relaxed">
-                  Recomendado: fotografía horizontal (4:3). En computador y tablet se mostrará esta portada a pantalla completa en la tarjeta; en el menú móvil se muestra automáticamente una miniatura de producto.
-                </p>
               </div>
 
-              <div className="pt-2 flex items-center justify-end gap-2">
+              <div className="px-5 py-3.5 border-t border-[#F4E3E8] bg-[#FFFDF9] flex items-center justify-end gap-2 shrink-0">
                 <button
                   type="button"
+                  disabled={isBusy}
                   onClick={() => setIsCategoryModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-[#E8BFCB] text-xs font-medium text-[#6B5860] hover:bg-[#FDF4F6] cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-[#E8BFCB] text-xs font-medium text-[#6B5860] hover:bg-[#FDF4F6] disabled:opacity-40 cursor-pointer"
                 >
                   Cancelar
                 </button>
@@ -984,93 +1018,103 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
 
       {/* Create / Edit Subcategory Modal */}
       {subModalParent && (
-        <div className="fixed inset-0 z-50 bg-[#382A30]/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#FFFDF9] rounded-2xl border border-[#F0D9E0] shadow-xl w-full max-w-md overflow-hidden">
-            <div className="px-6 py-4 border-b border-[#F4E3E8] flex items-center justify-between">
-              <div>
-                <h3 className="font-serif text-lg font-bold text-[#382A30]">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-[#382A30]/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+          <div
+            className="fixed inset-0"
+            onClick={() => !isBusy && setSubModalParent(null)}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 bg-[#FFFDF9] rounded-2xl border border-[#F0D9E0] shadow-xl w-full max-w-md max-h-[90dvh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#F4E3E8] bg-[#FFFDF9] flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="font-serif text-lg font-bold text-[#382A30] truncate">
                   {editingSub ? 'Editar Subcategoría' : 'Nueva Subcategoría'}
                 </h3>
-                <p className="text-xs text-[#8B747E]">
+                <p className="text-xs text-[#8B747E] truncate">
                   Categoría principal: <strong className="text-[#382A30]">{subModalParent.name}</strong>
                 </p>
               </div>
               <button
                 type="button"
+                disabled={isBusy}
                 onClick={() => setSubModalParent(null)}
-                className="p-1.5 rounded-full text-[#8B747E] hover:bg-[#F7E5E9]/60 cursor-pointer"
+                aria-label="Cerrar modal de subcategoría"
+                className="p-1.5 rounded-full text-[#8B747E] hover:text-[#382A30] hover:bg-[#F7E5E9]/60 disabled:opacity-40 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveSubcategory} className="p-6 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
-                  Nombre de la subcategoría *
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={80}
-                  value={subName}
-                  onChange={(e) => setSubName(e.target.value)}
-                  placeholder="Ej: Bases, Rubores, Sérums, Brochas..."
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8BFCB] bg-white text-sm text-[#382A30] focus:outline-none focus:border-[#B9788B]"
-                />
-              </div>
+            <form onSubmit={handleSaveSubcategory} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
+                    Nombre de la subcategoría *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={80}
+                    value={subName}
+                    onChange={(e) => setSubName(e.target.value)}
+                    placeholder="Ej: Bases, Rubores, Sérums, Brochas..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8BFCB] bg-white text-sm text-[#382A30] focus:outline-none focus:border-[#B9788B]"
+                  />
+                </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
-                  Imagen de la subcategoría (opcional)
-                </label>
-                <div className="flex items-center gap-3.5 p-3 rounded-xl border border-[#F0D9E0] bg-white">
-                  <div className="w-20 h-20 rounded-xl border border-[#E8BFCB] bg-[#FAF2F4] flex items-center justify-center overflow-hidden shrink-0">
-                    {subImageUrl ? (
-                      <img
-                        src={subImageUrl}
-                        alt="Vista previa subcategoría"
-                        className="w-full h-full object-cover object-center"
-                      />
-                    ) : (
-                      <ImageIcon className="w-6 h-6 text-[#C78F9F]" />
-                    )}
-                  </div>
-                  <div className="space-y-2 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8BFCB] bg-white hover:bg-[#FDF4F6] text-xs font-semibold text-[#382A30] cursor-pointer transition-colors">
-                        <Upload className="w-3.5 h-3.5 text-[#B9788B]" />
-                        {subImageUrl ? 'Cambiar imagen' : 'Subir imagen'}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={handleSubImageUpload}
-                          className="hidden"
+                <div>
+                  <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
+                    Imagen de la subcategoría (opcional)
+                  </label>
+                  <div className="flex items-center gap-3.5 p-3 rounded-xl border border-[#F0D9E0] bg-white">
+                    <div className="w-20 h-20 rounded-xl border border-[#E8BFCB] bg-[#FAF2F4] flex items-center justify-center overflow-hidden shrink-0">
+                      {subImageUrl ? (
+                        <img
+                          src={subImageUrl}
+                          alt="Vista previa subcategoría"
+                          className="w-full h-full object-cover object-center"
                         />
-                      </label>
-                      {subImageUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setSubImageUrl('')}
-                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-rose-200 text-rose-600 text-xs font-medium hover:bg-rose-50 cursor-pointer transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          Eliminar
-                        </button>
+                      ) : (
+                        <ImageIcon className="w-6 h-6 text-[#C78F9F]" />
                       )}
                     </div>
-                    <p className="text-[11px] text-[#8B747E] leading-snug">
-                      Vista previa en tiempo real antes de guardar.
-                    </p>
+                    <div className="space-y-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8BFCB] bg-white hover:bg-[#FDF4F6] text-xs font-semibold text-[#382A30] cursor-pointer transition-colors">
+                          <Upload className="w-3.5 h-3.5 text-[#B9788B]" />
+                          {subImageUrl ? 'Cambiar imagen' : 'Subir imagen'}
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={handleSubImageUpload}
+                            className="hidden"
+                          />
+                        </label>
+                        {subImageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setSubImageUrl('')}
+                            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-rose-200 text-rose-600 text-xs font-medium hover:bg-rose-50 cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Eliminar
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[#8B747E] leading-snug">
+                        Vista previa en tiempo real antes de guardar.
+                      </p>
+                    </div>
                   </div>
                 </div>
               </div>
 
-              <div className="pt-2 flex items-center justify-end gap-2">
+              <div className="px-5 py-3.5 border-t border-[#F4E3E8] bg-[#FFFDF9] flex items-center justify-end gap-2 shrink-0">
                 <button
                   type="button"
+                  disabled={isBusy}
                   onClick={() => setSubModalParent(null)}
-                  className="px-4 py-2 rounded-xl border border-[#E8BFCB] text-xs font-medium text-[#6B5860] hover:bg-[#FDF4F6] cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-[#E8BFCB] text-xs font-medium text-[#6B5860] hover:bg-[#FDF4F6] disabled:opacity-40 cursor-pointer"
                 >
                   Cancelar
                 </button>
@@ -1093,11 +1137,16 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
 
       {/* Multi-Select Product Association Modal */}
       {assocTarget && (
-        <div className="fixed inset-0 z-50 bg-[#382A30]/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#FFFDF9] rounded-2xl border border-[#F0D9E0] shadow-xl w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden">
-            <div className="px-6 py-4 border-b border-[#F4E3E8] flex items-center justify-between gap-3">
-              <div>
-                <h3 className="font-serif text-lg font-bold text-[#382A30]">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-[#382A30]/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+          <div
+            className="fixed inset-0"
+            onClick={() => !isBusy && setAssocTarget(null)}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 bg-[#FFFDF9] rounded-2xl border border-[#F0D9E0] shadow-xl w-full max-w-3xl max-h-[90dvh] flex flex-col overflow-hidden">
+            <div className="px-5 sm:px-6 py-4 border-b border-[#F4E3E8] bg-[#FFFDF9] flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="font-serif text-lg font-bold text-[#382A30] truncate">
                   Productos en {assocTarget.category.name}
                   {assocTarget.subcategory ? ` › ${assocTarget.subcategory.name}` : ''}
                 </h3>
@@ -1107,14 +1156,16 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
               </div>
               <button
                 type="button"
+                disabled={isBusy}
                 onClick={() => setAssocTarget(null)}
-                className="p-1.5 rounded-full text-[#8B747E] hover:bg-[#F7E5E9]/60 cursor-pointer"
+                aria-label="Cerrar modal de productos"
+                className="p-1.5 rounded-full text-[#8B747E] hover:text-[#382A30] hover:bg-[#F7E5E9]/60 disabled:opacity-40 cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-6 space-y-6">
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-6">
               {/* Currently associated products */}
               <div>
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-[#8B747E] mb-2.5">
@@ -1248,15 +1299,16 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
               </div>
             </div>
 
-            <div className="px-6 py-4 border-t border-[#F4E3E8] bg-white flex items-center justify-between gap-3">
+            <div className="px-5 sm:px-6 py-3.5 border-t border-[#F4E3E8] bg-white flex items-center justify-between gap-3 shrink-0">
               <span className="text-xs text-[#6B5860]">
                 {selectedProductIds.size} producto(s) seleccionado(s)
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={isBusy}
                   onClick={() => setAssocTarget(null)}
-                  className="px-4 py-2 rounded-xl border border-[#E8BFCB] text-xs font-medium text-[#6B5860] hover:bg-[#FDF4F6] cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-[#E8BFCB] text-xs font-medium text-[#6B5860] hover:bg-[#FDF4F6] disabled:opacity-40 cursor-pointer"
                 >
                   Cerrar
                 </button>
@@ -1278,8 +1330,13 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
 
       {/* Safe Delete Confirmation Modal */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 bg-[#382A30]/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#FFFDF9] rounded-2xl border border-[#F0D9E0] shadow-xl w-full max-w-md p-6">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-[#382A30]/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+          <div
+            className="fixed inset-0"
+            onClick={() => !isBusy && setDeleteTarget(null)}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 bg-[#FFFDF9] rounded-2xl border border-[#F0D9E0] shadow-xl w-full max-w-md max-h-[90dvh] overflow-y-auto p-6">
             <h3 className="font-serif text-lg font-bold text-[#382A30]">
               {deleteTarget.type === 'category'
                 ? `¿Eliminar la categoría "${deleteTarget.category.name}"?`
@@ -1308,8 +1365,9 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
             <div className="mt-5 flex items-center justify-end gap-2">
               <button
                 type="button"
+                disabled={isBusy}
                 onClick={() => setDeleteTarget(null)}
-                className="px-4 py-2 rounded-xl border border-[#E8BFCB] text-xs font-medium text-[#6B5860] hover:bg-[#FDF4F6] cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-[#E8BFCB] text-xs font-medium text-[#6B5860] hover:bg-[#FDF4F6] disabled:opacity-40 cursor-pointer"
               >
                 Cancelar
               </button>

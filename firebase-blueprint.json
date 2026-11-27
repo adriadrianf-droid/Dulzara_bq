@@ -42,13 +42,13 @@
         "name": { "type": "string", "maxLength": 100 },
         "slug": { "type": "string", "maxLength": 120 },
         "description": { "type": "string", "maxLength": 500 },
-        "imageUrl": { "type": "string", "maxLength": 250000 },
-        "sortOrder": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 300000 },
+        "order": { "type": "number" },
         "subcategories": { "type": "array" },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["id", "name", "slug", "sortOrder", "subcategories", "createdAt", "updatedAt"]
+      "required": ["id", "name", "slug", "order", "subcategories", "createdAt", "updatedAt"]
     },
     "ProductInventory": {
       "title": "ProductInventory",

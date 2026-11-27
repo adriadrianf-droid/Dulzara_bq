@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Plus,
   Search,
@@ -188,11 +188,37 @@ export const AdminBrandsTab: React.FC<AdminBrandsTabProps> = ({
   }, [brands, products]);
 
   // Open Create modal when triggered by header "+ Nueva Marca" button
-  React.useEffect(() => {
+  useEffect(() => {
     if (externalCreateTrigger > 0) {
       handleOpenCreateBrand();
     }
   }, [externalCreateTrigger]);
+
+  useEffect(() => {
+    const hasOpenModal =
+      Boolean(brandToDelete) || Boolean(managingBrandId) || isBrandModalOpen;
+    if (!hasOpenModal) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (brandToDelete && !isDeletingBrand) {
+        setBrandToDelete(null);
+      } else if (managingBrandId && !isUpdatingAssociations) {
+        setManagingBrandId(null);
+      } else if (isBrandModalOpen && !isSavingBrand) {
+        setIsBrandModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    brandToDelete,
+    isDeletingBrand,
+    managingBrandId,
+    isUpdatingAssociations,
+    isBrandModalOpen,
+    isSavingBrand,
+  ]);
 
   // Filtered brands list (matches brand name, description, or any associated product name)
   const filteredBrands = useMemo(() => {
@@ -671,18 +697,18 @@ export const AdminBrandsTab: React.FC<AdminBrandsTabProps> = ({
 
       {/* MODAL 1: Create / Edit Brand */}
       {isBrandModalOpen && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-black/45 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <div
             className="fixed inset-0"
             onClick={() => !isSavingBrand && setIsBrandModalOpen(false)}
           />
-          <div className="relative w-full max-w-lg bg-white rounded-3xl shadow-2xl overflow-hidden border border-[#E8BFCB] z-10 max-h-[92vh] flex flex-col animate-in fade-in zoom-in-95 duration-150">
-            <div className="p-5 border-b border-[#F7E5E9] bg-[#FFFDF9] flex items-center justify-between">
-              <div>
+          <div className="relative w-full max-w-lg bg-white rounded-3xl shadow-2xl overflow-hidden border border-[#E8BFCB] z-10 max-h-[90dvh] flex flex-col animate-in fade-in zoom-in-95 duration-150">
+            <div className="p-4 sm:p-5 border-b border-[#F7E5E9] bg-[#FFFDF9] flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
                 <span className="text-[11px] uppercase tracking-wider text-[#B9788B] font-semibold">
                   Gestión de Marcas
                 </span>
-                <h3 className="text-lg font-serif-brand font-semibold text-[#382A30]">
+                <h3 className="text-lg font-serif-brand font-semibold text-[#382A30] truncate">
                   {editingBrand ? 'Editar Marca' : 'Agregar Nueva Marca'}
                 </h3>
               </div>
@@ -690,13 +716,15 @@ export const AdminBrandsTab: React.FC<AdminBrandsTabProps> = ({
                 type="button"
                 disabled={isSavingBrand}
                 onClick={() => setIsBrandModalOpen(false)}
-                className="p-1.5 text-[#382A30]/55 hover:text-[#382A30] rounded-full hover:bg-[#F7E5E9] cursor-pointer"
+                aria-label="Cerrar modal de marca"
+                className="p-1.5 text-[#382A30]/55 hover:text-[#382A30] rounded-full hover:bg-[#F7E5E9] disabled:opacity-40 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveBrand} className="overflow-y-auto p-6 space-y-4 text-xs">
+            <form onSubmit={handleSaveBrand} className="flex-1 min-h-0 flex flex-col overflow-hidden text-xs">
+              <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-4">
               <div>
                 <label className="block font-semibold text-[#382A30] mb-1">
                   Nombre de la Marca *
@@ -820,8 +848,9 @@ export const AdminBrandsTab: React.FC<AdminBrandsTabProps> = ({
                   {brandFormError}
                 </div>
               )}
+              </div>
 
-              <div className="pt-3 border-t border-[#F7E5E9] flex justify-end gap-3">
+              <div className="px-5 sm:px-6 py-3.5 border-t border-[#F7E5E9] bg-[#FFFDF9] flex justify-end gap-3 shrink-0">
                 <button
                   type="button"
                   disabled={isSavingBrand}
@@ -852,12 +881,12 @@ export const AdminBrandsTab: React.FC<AdminBrandsTabProps> = ({
 
       {/* MODAL 2: Product Association Manager for a Brand */}
       {managingBrand && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/45 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-black/45 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
           <div
             className="fixed inset-0"
             onClick={() => !isUpdatingAssociations && setManagingBrandId(null)}
           />
-          <div className="relative w-full max-w-3xl bg-white rounded-3xl shadow-2xl overflow-hidden border border-[#E8BFCB] z-10 max-h-[92vh] flex flex-col animate-in fade-in zoom-in-95 duration-150">
+          <div className="relative w-full max-w-3xl bg-white rounded-3xl shadow-2xl overflow-hidden border border-[#E8BFCB] z-10 max-h-[90dvh] flex flex-col animate-in fade-in zoom-in-95 duration-150">
             {/* Modal Header */}
             <div className="p-4 sm:p-5 border-b border-[#F7E5E9] bg-[#FFFDF9] flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-3 min-w-0">
@@ -981,7 +1010,7 @@ export const AdminBrandsTab: React.FC<AdminBrandsTabProps> = ({
             </div>
 
             {/* Product List Area */}
-            <div className="overflow-y-auto flex-1 p-4 sm:p-6 space-y-3">
+            <div className="overflow-y-auto flex-1 min-h-0 p-4 sm:p-6 space-y-3">
               {managerTab === 'associated' ? (
                 associatedProducts.length === 0 ? (
                   <div className="py-10 text-center space-y-3">
@@ -1242,12 +1271,12 @@ export const AdminBrandsTab: React.FC<AdminBrandsTabProps> = ({
 
       {/* MODAL 3: Confirm Brand Deletion (Non-Destructive to Products) */}
       {brandToDelete && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <div
             className="fixed inset-0"
             onClick={() => !isDeletingBrand && setBrandToDelete(null)}
           />
-          <div className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden border border-red-100 z-10 animate-in fade-in zoom-in-95 duration-150">
+          <div className="relative w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-3xl shadow-2xl border border-red-100 z-10 animate-in fade-in zoom-in-95 duration-150">
             <div className="p-6 text-center space-y-4">
               <div className="w-14 h-14 bg-red-50 text-red-600 rounded-full flex items-center justify-center mx-auto border border-red-200 shadow-xs">
                 <Trash2 className="w-6 h-6" />
