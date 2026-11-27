@@ -26,6 +26,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [isProviderDisabled, setIsProviderDisabled] = useState(false);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
@@ -37,6 +38,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       setPendingVerificationEmail(null);
     }
     setError(null);
+    setIsProviderDisabled(false);
     setInfoMessage(null);
     onClose();
   };
@@ -63,6 +65,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setIsProviderDisabled(false);
     setInfoMessage(null);
     setIsLoading(true);
 
@@ -81,7 +84,9 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         );
       }
     } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
       const msg = err instanceof Error ? err.message : 'Error al iniciar sesión.';
+      setIsProviderDisabled(code === 'auth/operation-not-allowed');
       setError(msg);
     } finally {
       setIsLoading(false);
@@ -166,9 +171,21 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         {/* Form Body */}
         <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-4">
           {error && (
-            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-start gap-2.5">
-              <ShieldAlert className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
-              <span>{error}</span>
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs space-y-2">
+              <div className="flex items-start gap-2.5">
+                <ShieldAlert className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
+                <span>{error}</span>
+              </div>
+              {isProviderDisabled && (
+                <a
+                  href="https://console.firebase.google.com/project/turing-valor-007pf/authentication/providers"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 font-semibold text-red-900 underline hover:text-red-700 pl-6"
+                >
+                  Abrir Firebase Console para activar Correo y contraseña →
+                </a>
+              )}
             </div>
           )}
 

@@ -1,5 +1,6 @@
 import {
   signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
   sendEmailVerification,
   signOut,
   onAuthStateChanged,
@@ -142,7 +143,35 @@ class AuthService {
     }
 
     try {
-      const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, pass);
+      let userCredential;
+      try {
+        userCredential = await signInWithEmailAndPassword(auth, cleanEmail, pass);
+      } catch (signInErr: unknown) {
+        const signInCode = (signInErr as { code?: string })?.code;
+        const canAutoRegister =
+          isSuperAdminEmail(cleanEmail) &&
+          (signInCode === 'auth/user-not-found' ||
+            signInCode === 'auth/invalid-credential' ||
+            signInCode === 'auth/invalid-login-credentials');
+
+        if (canAutoRegister) {
+          try {
+            userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
+          } catch (createErr: unknown) {
+            const createCode = (createErr as { code?: string })?.code;
+            if (createCode === 'auth/email-already-in-use') {
+              throw new Error('Contraseña incorrecta para este correo.');
+            }
+            if (createCode === 'auth/weak-password') {
+              throw new Error('La contraseña debe tener al menos 6 caracteres en Firebase.');
+            }
+            throw createErr;
+          }
+        } else {
+          throw signInErr;
+        }
+      }
+
       const user = userCredential.user;
 
       if (!user.email) {
@@ -186,9 +215,11 @@ class AuthService {
         code === 'auth/operation-not-allowed' ||
         code === 'auth/admin-restricted-operation'
       ) {
-        throw new Error(
-          'El proveedor de Correo electrónico y contraseña no está habilitado todavía en Firebase Console (Authentication → Sign-in method).'
+        const providerErr = new Error(
+          'Firebase todavía tiene desactivado el acceso con Correo electrónico y contraseña en tu proyecto. Actívalo una sola vez en Firebase Console → Authentication → Sign-in method.'
         );
+        (providerErr as { code?: string }).code = 'auth/operation-not-allowed';
+        throw providerErr;
       }
       if (
         code === 'auth/wrong-password' ||
@@ -197,7 +228,7 @@ class AuthService {
         code === 'auth/invalid-login-credentials'
       ) {
         throw new Error(
-          'Correo o contraseña incorrectos, o el usuario aún no está creado en Firebase Authentication.'
+          'Correo o contraseña incorrectos. Verifica tus datos registrados en Firebase Authentication.'
         );
       }
       if (code === 'auth/invalid-email') {
