@@ -3,7 +3,6 @@ import {
   ShoppingBag,
   Search,
   ShieldCheck,
-  Menu,
   X,
   ArrowRight,
   Sparkles,
@@ -774,14 +773,29 @@ export const Navbar: React.FC<NavbarProps> = ({
               }}
               aria-label="Menú móvil"
               aria-expanded={mobileMenuOpen}
-              className="md:hidden bg-[#F7E5E9] text-[#382A30] border border-[#E8BFCB] rounded-full px-2.5 sm:px-3 py-1.5 flex items-center gap-1 text-xs font-medium hover:bg-[#ebd3d9] transition-colors shrink-0 shadow-xs active:scale-95 cursor-pointer"
+              className={`md:hidden relative overflow-hidden bg-[#F7E5E9] text-[#382A30] border border-[#E8BFCB] rounded-full px-2.5 sm:px-3 py-1.5 flex items-center gap-1.5 text-xs font-semibold hover:bg-[#ebd3d9] hover:border-[#B9788B]/70 transition-all shrink-0 active:scale-95 cursor-pointer ${
+                mobileMenuOpen ? 'shadow-xs' : 'animate-dulzara-menu-halo'
+              }`}
             >
-              {mobileMenuOpen ? (
-                <X className="w-3.5 h-3.5 text-[#B9788B]" />
-              ) : (
-                <Menu className="w-3.5 h-3.5 text-[#B9788B]" />
+              {!mobileMenuOpen && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/75 to-transparent animate-dulzara-menu-sheen"
+                />
               )}
-              <span>Menú</span>
+              {mobileMenuOpen ? (
+                <X className="relative w-3.5 h-3.5 text-[#B9788B]" />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="relative w-3.5 h-3 flex flex-col justify-between py-[1px] shrink-0"
+                >
+                  <span className="block w-3.5 h-[1.75px] rounded-full bg-[#B9788B] animate-dulzara-menu-bar-1" />
+                  <span className="block w-2.5 h-[1.75px] rounded-full bg-[#A95F74] animate-dulzara-menu-bar-2" />
+                  <span className="block w-3 h-[1.75px] rounded-full bg-[#B9788B] animate-dulzara-menu-bar-3" />
+                </span>
+              )}
+              <span className="relative">Menú</span>
             </button>
           )}
         </div>

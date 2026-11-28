@@ -1,5 +1,5 @@
 import React from 'react';
-import { Heart, MessageCircle } from 'lucide-react';
+import { Heart, MessageCircle, ShoppingBag, ArrowDown } from 'lucide-react';
 import { BeautyImage } from './BeautyImage';
 import { StoreSettings } from '../types/store';
 
@@ -22,10 +22,15 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   const rawBadge = settings?.heroBadgeText;
   const isBadgeHidden = rawBadge?.trim() === '.';
   const badgeText = rawBadge !== undefined ? rawBadge.trim() : 'Hecho con amor para ti 💕';
-  let buttonText = settings?.heroButtonText || 'Explorar Catálogo ✦';
-  if (buttonText.includes('favoritos') || buttonText === 'Explorar Catálogo') {
-    buttonText = 'Explorar Catálogo ✦';
-  }
+  const rawButtonText = (settings?.heroButtonText || '').trim();
+  const isDefaultCatalogCopy =
+    !rawButtonText ||
+    rawButtonText.includes('favoritos') ||
+    rawButtonText === 'Explorar Catálogo' ||
+    rawButtonText === 'Explorar Catálogo ✦';
+  const buttonText = isDefaultCatalogCopy
+    ? 'Ver catálogo de productos'
+    : rawButtonText.replace(/\s*✦\s*$/, '').trim();
   const imageUrl =
     settings?.heroImageUrl ||
     'https://images.unsplash.com/photo-1522337360788-8b13dee7a37e?auto=format&fit=crop&w=1000&q=80';
@@ -168,22 +173,37 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
               {subtitle}
             </p>
 
-            {/* Compact CTAs — single-line aligned on tablets */}
-            <div className="pt-1 sm:pt-2 flex flex-wrap sm:flex-nowrap lg:flex-wrap items-center gap-2.5 sm:gap-3 md:gap-2.5 lg:gap-3.5">
+            {/* Balanced CTAs — clear primary catalog action harmonized with Dulzara's delicate aesthetic */}
+            <div className="pt-1.5 sm:pt-2 flex flex-wrap items-center gap-2.5 sm:gap-3">
               <button
                 type="button"
                 onClick={onExploreClick}
-                className="px-5 sm:px-6 md:px-4.5 lg:px-7 py-2.5 sm:py-3 md:py-2.5 lg:py-3.5 bg-[#B9788B] hover:bg-[#a6687a] text-white font-semibold text-xs sm:text-sm md:text-[13px] lg:text-sm rounded-full transition-all shadow-sm hover:shadow-md active:scale-98 flex items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                className="group relative overflow-hidden pl-4 pr-2.5 sm:pl-5 sm:pr-3 py-2.5 sm:py-3 rounded-full bg-[#A95F74] hover:bg-[#964F64] text-[#FFFDF9] font-semibold text-[13px] sm:text-sm tracking-[0.01em] animate-dulzara-cta-halo hover:shadow-[0_12px_24px_-6px_rgba(150,79,100,0.62)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] transition-all duration-200 inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <span>{buttonText}</span>
+                {/* Periodic satin silk light sweep */}
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/30 to-transparent animate-dulzara-cta-sheen"
+                />
+                <ShoppingBag
+                  className="relative w-4 h-4 text-[#FFFDF9]/95 shrink-0 animate-dulzara-bag-tilt"
+                  aria-hidden="true"
+                />
+                <span className="relative">{buttonText}</span>
+                <span
+                  aria-hidden="true"
+                  className="relative w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-white/18 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:translate-y-0.5"
+                >
+                  <ArrowDown className="w-3.5 h-3.5 stroke-[2.3] animate-dulzara-nudge" />
+                </span>
               </button>
 
               <button
                 type="button"
                 onClick={onOpenWhatsAppAdvice}
-                className="px-4 sm:px-5 md:px-4 lg:px-6 py-2.5 sm:py-3 md:py-2.5 lg:py-3.5 bg-white/95 hover:bg-[#F7E5E9]/60 text-[#382A30] border border-[#E8BFCB] font-medium text-xs sm:text-sm md:text-[13px] lg:text-sm rounded-full transition-all flex items-center gap-1.5 sm:gap-2 hover:border-[#B9788B] whitespace-nowrap shrink-0 cursor-pointer shadow-2xs"
+                className="px-4 sm:px-5 py-2.5 sm:py-3 bg-white/95 hover:bg-[#F7E5E9]/60 text-[#382A30] border border-[#E8BFCB] font-medium text-xs sm:text-sm rounded-full transition-all inline-flex items-center gap-2 hover:border-[#B9788B] whitespace-nowrap shrink-0 cursor-pointer shadow-2xs"
               >
-                <MessageCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#25D366] shrink-0" />
+                <MessageCircle className="w-4 h-4 text-[#25D366] shrink-0" />
                 <span>Asesoría por WhatsApp</span>
               </button>
             </div>

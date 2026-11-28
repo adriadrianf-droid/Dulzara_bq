@@ -163,10 +163,15 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
           className="w-full h-full object-cover object-center group-hover:scale-[1.03] transition-transform duration-300"
         />
 
-        {/* Elegant Dulzara "Descuento" label (no percentage numbers) */}
+        {/* Signature Dulzara rose "Descuento" badge with ✦ star */}
         {hasDiscount && (
-          <div className="bg-[#B9788B]/95 backdrop-blur-xs text-white text-[10px] font-semibold px-2.5 py-0.5 rounded-full shadow-xs absolute top-2 left-2 sm:top-2.5 sm:left-2.5 z-10 tracking-wide">
-            Descuento
+          <div className="absolute top-2 left-2 sm:top-2.5 sm:left-2.5 z-10 inline-flex items-center justify-center gap-1 sm:gap-1.5 h-[24px] sm:h-[26px] px-2.5 sm:px-3 rounded-full bg-[#B9788B] text-[#FFFDF9] border border-white/35 shadow-[0_4px_12px_-3px_rgba(185,120,139,0.55)] backdrop-blur-xs">
+            <span aria-hidden="true" className="font-serif text-[10px] sm:text-[11px] leading-none shrink-0">
+              ✦
+            </span>
+            <span className="font-sans text-[10.5px] sm:text-[11px] font-semibold tracking-[0.02em] leading-none">
+              Descuento
+            </span>
           </div>
         )}
 
