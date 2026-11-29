@@ -268,6 +268,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isCompressingGalleryImage, setIsCompressingGalleryImage] = useState(false);
   const [compressingShadeId, setCompressingShadeId] = useState<string | null>(null);
   const [isSavingProduct, setIsSavingProduct] = useState(false);
+  const isSavingProductRef = React.useRef(false);
   const [productFormError, setProductFormError] = useState<string | null>(null);
 
   React.useEffect(() => {
@@ -1080,6 +1081,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Save Product (Create / Update)
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingProductRef.current || isSavingProduct) return;
     setProductFormError(null);
 
     if (!productFormData.imageUrl.trim()) {
@@ -1138,6 +1140,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         isSupplier && numericSupplierCost > 0 ? numericSupplierCost : undefined,
     };
 
+    isSavingProductRef.current = true;
     setIsSavingProduct(true);
     try {
       const cleanedGallery = productFormData.galleryImages
@@ -1212,6 +1215,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           : 'Ocurrió un problema al guardar en la base de datos. Verifica tu conexión o el tamaño de las fotos e inténtalo de nuevo.'
       );
     } finally {
+      isSavingProductRef.current = false;
       setIsSavingProduct(false);
     }
   };
@@ -1222,7 +1226,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleConfirmDeleteProduct = async () => {
-    if (!productToDelete) return;
+    if (!productToDelete || isDeletingProduct) return;
     setIsDeletingProduct(true);
     try {
       const prodName = productToDelete.name;
@@ -1244,7 +1248,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleConfirmDeleteOrder = async () => {
-    if (!orderToDelete) return;
+    if (!orderToDelete || isDeletingOrder) return;
     setIsDeletingOrder(true);
     try {
       const targetId = orderToDelete.id;

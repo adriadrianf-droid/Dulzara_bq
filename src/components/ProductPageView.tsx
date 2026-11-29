@@ -2,7 +2,6 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
-  ChevronLeft,
   ChevronRight,
   Check,
   Copy,
@@ -38,9 +37,9 @@ import {
   isCatalogProductAvailable,
   isCatalogShadeAvailable,
 } from '../utils/availability';
-import { BeautyImage } from './BeautyImage';
 import { SwatchCircle } from './SwatchCircle';
 import { ProductCard } from './ProductCard';
+import { ProductGallery, buildProductGallerySlides } from './ProductGallery';
 
 interface ProductPageViewProps {
   product: Product | null;
@@ -56,6 +55,9 @@ interface ProductPageViewProps {
   onQuickView: (product: Product) => void;
   onNavigateHome: () => void;
   onNavigateCatalog: () => void;
+  onNavigateBack?: () => void;
+  backLabel?: string;
+  backHref?: string;
   onNavigateCategories: () => void;
   onNavigateCategory: (category: string, subcategory?: string | null) => void;
   onNavigateBrand: (brand: Brand) => void;
@@ -75,6 +77,9 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
   onQuickView,
   onNavigateHome,
   onNavigateCatalog,
+  onNavigateBack,
+  backLabel,
+  backHref,
   onNavigateCategories,
   onNavigateCategory,
   onNavigateBrand,
@@ -127,24 +132,10 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     }
   }, [product]);
 
-  const galleryPhotos = useMemo(() => {
-    if (!product) return [];
-    const urls: string[] = [];
-    const seen = new Set<string>();
-    const pushUrl = (url?: string) => {
-      const trimmed = String(url || '').trim();
-      if (trimmed && !seen.has(trimmed)) {
-        seen.add(trimmed);
-        urls.push(trimmed);
-      }
-    };
-    pushUrl(product.imageUrl);
-    if (Array.isArray(product.galleryImages)) {
-      for (const extra of product.galleryImages) pushUrl(extra);
-    }
-    if (selectedShade?.imageUrl) pushUrl(selectedShade.imageUrl);
-    return urls;
-  }, [product, selectedShade?.imageUrl]);
+  const gallerySlides = useMemo(
+    () => (product ? buildProductGallerySlides(product) : []),
+    [product]
+  );
 
   // Same brand real products (up to 5)
   const sameBrandProducts = useMemo(() => {
@@ -259,21 +250,22 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
   );
   const isOutOfStock = availableStock <= 0;
 
-  const safePhotoIndex =
-    activePhotoIndex >= 0 && activePhotoIndex < galleryPhotos.length ? activePhotoIndex : 0;
-  const displayImageUrl = galleryPhotos[safePhotoIndex] || product.imageUrl;
-
   const hasDiscount = Boolean(product.originalPrice) && product.originalPrice! > product.price;
 
-  const handleSelectShade = (shade: ProductShade) => {
+  const handleSelectShade = (
+    shade: ProductShade,
+    options?: { syncGallery?: boolean }
+  ) => {
     setSelectedShade(shade);
-    if (shade.imageUrl?.trim()) {
+    if (options?.syncGallery !== false && shade.imageUrl?.trim()) {
       const trimmed = shade.imageUrl.trim();
-      const idx = galleryPhotos.indexOf(trimmed);
+      const idx = gallerySlides.findIndex(
+        (slide) =>
+          slide.matchingShades.some((s) => s.id === shade.id) ||
+          slide.url === trimmed
+      );
       if (idx >= 0) {
         setActivePhotoIndex(idx);
-      } else {
-        setActivePhotoIndex(galleryPhotos.length);
       }
     }
     const shadeMax = getMaxOrderQuantity(product, shade);
@@ -353,13 +345,34 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     window.open(createWhatsAppUrl(settings.whatsappNumber, msg), '_blank');
   };
 
+  const resolvedBackHandler =
+    onNavigateBack ||
+    (() =>
+      product.category
+        ? onNavigateCategory(product.category, product.subcategory || null)
+        : onNavigateCatalog());
+  const resolvedBackHref =
+    backHref ||
+    (subcategorySlug
+      ? `/categorias/${categorySlug}/${subcategorySlug}`
+      : product.category
+      ? `/categorias/${categorySlug}`
+      : '/catalogo');
+  const resolvedBackLabel =
+    backLabel ||
+    (product.subcategory
+      ? `Volver a ${product.subcategory}`
+      : product.category
+      ? `Volver a ${product.category}`
+      : 'Volver al catálogo');
+
   return (
-    <article className="py-6 sm:py-10 lg:py-12 max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-10 sm:space-y-14">
-      {/* Breadcrumbs & Back link */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <article className="py-5 sm:py-8 lg:py-10 max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-6 sm:space-y-8">
+      {/* Clean Breadcrumbs & Centered Organic Return Ribbon */}
+      <div className="flex flex-col items-center gap-2.5">
         <nav
           aria-label="Ruta de navegación"
-          className="flex items-center flex-wrap gap-1.5 text-xs text-[#382A30]/60"
+          className="flex items-center justify-center flex-wrap gap-1.5 text-[11.5px] text-[#382A30]/55"
         >
           <a
             href="/"
@@ -382,7 +395,11 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
             onClick={(e) =>
               handleLinkClick(e, () => onNavigateCategory(product.category, null))
             }
-            className="hover:text-[#B9788B] transition-colors"
+            className={`hover:text-[#B9788B] transition-colors ${
+              !(product.subcategory && subcategorySlug)
+                ? 'text-[#382A30]/85 font-medium'
+                : ''
+            }`}
           >
             {product.category}
           </a>
@@ -396,162 +413,119 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                     onNavigateCategory(product.category, product.subcategory || null)
                   )
                 }
-                className="hover:text-[#B9788B] transition-colors"
+                className="text-[#382A30]/85 font-medium hover:text-[#B9788B] transition-colors"
               >
                 {product.subcategory}
               </a>
             </>
           )}
-          <ChevronRight className="w-3.5 h-3.5 text-[#E8BFCB]" aria-hidden="true" />
-          <span className="text-[#382A30] font-medium truncate max-w-[200px] sm:max-w-xs" aria-current="page">
-            {product.name}
-          </span>
         </nav>
 
-        <a
-          href="/catalogo"
-          onClick={(e) => handleLinkClick(e, onNavigateCatalog)}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B9788B] hover:text-[#382A30] transition-colors"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Volver al catálogo</span>
-        </a>
+        <div className="w-full flex items-center justify-center gap-3 sm:gap-4">
+          <span
+            aria-hidden="true"
+            className="h-px flex-1 max-w-[64px] sm:max-w-[120px] bg-gradient-to-r from-transparent to-[#E8BFCB]/75"
+          />
+          <a
+            href={resolvedBackHref}
+            onClick={(e) => handleLinkClick(e, resolvedBackHandler)}
+            className="group/back inline-flex items-center gap-2.5 pl-1.5 pr-4 py-1.5 rounded-full bg-[#FFFDF9] hover:bg-[#FDF2F5] border border-[#E8BFCB]/90 hover:border-[#B9788B] shadow-[0_2px_10px_-4px_rgba(185,120,139,0.28)] hover:shadow-[0_6px_16px_-5px_rgba(185,120,139,0.4)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] transition-all duration-250"
+          >
+            <span className="w-7 h-7 rounded-full bg-[#F7E5E9] group-hover/back:bg-[#B9788B] text-[#A66377] group-hover/back:text-white inline-flex items-center justify-center transition-colors duration-250">
+              <ArrowLeft className="w-3.5 h-3.5 transition-transform duration-250 group-hover/back:-translate-x-0.5" />
+            </span>
+            <span className="font-sans text-xs font-semibold text-[#5E3543] group-hover/back:text-[#382A30] tracking-[-0.01em] transition-colors">
+              {resolvedBackLabel}
+            </span>
+            <span
+              aria-hidden="true"
+              className="font-serif text-[10px] leading-none text-[#D495A7] group-hover/back:text-[#B9788B] group-hover/back:rotate-45 transition-all duration-300"
+            >
+              ✦
+            </span>
+          </a>
+          <span
+            aria-hidden="true"
+            className="h-px flex-1 max-w-[64px] sm:max-w-[120px] bg-gradient-to-l from-transparent to-[#E8BFCB]/75"
+          />
+        </div>
       </div>
 
-      {/* Main Product Showcase (Sticky Gallery Left + Contiguous Purchase Module Right) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-10 items-start">
-        {/* Left: Multi-Photo Gallery */}
-        <div className="lg:col-span-6 lg:sticky lg:top-24 space-y-3">
-          <div className="relative aspect-[4/4] sm:aspect-square w-full rounded-3xl overflow-hidden border border-[#E8BFCB]/55 bg-[#F7E5E9]/25 shadow-xs">
-            <BeautyImage
-              src={displayImageUrl}
-              alt={selectedShade ? `${product.name} - ${selectedShade.name}` : product.name}
-              category={product.category}
-              priority={true}
-              className="w-full h-full object-cover"
-            />
-            {hasDiscount && (
-              <div className="bg-[#B9788B]/95 backdrop-blur-xs text-white text-xs font-semibold px-3 py-1 rounded-full shadow-sm absolute top-3.5 left-3.5 z-10 tracking-wide">
-                Descuento
-              </div>
-            )}
+      {/* Top Category + Brand Strip Positioned Clearly Above the Product Showcase */}
+      <div className="flex flex-wrap items-center justify-center lg:justify-start gap-2 text-xs">
+        <a
+          href={`/categorias/${categorySlug}`}
+          onClick={(e) =>
+            handleLinkClick(e, () => onNavigateCategory(product.category, null))
+          }
+          className="uppercase tracking-[0.11em] font-semibold text-[#B9788B] hover:text-[#382A30] transition-colors"
+        >
+          {product.category}
+        </a>
+        {product.subcategory && subcategorySlug && (
+          <>
+            <span aria-hidden="true" className="text-[#D4A5B3]">›</span>
+            <a
+              href={`/categorias/${categorySlug}/${subcategorySlug}`}
+              onClick={(e) =>
+                handleLinkClick(e, () =>
+                  onNavigateCategory(product.category, product.subcategory || null)
+                )
+              }
+              className="uppercase tracking-[0.09em] font-medium text-[#7D6670] hover:text-[#B9788B] transition-colors"
+            >
+              {product.subcategory}
+            </a>
+          </>
+        )}
+        {brand && (
+          <>
+            <span aria-hidden="true" className="text-[#D4A5B3]">·</span>
+            <a
+              href={`/marcas/${getBrandSlug(brand)}`}
+              onClick={(e) => handleLinkClick(e, () => onNavigateBrand(brand))}
+              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white border border-[#E8BFCB]/80 hover:border-[#B9788B] text-[#382A30] font-semibold text-[11px] transition-colors"
+            >
+              {brand.logoUrl && (
+                <img
+                  src={brand.logoUrl}
+                  alt={brand.name}
+                  className="w-4 h-4 object-contain shrink-0"
+                />
+              )}
+              <span>{brand.name}</span>
+            </a>
+          </>
+        )}
+      </div>
 
-            {galleryPhotos.length > 1 && (
-              <>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setActivePhotoIndex((prev) =>
-                      prev <= 0 ? galleryPhotos.length - 1 : prev - 1
-                    )
-                  }
-                  aria-label="Foto anterior"
-                  className="absolute left-3 top-1/2 -translate-y-1/2 z-10 p-2 rounded-full bg-white/92 hover:bg-white text-[#382A30] shadow-sm border border-[#E8BFCB]/65 cursor-pointer transition-colors"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setActivePhotoIndex((prev) =>
-                      prev >= galleryPhotos.length - 1 ? 0 : prev + 1
-                    )
-                  }
-                  aria-label="Foto siguiente"
-                  className="absolute right-3 top-1/2 -translate-y-1/2 z-10 p-2 rounded-full bg-white/92 hover:bg-white text-[#382A30] shadow-sm border border-[#E8BFCB]/65 cursor-pointer transition-colors"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-                <span className="absolute bottom-3 right-3 z-10 px-2.5 py-0.5 rounded-full bg-[#382A30]/75 text-white text-[11px] font-semibold tabular-nums">
-                  {safePhotoIndex + 1} / {galleryPhotos.length}
-                </span>
-              </>
-            )}
-          </div>
-
-          {galleryPhotos.length > 1 && (
-            <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pb-1">
-              {galleryPhotos.map((photoUrl, idx) => (
-                <button
-                  key={`${photoUrl.slice(0, 32)}-${idx}`}
-                  type="button"
-                  onClick={() => setActivePhotoIndex(idx)}
-                  aria-label={`Ver foto ${idx + 1} de ${product.name}`}
-                  className={`w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden border-2 shrink-0 transition-all cursor-pointer ${
-                    idx === safePhotoIndex
-                      ? 'border-[#B9788B] ring-2 ring-[#E8BFCB]/60'
-                      : 'border-[#F0D9E0] opacity-75 hover:opacity-100'
-                  }`}
-                >
-                  <img
-                    src={photoUrl}
-                    alt={`${product.name} vista ${idx + 1}`}
-                    loading="lazy"
-                    decoding="async"
-                    className="w-full h-full object-cover"
-                  />
-                </button>
-              ))}
-            </div>
-          )}
+      {/* Main Product Showcase (Compact Gallery Left + Contiguous Purchase Module Right) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-9 items-start">
+        {/* Left: All-Shades Multi-Photo Gallery with Live Shade Captions */}
+        <div className="lg:col-span-6 lg:sticky lg:top-24">
+          <ProductGallery
+            product={product}
+            slides={gallerySlides}
+            activeIndex={activePhotoIndex}
+            selectedShade={selectedShade}
+            variantLabel={variantLabel}
+            hasDiscount={hasDiscount}
+            priority={true}
+            variant="page"
+            onChangeIndex={setActivePhotoIndex}
+            onSelectShade={(shade) => handleSelectShade(shade, { syncGallery: false })}
+          />
         </div>
 
-        {/* Right: Contiguous Purchase Module */}
-        <div className="lg:col-span-6 space-y-5">
-          {/* Category + Brand Header */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <a
-                href={`/categorias/${categorySlug}`}
-                onClick={(e) =>
-                  handleLinkClick(e, () => onNavigateCategory(product.category, null))
-                }
-                className="uppercase tracking-[0.1em] font-semibold text-[#B9788B] hover:text-[#382A30] transition-colors"
-              >
-                {product.category}
-              </a>
-              {product.subcategory && subcategorySlug && (
-                <>
-                  <span aria-hidden="true" className="text-[#D4A5B3]">›</span>
-                  <a
-                    href={`/categorias/${categorySlug}/${subcategorySlug}`}
-                    onClick={(e) =>
-                      handleLinkClick(e, () =>
-                        onNavigateCategory(product.category, product.subcategory || null)
-                      )
-                    }
-                    className="uppercase tracking-[0.08em] font-medium text-[#7D6670] hover:text-[#B9788B] transition-colors"
-                  >
-                    {product.subcategory}
-                  </a>
-                </>
-              )}
-              {brand && (
-                <>
-                  <span aria-hidden="true" className="text-[#D4A5B3]">·</span>
-                  <a
-                    href={`/marcas/${getBrandSlug(brand)}`}
-                    onClick={(e) => handleLinkClick(e, () => onNavigateBrand(brand))}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white border border-[#E8BFCB]/80 hover:border-[#B9788B] text-[#382A30] font-semibold text-[11px] transition-colors"
-                  >
-                    {brand.logoUrl && (
-                      <img
-                        src={brand.logoUrl}
-                        alt={brand.name}
-                        className="w-4 h-4 object-contain shrink-0"
-                      />
-                    )}
-                    <span>{brand.name}</span>
-                  </a>
-                </>
-              )}
-            </div>
-
+        {/* Right: Unified, Compact Contiguous Purchase Module */}
+        <div className="lg:col-span-6 space-y-4">
+          {/* Product Title & Price */}
+          <div className="space-y-1.5">
             <h1 className="text-2xl sm:text-3xl lg:text-4xl font-serif-brand font-semibold text-[#382A30] leading-tight">
               {product.name}
             </h1>
 
-            <div className="flex flex-wrap items-baseline gap-2.5 pt-1">
+            <div className="flex flex-wrap items-baseline gap-2.5 pt-0.5">
               <span className="text-2xl sm:text-3xl font-bold text-[#382A30] tabular-nums">
                 {formatCOP(product.price)}
               </span>
@@ -563,7 +537,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
             </div>
 
             {isOutOfStock && (
-              <div className="mt-2 p-3.5 rounded-2xl border bg-slate-50 border-slate-200 text-slate-700 text-xs space-y-0.5">
+              <div className="mt-2 p-3 rounded-2xl border bg-slate-50 border-slate-200 text-slate-700 text-xs space-y-0.5">
                 <span className="font-semibold block">Agotado</span>
                 <p className="text-[11.5px] opacity-85 leading-snug">
                   Consúltanos por WhatsApp para avisarte apenas regrese.
@@ -572,89 +546,75 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
             )}
           </div>
 
-          {/* Shade / Variant Selector */}
-          {hasShades && selectedShade && (
-            <div className="p-4 sm:p-5 rounded-2xl bg-white border border-[#E8BFCB]/70 space-y-3.5 shadow-2xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs sm:text-[13px]">
-                  <span className="text-[#382A30]/70 font-medium">
-                    {variantLabel} seleccionado:{' '}
-                  </span>
-                  <strong className="text-[#382A30] font-semibold">
-                    {selectedShade.name}
-                  </strong>
-                </div>
-                {selectedShade.hint && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#F7E5E9]/80 text-[#382A30]/90 text-[11px] font-medium">
-                    <span className="text-[#B9788B] text-[10px]" aria-hidden="true">✦</span>
-                    <span>{selectedShade.hint}</span>
-                  </span>
-                )}
-              </div>
-
-              <div className="flex items-center flex-wrap gap-3">
-                {product.shades!.map((shade) => (
-                  <SwatchCircle
-                    key={shade.id}
-                    colorHex={shade.colorHex}
-                    finish={shade.finish}
-                    name={shade.name}
-                    stock={shade.stock}
-                    isAvailable={isCatalogShadeAvailable(product, shade)}
-                    size="lg"
-                    isSelected={selectedShade.id === shade.id}
-                    onClick={() => handleSelectShade(shade)}
-                  />
-                ))}
-              </div>
-
-              <div className="pt-2.5 border-t border-[#E8BFCB]/40 flex flex-wrap items-center justify-between gap-2 text-xs text-[#382A30]/75">
-                <div className="inline-flex items-center gap-1.5">
-                  <span
-                    className="w-2.5 h-2.5 rounded-full border border-[#382A30]/15 shrink-0"
-                    style={{ backgroundColor: selectedShade.colorHex }}
-                  />
-                  <span>
-                    Acabado{' '}
-                    <span className="text-[#382A30] font-medium">
-                      {selectedShade.finish === 'glossy'
-                        ? 'gloss brillante'
-                        : selectedShade.finish === 'shimmer'
-                        ? 'iluminador perlado'
-                        : 'mate aterciopelado'}
+          {/* Unified Purchase Card: Compact Shades Above + Inline Quantity & Prominent Buy CTA + Quiet Utilities Below */}
+          <div className="p-3.5 sm:p-4.5 rounded-2xl bg-white border border-[#E8BFCB]/65 shadow-2xs space-y-3.5">
+            {hasShades && selectedShade && (
+              <div className="space-y-2.5 pb-3 border-b border-[#F7E5E9]">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs sm:text-[13px] min-w-0">
+                    <span className="text-[#382A30]/65 font-medium">
+                      {variantLabel}:
                     </span>
-                  </span>
+                    <strong className="text-[#382A30] font-semibold">
+                      {selectedShade.name}
+                    </strong>
+                    <span aria-hidden="true" className="text-[#D4A5B3]">·</span>
+                    <span className="text-[11.5px] text-[#7D6670]">
+                      {selectedShade.finish === 'glossy'
+                        ? 'Gloss'
+                        : selectedShade.finish === 'shimmer'
+                        ? 'Perlado'
+                        : 'Mate'}
+                    </span>
+                    {!isCatalogShadeAvailable(product, selectedShade) && (
+                      <span className="text-[11px] font-medium text-[#B9788B] italic">
+                        · Agotado
+                      </span>
+                    )}
+                  </div>
+
+                  {selectedShade.hint && (
+                    <span className="text-[11px] text-[#7D6670] font-medium truncate max-w-full">
+                      <span className="text-[#B9788B] mr-1" aria-hidden="true">✦</span>
+                      {selectedShade.hint}
+                    </span>
+                  )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleShadeAdvisoryWhatsApp}
-                  className="text-xs font-medium text-[#B9788B] hover:text-[#382A30] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <MessageCircle className="w-3.5 h-3.5 text-[#25D366]" />
-                  <span className="underline decoration-[#E8BFCB] underline-offset-4">
-                    ¿Dudas con tu tono? Te asesoramos
-                  </span>
-                </button>
+                <div className="flex items-center flex-wrap gap-2.5">
+                  {product.shades!.map((shade) => (
+                    <SwatchCircle
+                      key={shade.id}
+                      colorHex={shade.colorHex}
+                      finish={shade.finish}
+                      name={shade.name}
+                      stock={shade.stock}
+                      isAvailable={isCatalogShadeAvailable(product, shade)}
+                      size="md"
+                      isSelected={selectedShade.id === shade.id}
+                      onClick={() => handleSelectShade(shade)}
+                    />
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {/* Quantity & Primary Purchase Actions */}
-          <div className="p-4 sm:p-5 rounded-2xl bg-white border border-[#E8BFCB]/60 space-y-4 shadow-2xs">
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-xs font-semibold text-[#382A30]">Cantidad:</span>
-              <div className="flex items-center border border-[#E8BFCB] rounded-xl overflow-hidden bg-[#FFFDF9]">
+            {/* Inline Quantity Stepper + Dominant Dulzara Rose Add-to-Bag CTA */}
+            <div className="flex items-stretch gap-2.5">
+              <div
+                aria-label="Cantidad"
+                className="flex items-center border border-[#E8BFCB] rounded-full overflow-hidden bg-[#FFFDF9] shrink-0"
+              >
                 <button
                   type="button"
                   onClick={() => setQuantity(Math.max(1, quantity - 1))}
                   disabled={quantity <= 1 || isOutOfStock}
                   aria-label="Disminuir cantidad"
-                  className="px-3.5 py-2 text-sm text-[#382A30] hover:bg-[#F7E5E9] disabled:opacity-40 transition-colors cursor-pointer"
+                  className="px-3 sm:px-3.5 h-full text-sm font-semibold text-[#382A30] hover:bg-[#F7E5E9] disabled:opacity-35 transition-colors cursor-pointer"
                 >
                   -
                 </button>
-                <span className="px-4 py-2 text-xs font-bold tabular-nums text-[#382A30] min-w-10 text-center">
+                <span className="px-2 sm:px-2.5 text-xs sm:text-sm font-bold tabular-nums text-[#382A30] min-w-7 text-center">
                   {quantity}
                 </span>
                 <button
@@ -662,77 +622,100 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                   onClick={() => setQuantity(Math.min(availableStock, quantity + 1))}
                   disabled={quantity >= availableStock || isOutOfStock}
                   aria-label="Aumentar cantidad"
-                  className="px-3.5 py-2 text-sm text-[#382A30] hover:bg-[#F7E5E9] disabled:opacity-40 transition-colors cursor-pointer"
+                  className="px-3 sm:px-3.5 h-full text-sm font-semibold text-[#382A30] hover:bg-[#F7E5E9] disabled:opacity-35 transition-colors cursor-pointer"
                 >
                   +
                 </button>
               </div>
-            </div>
 
-            <div className="flex flex-col sm:flex-row gap-3">
               <button
                 type="button"
                 onClick={handleAdd}
                 disabled={isOutOfStock}
-                className={`flex-1 py-3.5 px-6 rounded-full font-semibold text-sm transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                className={`group/buy relative overflow-hidden flex-1 min-w-0 py-3.5 px-4 sm:px-6 rounded-full font-bold text-sm sm:text-[15px] tracking-[0.01em] transition-all duration-250 flex items-center justify-center gap-2 cursor-pointer ${
                   isOutOfStock
                     ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
                     : justAdded
-                    ? 'bg-emerald-700 text-white'
-                    : 'bg-[#B9788B] hover:bg-[#a6687a] text-white shadow-sm active:scale-98'
+                    ? 'bg-emerald-700 text-white shadow-[0_10px_24px_-8px_rgba(4,120,87,0.55)]'
+                    : 'bg-gradient-to-r from-[#B76E84] via-[#A3576E] to-[#B87086] hover:from-[#A85F75] hover:via-[#944A61] hover:to-[#A85F75] text-white border border-white/25 hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.985] animate-dulzara-cta-halo'
                 }`}
               >
+                {!isOutOfStock && !justAdded && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 rounded-full overflow-hidden"
+                  >
+                    <span className="absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/30 to-transparent animate-dulzara-cta-sheen" />
+                  </span>
+                )}
+
                 {justAdded ? (
                   <>
-                    <Check className="w-4 h-4" />
-                    <span>¡Agregado a tu bolsa!</span>
+                    <Check className="relative w-4.5 h-4.5 stroke-[2.5] shrink-0" />
+                    <span className="relative truncate">¡Agregado a tu bolsa!</span>
                   </>
                 ) : (
                   <>
-                    <ShoppingBag className="w-4 h-4" />
-                    <span>
+                    <span className="relative w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-white/18 flex items-center justify-center shrink-0">
+                      <ShoppingBag
+                        className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${
+                          !isOutOfStock ? 'animate-dulzara-bag-tilt' : ''
+                        }`}
+                      />
+                    </span>
+                    <span className="relative truncate">
                       {isOutOfStock
                         ? 'Temporalmente agotado'
-                        : hasShades && selectedShade
-                        ? `Agregar ${selectedShade.name} ${quantity > 1 ? `(${quantity})` : ''} ✦`
-                        : `Agregar ${quantity > 1 ? `(${quantity})` : ''} a la bolsa`}
+                        : 'Agregar a la bolsa'}
                     </span>
+                    {!isOutOfStock && (
+                      <span className="relative hidden sm:inline-flex items-center pl-2 ml-0.5 border-l border-white/30 text-sm font-bold tabular-nums shrink-0">
+                        {formatCOP(product.price * quantity)}
+                      </span>
+                    )}
                   </>
                 )}
               </button>
-
-              <button
-                type="button"
-                onClick={handleDirectWhatsAppQuestion}
-                className="py-3.5 px-5 rounded-full border border-[#25D366] text-[#128C7E] hover:bg-[#25D366]/10 text-xs sm:text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <MessageCircle className="w-4 h-4 text-[#25D366]" />
-                <span>Pedir por WhatsApp</span>
-              </button>
             </div>
 
-            {/* Share Bar */}
-            <div className="pt-3 border-t border-[#F7E5E9] flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-[#382A30]/65 font-medium">Compartir producto:</span>
-              <div className="flex items-center gap-2">
+            {/* Quiet Secondary Row: WhatsApp Shade Help + Share Actions (below the Buy CTA) */}
+            <div className="pt-2.5 border-t border-[#F7E5E9] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                onClick={
+                  hasShades
+                    ? handleShadeAdvisoryWhatsApp
+                    : handleDirectWhatsAppQuestion
+                }
+                className="text-[11.5px] font-medium text-[#7D6670] hover:text-[#382A30] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <MessageCircle className="w-3.5 h-3.5 text-[#25D366] shrink-0" />
+                <span className="underline decoration-[#E8BFCB] underline-offset-4 hover:decoration-[#B9788B]">
+                  {hasShades
+                    ? '¿Dudas con tu tono? Te asesoramos'
+                    : 'Consultar por WhatsApp'}
+                </span>
+              </button>
+
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={handleCopyOrShare}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FDF6F8] hover:bg-[#F7E5E9] border border-[#E8BFCB]/70 text-[#382A30] text-[11px] font-semibold transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FDF6F8] hover:bg-[#F7E5E9] border border-[#E8BFCB]/70 text-[#382A30] text-[11px] font-semibold transition-colors cursor-pointer"
                 >
                   {linkCopied ? (
                     <>
-                      <Check className="w-3.5 h-3.5 text-emerald-700" />
-                      <span className="text-emerald-700">¡Enlace copiado!</span>
+                      <Check className="w-3 h-3 text-emerald-700" />
+                      <span className="text-emerald-700">¡Copiado!</span>
                     </>
                   ) : (
                     <>
                       {typeof navigator !== 'undefined' && 'share' in navigator ? (
-                        <Share2 className="w-3.5 h-3.5 text-[#B9788B]" />
+                        <Share2 className="w-3 h-3 text-[#B9788B]" />
                       ) : (
-                        <Copy className="w-3.5 h-3.5 text-[#B9788B]" />
+                        <Copy className="w-3 h-3 text-[#B9788B]" />
                       )}
-                      <span>Copiar enlace</span>
+                      <span>Compartir</span>
                     </>
                   )}
                 </button>
@@ -740,10 +723,11 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                   href={shareWhatsAppHref}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#25D366]/12 hover:bg-[#25D366]/20 border border-[#25D366]/35 text-[#128C7E] text-[11px] font-semibold transition-colors"
+                  aria-label="Compartir producto por WhatsApp"
+                  title="Compartir por WhatsApp"
+                  className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-[#25D366]/12 hover:bg-[#25D366]/20 border border-[#25D366]/35 text-[#128C7E] transition-colors"
                 >
                   <MessageCircle className="w-3.5 h-3.5 text-[#25D366]" />
-                  <span>WhatsApp</span>
                 </a>
               </div>
             </div>

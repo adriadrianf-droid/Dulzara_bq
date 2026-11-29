@@ -238,6 +238,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
 
   const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isBusy) return;
     if (!catName.trim()) {
       showNotice('error', 'Ingresa un nombre para la categoría.');
       return;
@@ -302,7 +303,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
 
   const handleSaveSubcategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!subModalParent) return;
+    if (isBusy || !subModalParent) return;
     if (!subName.trim()) {
       showNotice('error', 'Ingresa un nombre para la subcategoría.');
       return;

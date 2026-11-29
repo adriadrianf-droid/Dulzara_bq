@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { ShoppingBag, Eye, Check, X } from 'lucide-react';
+import { ShoppingBag, Eye, Check, X, Plus, ChevronDown } from 'lucide-react';
 import { Product, ProductShade, SelectedShade } from '../types/store';
 import { formatCOP, getVariantLabel } from '../utils/formatters';
 import { getProductSlug } from '../utils/seo';
@@ -34,6 +34,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
   const [selectedShade, setSelectedShade] = useState<ProductShade | null>(null);
   const [hoveredShade, setHoveredShade] = useState<ProductShade | null>(null);
   const [showQuickSelect, setShowQuickSelect] = useState(false);
+  const [quickSelectIntent, setQuickSelectIntent] = useState<'select' | 'add'>('select');
   const [isJustAdded, setIsJustAdded] = useState(false);
   const addedTimerRef = useRef<number | null>(null);
 
@@ -55,18 +56,11 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
 
   const isOutOfStock = !isCatalogProductAvailable(product);
 
-  // Preview shade shown only when selected/hovered or as a subtle single-line hint
-  const displayShade =
-    selectedShade ||
-    hoveredShade ||
-    (hasShades
-      ? product.shades!.find((s) => isCatalogShadeAvailable(product, s)) ||
-        product.shades![0]
-      : null);
-
-  // Dynamic card image if chosen shade has its own imageUrl
+  // Dynamic card image if hovered or chosen shade has its own imageUrl
   const activeImageUrl =
-    selectedShade?.imageUrl?.trim() ? selectedShade.imageUrl : product.imageUrl;
+    (hoveredShade?.imageUrl?.trim() ? hoveredShade.imageUrl : null) ||
+    (selectedShade?.imageUrl?.trim() ? selectedShade.imageUrl : null) ||
+    product.imageUrl;
 
   const triggerAddedFeedback = () => {
     if (addedTimerRef.current !== null) {
@@ -79,16 +73,6 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
     }, 1300);
   };
 
-  const handleSelectShadeOnCard = (
-    e: React.MouseEvent,
-    shade: ProductShade
-  ) => {
-    e.stopPropagation();
-    if (!isCatalogShadeAvailable(product, shade)) return;
-    setSelectedShade(shade);
-    setShowQuickSelect(false);
-  };
-
   const handleQuickSelectPick = (
     e: React.MouseEvent,
     shade: ProductShade
@@ -96,14 +80,17 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
     e.stopPropagation();
     if (!isCatalogShadeAvailable(product, shade)) return;
     setSelectedShade(shade);
+    setHoveredShade(null);
     setShowQuickSelect(false);
-    onAddToCart(product, {
-      id: shade.id,
-      name: shade.name,
-      colorHex: shade.colorHex,
-      finish: shade.finish,
-    });
-    triggerAddedFeedback();
+    if (quickSelectIntent === 'add') {
+      onAddToCart(product, {
+        id: shade.id,
+        name: shade.name,
+        colorHex: shade.colorHex,
+        finish: shade.finish,
+      });
+      triggerAddedFeedback();
+    }
   };
 
   const handleAddClick = (e: React.MouseEvent) => {
@@ -112,10 +99,12 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
 
     if (hasShades) {
       if (!selectedShade) {
+        setQuickSelectIntent('add');
         setShowQuickSelect(true);
         return;
       }
       if (!isCatalogShadeAvailable(product, selectedShade)) {
+        setQuickSelectIntent('add');
         setShowQuickSelect(true);
         return;
       }
@@ -136,9 +125,18 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
   const hasDiscount =
     Boolean(product.originalPrice) && product.originalPrice! > product.price;
 
-  const visibleSwatches = hasShades ? product.shades!.slice(0, 4) : [];
-  const extraSwatchesCount =
-    hasShades && product.shades!.length > 4 ? product.shades!.length - 4 : 0;
+  const activeDisplayShade = hoveredShade || selectedShade;
+  const previewSwatches = hasShades
+    ? product.shades!
+        .filter((s) => isCatalogShadeAvailable(product, s))
+        .slice(0, 3)
+    : [];
+  const ribbonSwatches =
+    previewSwatches.length > 0
+      ? previewSwatches
+      : hasShades
+      ? product.shades!.slice(0, 3)
+      : [];
 
   return (
     <div
@@ -184,47 +182,6 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
           </div>
         )}
 
-        {/* Vertical Swatches Palette on the Left Edge of the Image */}
-        {hasShades && !isOutOfStock && (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="absolute bottom-2 left-2 sm:bottom-2.5 sm:left-2.5 z-10 bg-white/92 backdrop-blur-md border border-[#E8BFCB]/80 shadow-xs rounded-full py-1.5 px-1 flex flex-col items-center gap-1"
-          >
-            {visibleSwatches.map((shade) => (
-              <div
-                key={shade.id}
-                onMouseEnter={() => setHoveredShade(shade)}
-                onMouseLeave={() => setHoveredShade(null)}
-                className="flex items-center justify-center"
-              >
-                <SwatchCircle
-                  colorHex={shade.colorHex}
-                  finish={shade.finish}
-                  name={shade.name}
-                  stock={shade.stock}
-                  isAvailable={isCatalogShadeAvailable(product, shade)}
-                  size="sm"
-                  isSelected={selectedShade?.id === shade.id}
-                  onClick={(e) => handleSelectShadeOnCard(e, shade)}
-                />
-              </div>
-            ))}
-            {extraSwatchesCount > 0 && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setShowQuickSelect(true);
-                }}
-                title={`Ver ${extraSwatchesCount} ${variantLabel.toLowerCase()}s más`}
-                className="text-[9px] font-bold text-[#B9788B] hover:text-[#382A30] pt-0.5 leading-none cursor-pointer"
-              >
-                +{extraSwatchesCount}
-              </button>
-            )}
-          </div>
-        )}
-
         {/* Quick View Button overlay on desktop hover (Bottom-Right) */}
         <button
           onClick={(e) => {
@@ -239,22 +196,24 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
         </button>
       </div>
 
-      {/* Card Body — Uniform height, concise 2-line description, prominent aligned price & CTA */}
-      <div className="relative p-2.5 sm:p-3.5 flex flex-col flex-1">
-        <div className="space-y-1 flex-1">
-          {/* Quiet unboxed Brand / Category metadata */}
-          <div className="flex items-center gap-1 text-[9.5px] sm:text-[10px] uppercase tracking-[0.06em] text-[#B9788B] font-semibold min-w-0">
-            {brandName && (
-              <>
-                <span className="text-[#382A30]/80 truncate max-w-[46%]">{brandName}</span>
-                <span aria-hidden="true" className="text-[#D4A5B3] shrink-0">·</span>
-              </>
-            )}
-            <span className="truncate">{product.category}</span>
-          </div>
+      {/* Card Body — Compact, balanced height + bottom-anchored shade selector & aligned price */}
+      <div className="relative p-2.5 sm:p-3 flex flex-col flex-1">
+        <div className="flex-1 flex flex-col gap-0.5">
+          {/* Refined full-width Brand signature (category omitted on grid cards so brand never clips) */}
+          {brandName && (
+            <div className="flex items-center gap-1.5 min-w-0 mb-0.5">
+              <span
+                aria-hidden="true"
+                className="w-2.5 group-hover:w-4 h-[1.5px] rounded-full bg-gradient-to-r from-[#B9788B] to-[#E2B4C2] transition-all duration-300 shrink-0"
+              />
+              <span className="text-[10px] sm:text-[10.5px] font-sans font-bold uppercase tracking-[0.11em] text-[#9B4F67] group-hover:text-[#843D54] transition-colors leading-tight truncate">
+                {brandName}
+              </span>
+            </div>
+          )}
 
           {/* Legible Product Name */}
-          <h3 className="text-[13px] sm:text-[14px] font-serif-brand font-semibold text-[#382A30] group-hover:text-[#B9788B] transition-colors line-clamp-2 leading-[1.25]">
+          <h3 className="text-[13px] sm:text-[13.5px] font-serif-brand font-semibold text-[#382A30] group-hover:text-[#B9788B] transition-colors line-clamp-2 leading-[1.24]">
             <a
               href={`/productos/${getProductSlug(product)}`}
               onClick={(e) => {
@@ -272,34 +231,15 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
             </a>
           </h3>
 
-          {/* Concise Catalog Description (strictly max 2 lines) */}
+          {/* Balanced Catalog Description — 2 lines with shade button, 3 lines without, keeping cards compact */}
           {product.shortDescription && (
-            <p className="text-[11px] sm:text-[11.5px] text-[#382A30]/68 line-clamp-2 font-sans leading-[1.38]">
+            <p
+              className={`text-[11px] sm:text-[11.5px] text-[#382A30]/70 font-sans leading-[1.35] mt-0.5 ${
+                hasShades && !isOutOfStock ? 'line-clamp-2' : 'line-clamp-3'
+              }`}
+            >
               {product.shortDescription}
             </p>
-          )}
-
-          {/* Discreet single-line active shade selector trigger (no bulky duplicate swatch row) */}
-          {hasShades && displayShade && (
-            <div className="pt-0.5">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setShowQuickSelect((prev) => !prev);
-                }}
-                className="max-w-full inline-flex items-center gap-1.5 text-left text-[10.5px] text-[#5C4852] hover:text-[#B9788B] transition-colors cursor-pointer"
-                title="Toca para elegir o cambiar de tono"
-              >
-                <span
-                  className="w-2 h-2 rounded-full shrink-0 ring-1 ring-black/15"
-                  style={{ backgroundColor: displayShade.colorHex }}
-                />
-                <span className="truncate font-medium">
-                  {displayShade.name.replace(/^0\d\s+/, '')}
-                </span>
-              </button>
-            </div>
           )}
         </div>
 
@@ -307,6 +247,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
         {showQuickSelect && hasShades && (
           <div
             onClick={(e) => e.stopPropagation()}
+            onMouseLeave={() => setHoveredShade(null)}
             className="absolute inset-x-1.5 sm:inset-x-2 bottom-2 z-20 bg-[#FFFDF9]/98 backdrop-blur-md rounded-2xl border border-[#E8BFCB]/85 shadow-[0_10px_28px_-6px_rgba(56,42,48,0.18)] p-2.5 sm:p-3 space-y-2 animate-dulzara-pop"
           >
             <div className="flex items-center justify-between gap-1 border-b border-[#F7E5E9] pb-1.5 px-0.5">
@@ -317,6 +258,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
+                  setHoveredShade(null);
                   setShowQuickSelect(false);
                 }}
                 aria-label="Cerrar selector rápido"
@@ -335,6 +277,9 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                     key={shade.id}
                     type="button"
                     disabled={shadeOut}
+                    onMouseEnter={() => {
+                      if (!shadeOut) setHoveredShade(shade);
+                    }}
                     onClick={(e) => handleQuickSelectPick(e, shade)}
                     className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl text-left border transition-all ${
                       shadeOut
@@ -365,7 +310,13 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                       </div>
                     </div>
                     <span className="text-[10px] font-medium text-[#B9788B] shrink-0">
-                      {shadeOut ? 'Agotado' : isCurrent ? 'Elegido' : 'Elegir'}
+                      {shadeOut
+                        ? 'Agotado'
+                        : isCurrent
+                        ? 'Elegido'
+                        : quickSelectIntent === 'add'
+                        ? 'Agregar'
+                        : 'Elegir'}
                     </span>
                   </button>
                 );
@@ -374,8 +325,99 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
           </div>
         )}
 
-        {/* Consistently Aligned Pricing & Purchase Button */}
-        <div className="pt-2.5 mt-2.5 border-t border-[#F4E4E9] flex items-center justify-between gap-2">
+        {/* Bottom-Anchored Zone: Uniformly aligned Shade Selector + Price & Add Jewel */}
+        <div className="mt-auto pt-2 space-y-2">
+          {hasShades && !isOutOfStock && (
+            <div onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setQuickSelectIntent('select');
+                  setShowQuickSelect((prev) => !prev);
+                }}
+                className={`group/shade relative w-full inline-flex items-center justify-between gap-2 pl-2 pr-1.5 py-1 rounded-full border text-left transition-all duration-250 cursor-pointer hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.985] ${
+                  activeDisplayShade
+                    ? 'bg-[#FCF3F6] border-[#B9788B]/65 shadow-[0_2px_10px_-4px_rgba(185,120,139,0.3)]'
+                    : 'bg-[#FDF6F8] hover:bg-[#F9EAEF] border-[#E8BFCB] hover:border-[#B9788B] shadow-[0_2px_8px_-4px_rgba(185,120,139,0.26)] hover:shadow-[0_4px_12px_-4px_rgba(185,120,139,0.38)]'
+                }`}
+                title={`Toca para elegir ${variantLabel.toLowerCase()}`}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0 flex-1">
+                  {activeDisplayShade ? (
+                    <>
+                      <SwatchCircle
+                        colorHex={activeDisplayShade.colorHex}
+                        finish={activeDisplayShade.finish}
+                        name={activeDisplayShade.name}
+                        stock={activeDisplayShade.stock}
+                        isAvailable={isCatalogShadeAvailable(product, activeDisplayShade)}
+                        size="xs"
+                        className="ring-[1.5px] ring-[#FFFDF9] shadow-2xs transition-transform duration-250 group-hover/shade:scale-105"
+                      />
+                      <span className="truncate font-sans text-[10.5px] sm:text-[11px] font-semibold text-[#382A30] tracking-[-0.01em] leading-none">
+                        {activeDisplayShade.name.replace(/^0\d\s+/, '')}
+                      </span>
+                      {selectedShade && !hoveredShade && (
+                        <span
+                          aria-hidden="true"
+                          className="font-serif text-[9.5px] leading-none text-[#B9788B] shrink-0"
+                        >
+                          ✦
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {/* True-to-finish swatch bouquet that gently fans open on hover */}
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex items-center -space-x-1.5 group-hover/shade:space-x-0.5 transition-all duration-300 shrink-0 pl-0.5"
+                      >
+                        {ribbonSwatches.map((shade, idx) => (
+                          <SwatchCircle
+                            key={shade.id}
+                            colorHex={shade.colorHex}
+                            finish={shade.finish}
+                            name={shade.name}
+                            stock={shade.stock}
+                            isAvailable={isCatalogShadeAvailable(product, shade)}
+                            size="xs"
+                            className={`ring-[1.5px] ring-[#FFFDF9] ${
+                              idx === 0 ? 'z-30' : idx === 1 ? 'z-20' : 'z-10'
+                            }`}
+                          />
+                        ))}
+                      </span>
+
+                      <span className="truncate font-sans text-[10.5px] sm:text-[11px] font-semibold text-[#6E3B4C] group-hover/shade:text-[#382A30] tracking-[-0.01em] leading-none transition-colors">
+                        Elegir {variantLabel.toLowerCase()}
+                      </span>
+                    </>
+                  )}
+                </span>
+
+                {/* Sculpted rose chevron circle */}
+                <span
+                  aria-hidden="true"
+                  className={`w-[18px] h-[18px] rounded-full inline-flex items-center justify-center shrink-0 transition-all duration-200 ${
+                    showQuickSelect
+                      ? 'bg-[#B9788B] text-white'
+                      : 'bg-white text-[#A66377] ring-1 ring-[#E8BFCB]/85 group-hover/shade:bg-[#B9788B] group-hover/shade:text-white group-hover/shade:ring-[#B9788B]'
+                  }`}
+                >
+                  <ChevronDown
+                    className={`w-2.5 h-2.5 stroke-[2.5] transition-transform duration-200 ${
+                      showQuickSelect ? 'rotate-180' : 'group-hover/shade:translate-y-[0.5px]'
+                    }`}
+                  />
+                </span>
+              </button>
+            </div>
+          )}
+
+          {/* Consistently Aligned Pricing & Sculpted Creative Add-to-Bag Jewel Button */}
+          <div className="pt-2 border-t border-[#F4E4E9] flex items-center justify-between gap-2">
           <div className="flex flex-col justify-center min-w-0">
             {hasDiscount && (
               <span className="text-[11px] sm:text-[11.5px] text-[#382A30]/45 line-through tabular-nums leading-none mb-1">
@@ -392,13 +434,13 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
               <>
                 <span
                   aria-hidden="true"
-                  className="absolute -top-2.5 -right-1 text-xs text-[#B9788B] pointer-events-none select-none animate-bounce font-serif z-10"
+                  className="absolute -top-2.5 -right-1 text-xs text-[#B9788B] pointer-events-none select-none animate-bounce font-serif z-20"
                 >
                   ✦
                 </span>
                 <span
                   aria-hidden="true"
-                  className="absolute -top-2 -left-1.5 text-[10px] text-[#B9788B]/80 pointer-events-none select-none animate-pulse font-serif z-10"
+                  className="absolute -top-2 -left-1.5 text-[10px] text-[#B9788B]/80 pointer-events-none select-none animate-pulse font-serif z-20"
                 >
                   ✦
                 </span>
@@ -406,20 +448,17 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
             )}
 
             <button
+              type="button"
               onClick={handleAddClick}
               disabled={isOutOfStock}
-              className={`relative rounded-full font-semibold transition-all duration-200 flex items-center justify-center gap-1 cursor-pointer ${
-                selectedShade
-                  ? 'px-2.5 py-2 text-[10px] sm:text-[10.5px] leading-none min-h-[36px]'
-                  : 'w-9 h-9 text-xs shrink-0'
-              } ${
+              className={`group/add relative w-10 h-10 rounded-full transition-all duration-200 flex items-center justify-center cursor-pointer ${
                 isOutOfStock
-                  ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                  ? 'bg-[#F5F1F3] text-[#382A30]/30 border border-[#E8BFCB]/40 cursor-not-allowed'
                   : isJustAdded
-                  ? 'bg-[#B9788B] text-white scale-105 ring-4 ring-[#E8BFCB] shadow-md'
+                  ? 'bg-[#A66377] text-white scale-105 ring-4 ring-[#E8BFCB]/85 shadow-[0_8px_18px_-4px_rgba(166,99,119,0.55)]'
                   : isItemInCart && !selectedShade
-                  ? 'bg-[#E8BFCB] text-[#382A30] hover:bg-[#B9788B] hover:text-white active:scale-95 shadow-xs'
-                  : 'bg-[#B9788B] text-white hover:bg-[#a6687a] active:scale-95 shadow-xs'
+                  ? 'bg-[#F7E5E9] text-[#A66377] border border-[#B9788B]/60 hover:bg-[#B9788B] hover:text-white hover:border-[#B9788B] active:scale-95 shadow-xs'
+                  : 'bg-[#B9788B] hover:bg-[#A66377] text-white group-hover:ring-4 group-hover:ring-[#F7E5E9] shadow-[0_4px_12px_-3px_rgba(185,120,139,0.52)] hover:shadow-[0_8px_18px_-4px_rgba(166,99,119,0.62)] hover:-translate-y-0.5 active:translate-y-0 active:scale-95'
               }`}
               aria-label={
                 selectedShade
@@ -430,27 +469,52 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                 isJustAdded
                   ? '¡Agregado!'
                   : selectedShade
-                  ? `Agregar ${selectedShade.name} ✦`
+                  ? `Agregar ${selectedShade.name} a la bolsa ✦`
                   : isItemInCart
-                  ? 'En tu bolsa (agregar otra unidad)'
+                  ? 'En tu bolsa (toca para agregar otra unidad)'
                   : 'Agregar a la bolsa'
               }
             >
-              {isJustAdded ? (
-                <>
-                  <Check className="w-4 h-4 stroke-[2.5] shrink-0" />
-                  {selectedShade && <span>¡Listo!</span>}
-                </>
-              ) : selectedShade ? (
-                <span className="whitespace-nowrap">
-                  + {selectedShade.name.replace(/^0\d\s+/, '').split(' ')[0]}
+              {/* Subtle inner satin glow on hover */}
+              {!isOutOfStock && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-full overflow-hidden"
+                >
+                  <span className="absolute inset-y-0 left-0 w-1/2 -translate-x-[150%] skew-x-[-20deg] group-hover/add:translate-x-[280%] transition-transform duration-600 ease-out bg-gradient-to-r from-transparent via-white/35 to-transparent" />
                 </span>
-              ) : isItemInCart ? (
-                <Check className="w-4 h-4" />
+              )}
+
+              {isJustAdded ? (
+                <Check className="relative w-[18px] h-[18px] stroke-[2.6]" />
               ) : (
-                <ShoppingBag className="w-4 h-4" />
+                <ShoppingBag className="relative w-[17px] h-[17px] stroke-[2] transition-transform duration-200 group-hover/add:-translate-y-[1px]" />
+              )}
+
+              {/* Floating ivory pearl '+' / chosen shade / check corner medallion */}
+              {!isOutOfStock && !isJustAdded && (
+                <span
+                  aria-hidden="true"
+                  className={`absolute -top-1 -right-1 w-[18px] h-[18px] rounded-full flex items-center justify-center shadow-xs transition-transform duration-250 ${
+                    selectedShade
+                      ? 'border-2 border-[#FFFDF9] ring-1 ring-[#B9788B]/40 group-hover/add:scale-110'
+                      : isItemInCart
+                      ? 'bg-[#B9788B] text-white border border-[#FFFDF9]'
+                      : 'bg-[#FFFDF9] text-[#A66377] border border-[#E8BFCB] group-hover/add:scale-110'
+                  }`}
+                  style={selectedShade ? { backgroundColor: selectedShade.colorHex } : undefined}
+                >
+                  {selectedShade ? (
+                    <Plus className="w-2.5 h-2.5 text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)] stroke-[3]" />
+                  ) : isItemInCart ? (
+                    <Check className="w-2.5 h-2.5 stroke-[3]" />
+                  ) : (
+                    <Plus className="w-2.5 h-2.5 stroke-[3] transition-transform duration-300 group-hover/add:rotate-90" />
+                  )}
+                </span>
               )}
             </button>
+          </div>
           </div>
         </div>
       </div>

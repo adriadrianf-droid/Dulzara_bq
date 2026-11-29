@@ -8,8 +8,6 @@ import {
   Sparkles,
   MessageCircle,
   Share2,
-  ChevronLeft,
-  ChevronRight,
 } from 'lucide-react';
 import { Product, Brand, ProductShade, SelectedShade } from '../types/store';
 import { formatCOP, createWhatsAppUrl, getVariantLabel } from '../utils/formatters';
@@ -18,8 +16,8 @@ import {
   isCatalogShadeAvailable,
   getMaxOrderQuantity,
 } from '../utils/availability';
-import { BeautyImage } from './BeautyImage';
 import { SwatchCircle } from './SwatchCircle';
+import { ProductGallery, buildProductGallerySlides } from './ProductGallery';
 
 interface ProductDetailModalProps {
   product: Product | null;
@@ -103,29 +101,11 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     }
   }, [product]);
 
-  // Build deduplicated photo list (main image + additional gallery photos + shade photo if custom)
-  const galleryPhotos = useMemo(() => {
-    if (!product) return [];
-    const urls: string[] = [];
-    const seen = new Set<string>();
-    const addUrl = (url?: string) => {
-      const trimmed = String(url || '').trim();
-      if (trimmed && !seen.has(trimmed)) {
-        seen.add(trimmed);
-        urls.push(trimmed);
-      }
-    };
-    addUrl(product.imageUrl);
-    if (Array.isArray(product.galleryImages)) {
-      for (const extra of product.galleryImages) {
-        addUrl(extra);
-      }
-    }
-    if (selectedShade?.imageUrl) {
-      addUrl(selectedShade.imageUrl);
-    }
-    return urls;
-  }, [product, selectedShade?.imageUrl]);
+  // Build deduplicated gallery slides including main photo, extra gallery photos, and ALL shade photos
+  const gallerySlides = useMemo(
+    () => (product ? buildProductGallerySlides(product) : []),
+    [product]
+  );
 
   if (!product) return null;
 
@@ -141,19 +121,20 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const isOutOfStock = availableStock <= 0;
   const hasDiscount = Boolean(product.originalPrice) && product.originalPrice! > product.price;
 
-  const safePhotoIndex =
-    activePhotoIndex >= 0 && activePhotoIndex < galleryPhotos.length ? activePhotoIndex : 0;
-  const displayImageUrl = galleryPhotos[safePhotoIndex] || product.imageUrl;
-
-  const handleSelectShade = (shade: ProductShade) => {
+  const handleSelectShade = (
+    shade: ProductShade,
+    options?: { syncGallery?: boolean }
+  ) => {
     setSelectedShade(shade);
-    if (shade.imageUrl?.trim()) {
+    if (options?.syncGallery !== false && shade.imageUrl?.trim()) {
       const trimmed = shade.imageUrl.trim();
-      const idx = galleryPhotos.indexOf(trimmed);
+      const idx = gallerySlides.findIndex(
+        (slide) =>
+          slide.matchingShades.some((s) => s.id === shade.id) ||
+          slide.url === trimmed
+      );
       if (idx >= 0) {
         setActivePhotoIndex(idx);
-      } else {
-        setActivePhotoIndex(galleryPhotos.length);
       }
     }
     const shadeMax = getMaxOrderQuantity(product, shade);
@@ -322,78 +303,19 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
         <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 md:p-6 lg:p-8">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6 md:gap-6 lg:gap-8 items-start">
             
-            {/* Gallery Left Frame */}
-            <div className="md:col-span-6 space-y-3">
-              <div className="relative aspect-[4/3.6] sm:aspect-[16/11] md:aspect-square lg:aspect-square w-full rounded-2xl overflow-hidden border border-[#E8BFCB]/40 bg-[#F7E5E9]/20 shadow-xs">
-                <BeautyImage
-                  src={displayImageUrl}
-                  alt={selectedShade ? `${product.name} - ${selectedShade.name}` : product.name}
-                  category={product.category}
-                  className="w-full h-full object-cover"
-                />
-                {hasDiscount && (
-                  <div className="bg-[#B9788B]/95 backdrop-blur-xs text-white text-xs font-semibold px-3 py-1 rounded-full shadow-sm absolute top-3 left-3 z-10 tracking-wide">
-                    Descuento
-                  </div>
-                )}
-
-                {galleryPhotos.length > 1 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setActivePhotoIndex((prev) =>
-                          prev <= 0 ? galleryPhotos.length - 1 : prev - 1
-                        )
-                      }
-                      aria-label="Foto anterior"
-                      className="absolute left-2.5 top-1/2 -translate-y-1/2 z-10 p-1.5 rounded-full bg-white/90 hover:bg-white text-[#382A30] shadow-sm border border-[#E8BFCB]/60 cursor-pointer transition-colors"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setActivePhotoIndex((prev) =>
-                          prev >= galleryPhotos.length - 1 ? 0 : prev + 1
-                        )
-                      }
-                      aria-label="Foto siguiente"
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 z-10 p-1.5 rounded-full bg-white/90 hover:bg-white text-[#382A30] shadow-sm border border-[#E8BFCB]/60 cursor-pointer transition-colors"
-                    >
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                    <span className="absolute bottom-2.5 right-2.5 z-10 px-2.5 py-0.5 rounded-full bg-[#382A30]/70 text-white text-[10px] font-semibold tabular-nums">
-                      {safePhotoIndex + 1} / {galleryPhotos.length}
-                    </span>
-                  </>
-                )}
-              </div>
-
-              {/* Multi-Photo Thumbnail Strip */}
-              {galleryPhotos.length > 1 && (
-                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
-                  {galleryPhotos.map((photoUrl, idx) => (
-                    <button
-                      key={`${photoUrl.slice(0, 32)}-${idx}`}
-                      type="button"
-                      onClick={() => setActivePhotoIndex(idx)}
-                      aria-label={`Ver foto ${idx + 1}`}
-                      className={`w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden border-2 shrink-0 transition-all cursor-pointer ${
-                        idx === safePhotoIndex
-                          ? 'border-[#B9788B] ring-2 ring-[#E8BFCB]/60'
-                          : 'border-[#F0D9E0] opacity-75 hover:opacity-100'
-                      }`}
-                    >
-                      <img
-                        src={photoUrl}
-                        alt={`${product.name} vista ${idx + 1}`}
-                        className="w-full h-full object-cover"
-                      />
-                    </button>
-                  ))}
-                </div>
-              )}
+            {/* Gallery Left Frame — All Shades + Live Shade Captions */}
+            <div className="md:col-span-6">
+              <ProductGallery
+                product={product}
+                slides={gallerySlides}
+                activeIndex={activePhotoIndex}
+                selectedShade={selectedShade}
+                variantLabel={variantLabel}
+                hasDiscount={hasDiscount}
+                variant="modal"
+                onChangeIndex={setActivePhotoIndex}
+                onSelectShade={(shade) => handleSelectShade(shade, { syncGallery: false })}
+              />
             </div>
 
             {/* Contiguous Purchase Module Right */}

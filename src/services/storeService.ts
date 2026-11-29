@@ -425,6 +425,17 @@ class StoreService {
     this.initRealtimeSubscriptions();
   }
 
+  private dedupeById<T extends { id: string }>(items: T[]): T[] {
+    const seen = new Set<string>();
+    const result: T[] = [];
+    for (const item of items) {
+      if (!item || !item.id || seen.has(item.id)) continue;
+      seen.add(item.id);
+      result.push(item);
+    }
+    return result;
+  }
+
   private loadFromLocalStorage() {
     // 1. Settings
     try {
@@ -459,7 +470,9 @@ class StoreService {
             (p: Product) => p && p.id && !LEGACY_DELETED_IDS.has(p.id)
           );
           if (validStored.length > 0) {
-            this.cachedProducts = validStored.map((p: Product) => normalizeProductWithShades(p));
+            this.cachedProducts = this.dedupeById(
+              validStored.map((p: Product) => normalizeProductWithShades(p))
+            );
           } else {
             this.cachedProducts = INITIAL_PRODUCTS.map((p) => normalizeProductWithShades(p));
           }
@@ -483,10 +496,11 @@ class StoreService {
       if (storedBrands) {
         const parsed = JSON.parse(storedBrands);
         if (Array.isArray(parsed)) {
-          this.cachedBrands = parsed
-            .filter((b: Brand) => b && b.id && b.name)
-            .map((b: Brand) => normalizeBrand(b))
-            .sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
+          this.cachedBrands = this.dedupeById(
+            parsed
+              .filter((b: Brand) => b && b.id && b.name)
+              .map((b: Brand) => normalizeBrand(b))
+          ).sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
         }
       }
     } catch {
@@ -499,10 +513,11 @@ class StoreService {
       if (storedCategories) {
         const parsed = JSON.parse(storedCategories);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          this.cachedCategories = parsed
-            .filter((c: CategoryItem) => c && c.id && c.name)
-            .map((c: CategoryItem, idx: number) => normalizeCategoryItem(c, idx))
-            .sort((a, b) => a.order - b.order);
+          this.cachedCategories = this.dedupeById(
+            parsed
+              .filter((c: CategoryItem) => c && c.id && c.name)
+              .map((c: CategoryItem, idx: number) => normalizeCategoryItem(c, idx))
+          ).sort((a, b) => a.order - b.order);
           this.hasFirestoreCategories = true;
         }
       }
@@ -570,12 +585,12 @@ class StoreService {
             }
           });
           // Keep consistent ordering by createdAt descending or id
-          list.sort((a, b) => {
+          const uniqueProducts = this.dedupeById(list).sort((a, b) => {
             const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
             const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
             return tB - tA;
           });
-          this.cachedProducts = list;
+          this.cachedProducts = uniqueProducts;
           this.saveProductsToLocalStorage();
           this.notifyProductListeners();
           if (!this.hasFirestoreCategories) {
@@ -603,8 +618,10 @@ class StoreService {
               list.push(normalizeBrand(rawBrand));
             }
           });
-          list.sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
-          this.cachedBrands = list;
+          const uniqueBrands = this.dedupeById(list).sort((a, b) =>
+            a.name.localeCompare(b.name, 'es', { sensitivity: 'base' })
+          );
+          this.cachedBrands = uniqueBrands;
           this.hasLoadedBrands = true;
           this.saveBrandsToLocalStorage();
           this.notifyBrandListeners();
@@ -633,9 +650,9 @@ class StoreService {
               list.push(normalizeCategoryItem(rawCat, list.length));
             }
           });
-          list.sort((a, b) => a.order - b.order);
-          this.cachedCategories = list;
-          this.hasFirestoreCategories = list.length > 0;
+          const uniqueCategories = this.dedupeById(list).sort((a, b) => a.order - b.order);
+          this.cachedCategories = uniqueCategories;
+          this.hasFirestoreCategories = uniqueCategories.length > 0;
           this.hasLoadedCategories = true;
           this.saveCategoriesToLocalStorage();
           this.notifyCategoryListeners();
@@ -724,8 +741,10 @@ class StoreService {
             snapshot.forEach((docSnap) => {
               list.push(docSnap.data() as Order);
             });
-            list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-            this.cachedOrders = list;
+            const uniqueOrders = this.dedupeById(list).sort(
+              (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+            );
+            this.cachedOrders = uniqueOrders;
             this.notifyOrderListeners();
           },
           (error) => {
@@ -1376,7 +1395,12 @@ class StoreService {
       );
     }
 
-    this.cachedCategories = [...existing, newCategory].sort((a, b) => a.order - b.order);
+    const baseCategories =
+      this.cachedCategories.length >= existing.length ? this.cachedCategories : existing;
+    this.cachedCategories = this.dedupeById([
+      ...baseCategories.filter((c) => c.id !== id),
+      newCategory,
+    ]).sort((a, b) => a.order - b.order);
     this.hasFirestoreCategories = true;
     this.saveCategoriesToLocalStorage();
     this.notifyCategoryListeners();
@@ -2379,7 +2403,11 @@ class StoreService {
       );
     }
 
-    this.cachedProducts = [newProduct, ...this.cachedProducts];
+    // Deduplicate against id in case Firestore's local onSnapshot already emitted this write
+    this.cachedProducts = this.dedupeById([
+      newProduct,
+      ...this.cachedProducts.filter((p) => p.id !== id),
+    ]);
     this.saveProductsToLocalStorage();
     this.notifyProductListeners();
 
@@ -2560,7 +2588,9 @@ class StoreService {
       );
     }
 
-    this.cachedProducts = this.cachedProducts.map((p) => (p.id === id ? updated : p));
+    this.cachedProducts = this.dedupeById(
+      this.cachedProducts.map((p) => (p.id === id ? updated : p))
+    );
     this.saveProductsToLocalStorage();
     this.notifyProductListeners();
 
@@ -2752,8 +2782,11 @@ class StoreService {
       updatedAt: now,
     });
 
-    // Immediate local persistence with fresh array reference
-    this.cachedOrders = [newOrder, ...this.cachedOrders];
+    // Immediate local persistence with fresh deduplicated array reference
+    this.cachedOrders = this.dedupeById([
+      newOrder,
+      ...this.cachedOrders.filter((o) => o.id !== orderId),
+    ]);
     this.saveOrdersToLocalStorage();
     this.notifyOrderListeners();
 

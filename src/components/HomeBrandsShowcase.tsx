@@ -61,33 +61,19 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
     });
   };
 
-  // Adaptive grid columns when displaying <= 6 brands cleanly without awkward voids
-  const desktopGridCols =
-    brands.length === 1
-      ? 'grid-cols-2 sm:grid-cols-2 lg:grid-cols-3'
-      : brands.length === 2
-      ? 'grid-cols-2 sm:grid-cols-2 lg:grid-cols-4'
-      : brands.length === 3
-      ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-3'
-      : brands.length === 4
-      ? 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-4'
-      : brands.length === 5
-      ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
-      : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6';
-
   return (
     <section
       aria-labelledby="home-brands-heading"
-      className="bg-gradient-to-b from-[#FFFDF9] via-[#FDF7F9] to-[#FFFDF9] border-b border-[#E8BFCB]/35 py-7 sm:py-9 lg:py-11"
+      className="bg-gradient-to-b from-[#FFFDF9] via-[#FDF7F9] to-[#FFFDF9] border-b border-[#E8BFCB]/35 py-5 sm:py-6 lg:py-7"
     >
-      <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-5 sm:space-y-6">
+      <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-3.5 sm:space-y-4">
         {/* Editorial Section Header */}
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-          <div className="space-y-1">
-            <span className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#B9788B]">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
+          <div className="space-y-0.5">
+            <span className="inline-flex items-center gap-2 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#B9788B]">
               <span
                 aria-hidden="true"
-                className="w-4 h-[1.5px] bg-[#B9788B]/60 rounded-full"
+                className="w-3.5 h-[1.5px] bg-[#B9788B]/60 rounded-full"
               />
               <span>Descubre tus favoritas</span>
               <span aria-hidden="true" className="text-[10px] font-serif">
@@ -96,7 +82,7 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
             </span>
             <h2
               id="home-brands-heading"
-              className="text-xl sm:text-2xl lg:text-[28px] font-serif-brand font-semibold text-[#382A30] leading-tight text-balance"
+              className="text-lg sm:text-xl lg:text-[22px] font-serif-brand font-semibold text-[#382A30] leading-tight text-balance"
             >
               Belleza de las marcas que amas
             </h2>
@@ -110,18 +96,18 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
                   onClick={() => scrollByAmount('left')}
                   disabled={!canScrollLeft}
                   aria-label="Ver marcas anteriores"
-                  className="w-8 h-8 rounded-full bg-white border border-[#E8BFCB]/80 hover:border-[#B9788B] text-[#382A30] disabled:opacity-35 disabled:cursor-default flex items-center justify-center transition-colors cursor-pointer"
+                  className="w-7 h-7 rounded-full bg-white border border-[#E8BFCB]/80 hover:border-[#B9788B] text-[#382A30] disabled:opacity-35 disabled:cursor-default flex items-center justify-center transition-colors cursor-pointer"
                 >
-                  <ChevronLeft className="w-4 h-4" />
+                  <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => scrollByAmount('right')}
                   disabled={!canScrollRight}
                   aria-label="Ver más marcas"
-                  className="w-8 h-8 rounded-full bg-white border border-[#E8BFCB]/80 hover:border-[#B9788B] text-[#382A30] disabled:opacity-35 disabled:cursor-default flex items-center justify-center transition-colors cursor-pointer"
+                  className="w-7 h-7 rounded-full bg-white border border-[#E8BFCB]/80 hover:border-[#B9788B] text-[#382A30] disabled:opacity-35 disabled:cursor-default flex items-center justify-center transition-colors cursor-pointer"
                 >
-                  <ChevronRight className="w-4 h-4" />
+                  <ChevronRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             )}
@@ -137,17 +123,17 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
           </div>
         </div>
 
-        {/* Adaptive Grid or Smooth Horizontal Carousel */}
+        {/* Sleek Boutique Tile Row or Smooth Horizontal Carousel */}
         {useCarousel ? (
           <div className="relative">
             <div
               ref={scrollRef}
-              className="flex items-stretch gap-3 sm:gap-4 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1"
+              className="flex items-stretch gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1"
             >
               {brands.map((brand) => (
                 <div
                   key={brand.id}
-                  className="snap-start shrink-0 w-[150px] sm:w-[178px] lg:w-[192px]"
+                  className="snap-start shrink-0 w-[138px] sm:w-[152px] lg:w-[164px]"
                 >
                   <BrandLogoCard
                     brand={brand}
@@ -160,13 +146,14 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
             </div>
           </div>
         ) : (
-          <div className={`grid ${desktopGridCols} gap-3 sm:gap-4`}>
+          <div className="grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:items-stretch sm:gap-3 lg:gap-3.5">
             {brands.map((brand) => (
               <BrandLogoCard
                 key={brand.id}
                 brand={brand}
                 onSelect={onSelectBrand}
                 variant="showcase"
+                className="sm:w-[152px] md:w-[158px] lg:w-[164px]"
               />
             ))}
           </div>

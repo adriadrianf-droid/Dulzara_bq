@@ -97,6 +97,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [validationAlert, setValidationAlert] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
@@ -178,12 +179,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   const handleFinalizeWhatsAppOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current || isSubmitting) return;
     setServerError(null);
 
     if (!validate()) {
       return;
     }
 
+    isSubmittingRef.current = true;
     setIsSubmitting(true);
 
     try {
@@ -232,6 +235,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
       }
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };

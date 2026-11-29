@@ -193,6 +193,19 @@ export default function App() {
 
   // Optional Desktop Quick-View Modal (independent from standalone /productos/:slug page)
   const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(null);
+  const [productReturnOrigin, setProductReturnOrigin] = useState<{
+    view: StoreView;
+    path: string;
+    category: string | null;
+    categorySlug: string | null;
+    subcategory: string | null;
+    subcategorySlug: string | null;
+    brandSlug: string | null;
+    isDiscountsActive: boolean;
+    searchQuery: string;
+    scrollY: number;
+    label: string;
+  } | null>(null);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [completedOrder, setCompletedOrder] = useState<{
@@ -457,6 +470,41 @@ export default function App() {
   };
 
   const handleOpenProductPage = (product: Product) => {
+    // Remember exact view, filters, and scroll position when leaving catalog/category/brand/home
+    if (activeView !== 'product-detail') {
+      const originLabel =
+        activeView === 'brand-detail' && selectedBrand
+          ? `Volver a ${selectedBrand.name}`
+          : activeSubcategory
+          ? `Volver a ${activeSubcategory}`
+          : activeCategory
+          ? `Volver a ${activeCategory}`
+          : isDiscountsActive
+          ? 'Volver a Descuentos'
+          : searchQuery.trim()
+          ? 'Volver a resultados'
+          : 'Volver al catálogo';
+
+      const currentPath =
+        typeof window !== 'undefined'
+          ? `${window.location.pathname}${window.location.search}` || '/'
+          : '/';
+
+      setProductReturnOrigin({
+        view: activeView,
+        path: currentPath,
+        category: activeCategory,
+        categorySlug: activeCategorySlug,
+        subcategory: activeSubcategory,
+        subcategorySlug: activeSubcategorySlug,
+        brandSlug: activeBrandSlug,
+        isDiscountsActive,
+        searchQuery,
+        scrollY: typeof window !== 'undefined' ? window.scrollY : 0,
+        label: originLabel,
+      });
+    }
+
     const slug = getProductSlug(product);
     setActiveView('product-detail');
     setActiveProductSlug(slug);
@@ -473,6 +521,40 @@ export default function App() {
     setQuickViewProduct(null);
     pushPath(`/productos/${slug}`, { view: 'product-detail', productSlug: slug });
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleReturnFromProduct = () => {
+    if (productReturnOrigin) {
+      const origin = productReturnOrigin;
+      setActiveView(origin.view);
+      setActiveProductSlug(null);
+      setActiveBrandSlug(origin.brandSlug);
+      setActiveCategory(origin.category);
+      setActiveCategorySlug(origin.categorySlug);
+      setActiveSubcategory(origin.subcategory);
+      setActiveSubcategorySlug(origin.subcategorySlug);
+      setIsDiscountsActive(origin.isDiscountsActive);
+      setSearchQuery(origin.searchQuery);
+      setQuickViewProduct(null);
+      pushPath(origin.path, { view: origin.view });
+      const targetScrollY = origin.scrollY;
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          window.scrollTo({ top: targetScrollY, behavior: 'auto' });
+        });
+      });
+      return;
+    }
+
+    // Fallback for direct links: return to the product's own category if available
+    if (activeProduct?.category) {
+      handleSelectCategory(activeProduct.category, activeProduct.subcategory || null, {
+        scrollTop: true,
+      });
+      return;
+    }
+
+    handleNavigateCatalog('');
   };
 
   // Real-time synchronization with Firestore
@@ -1544,6 +1626,9 @@ export default function App() {
               onQuickView={setQuickViewProduct}
               onNavigateHome={handleNavigateHome}
               onNavigateCatalog={() => handleNavigateCatalog('')}
+              onNavigateBack={handleReturnFromProduct}
+              backLabel={productReturnOrigin?.label}
+              backHref={productReturnOrigin?.path}
               onNavigateCategories={handleNavigateCategories}
               onNavigateCategory={(cat, sub) =>
                 handleSelectCategory(cat, sub || null, { scrollTop: true })
@@ -1684,24 +1769,6 @@ export default function App() {
             </button>
           </div>
         )}
-
-      {/* Floating WhatsApp Quick Consultation Button (compact, non-obstructive, lifted above mobile Quick-Bag bar) */}
-      {!isCartOpen && !isCheckoutOpen && !quickViewProduct && !completedOrder && (
-        <div
-          className={`fixed right-3 sm:right-5 sm:bottom-5 z-30 transition-all duration-200 ${
-            cartCount > 0 ? 'bottom-[74px]' : 'bottom-3.5'
-          }`}
-        >
-          <button
-            onClick={handleOpenWhatsAppAdvice}
-            aria-label="Contactar por WhatsApp"
-            className="flex items-center justify-center gap-2 w-10 h-10 sm:w-auto sm:h-auto sm:px-3.5 sm:py-2.5 bg-[#25D366]/95 hover:bg-[#20ba5a] text-white rounded-full shadow-md hover:shadow-lg transition-all active:scale-95 text-xs font-semibold cursor-pointer"
-          >
-            <MessageCircle className="w-4.5 h-4.5 sm:w-5 sm:h-5 fill-white text-[#25D366] shrink-0" />
-            <span className="hidden sm:inline">¿Dudas? Escríbenos</span>
-          </button>
-        </div>
-      )}
 
       {/* Footer */}
       <Footer

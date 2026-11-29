@@ -312,6 +312,7 @@ export const AdminBrandsTab: React.FC<AdminBrandsTabProps> = ({
 
   const handleSaveBrand = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingBrand) return;
     setBrandFormError(null);
 
     if (!brandFormName.trim()) {
@@ -352,7 +353,7 @@ export const AdminBrandsTab: React.FC<AdminBrandsTabProps> = ({
   };
 
   const handleConfirmDeleteBrand = async () => {
-    if (!brandToDelete) return;
+    if (!brandToDelete || isDeletingBrand) return;
     setIsDeletingBrand(true);
     try {
       const { brand } = brandToDelete;
