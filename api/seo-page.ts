@@ -153,6 +153,10 @@ function safeJsonLd(data: unknown): string {
   return JSON.stringify(data).replace(/</g, '\\u003c');
 }
 
+function isSafeHttpUrl(url: string | undefined | null): url is string {
+  return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
+}
+
 function formatCOP(amount: number): string {
   try {
     return new Intl.NumberFormat('es-CO', {
@@ -373,9 +377,9 @@ function buildProductSchema(
       : undefined;
 
   const images: string[] = [];
-  if (product.imageUrl.startsWith('http')) images.push(product.imageUrl);
+  if (isSafeHttpUrl(product.imageUrl)) images.push(product.imageUrl);
   for (const extra of product.galleryImages) {
-    if (extra.startsWith('http') && !images.includes(extra)) {
+    if (isSafeHttpUrl(extra) && !images.includes(extra)) {
       images.push(extra);
     }
   }
@@ -921,7 +925,7 @@ export default async function handler(
         title,
         description,
         canonicalUrl,
-        ogImage: matchedDynCat?.imageUrl?.startsWith('http')
+        ogImage: isSafeHttpUrl(matchedDynCat?.imageUrl)
           ? matchedDynCat.imageUrl
           : DEFAULT_OG_IMAGE,
         robots: defaultRobots,
@@ -999,7 +1003,7 @@ export default async function handler(
       title,
       description,
       canonicalUrl,
-      ogImage: matchedDynCat?.imageUrl?.startsWith('http')
+      ogImage: isSafeHttpUrl(matchedDynCat?.imageUrl)
         ? matchedDynCat.imageUrl
         : DEFAULT_OG_IMAGE,
       robots: defaultRobots,
@@ -1133,7 +1137,7 @@ export default async function handler(
       : `Compra productos originales de ${brand.name} en Dulzara. Maquillaje y cuidado personal con domicilios rápidos en Barranquilla y Soledad y pedido fácil por WhatsApp.`;
     const description =
       rawDesc.length > 158 ? `${rawDesc.slice(0, 155).trim()}...` : rawDesc;
-    const ogImage = brand.logoUrl.startsWith('http') ? brand.logoUrl : DEFAULT_OG_IMAGE;
+    const ogImage = isSafeHttpUrl(brand.logoUrl) ? brand.logoUrl : DEFAULT_OG_IMAGE;
 
     const brandProducts = availableProducts.filter(
       (p) => p.isRecognizedBrand && p.brandId === brand.id
@@ -1150,7 +1154,7 @@ export default async function handler(
         name: brand.name,
         url: canonicalUrl,
         ...(brand.description ? { description: brand.description } : {}),
-        ...(brand.logoUrl.startsWith('http') ? { logo: brand.logoUrl } : {}),
+        ...(isSafeHttpUrl(brand.logoUrl) ? { logo: brand.logoUrl } : {}),
       },
       {
         '@type': 'CollectionPage',
@@ -1258,7 +1262,7 @@ export default async function handler(
         : product.description || product.shortDescription || title;
     const description =
       rawDesc.length > 158 ? `${rawDesc.slice(0, 155).trim()}...` : rawDesc;
-    const ogImage = product.imageUrl.startsWith('http')
+    const ogImage = isSafeHttpUrl(product.imageUrl)
       ? product.imageUrl
       : DEFAULT_OG_IMAGE;
 

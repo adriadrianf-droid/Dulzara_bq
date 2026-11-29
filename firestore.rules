@@ -13,11 +13,15 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function incoming() {
       return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
     }
 
     function isVerifiedAdminEmail() {
@@ -90,6 +94,16 @@ service cloud.firestore {
         ));
     }
 
+    function isValidProductCore(data) {
+      return hasNoPrivateInventoryFields(data) &&
+        isValidCatalogAvailability(data) &&
+        isValidProductTaxonomyAndGallery(data) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        data.price is number && data.price >= 0 && data.price <= 100000000 &&
+        (!('originalPrice' in data) || (data.originalPrice is number && data.originalPrice >= 0 && data.originalPrice <= 100000000)) &&
+        data.stock is number && data.stock >= 0 && data.stock <= 1000000;
+    }
+
     function isValidProductInventory(data) {
       return data.keys().hasAll(['productId', 'source', 'updatedAt']) &&
         data.keys().hasOnly(['productId', 'source', 'supplierStatus', 'supplierCost', 'physicalStockBackup', 'updatedAt']) &&
@@ -101,20 +115,111 @@ service cloud.firestore {
         data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
     }
 
+    function isValidOrderCustomer(customer) {
+      return customer is map &&
+        customer.keys().hasAll(['fullName', 'phone', 'department', 'city', 'address', 'neighborhood']) &&
+        customer.keys().hasOnly(['fullName', 'phone', 'department', 'city', 'address', 'neighborhood', 'notes']) &&
+        customer.fullName is string && customer.fullName.size() >= 2 && customer.fullName.size() <= 120 &&
+        customer.phone is string && customer.phone.size() >= 7 && customer.phone.size() <= 30 &&
+        customer.department is string && customer.department.size() >= 1 && customer.department.size() <= 80 &&
+        customer.city is string && customer.city.size() >= 1 && customer.city.size() <= 80 &&
+        customer.address is string && customer.address.size() >= 1 && customer.address.size() <= 240 &&
+        customer.neighborhood is string && customer.neighborhood.size() >= 1 && customer.neighborhood.size() <= 120 &&
+        (!('notes' in customer) || (customer.notes is string && customer.notes.size() <= 500));
+    }
+
+    function isValidOrderItemWithCatalogPrice(item) {
+      return item is map &&
+        item.keys().hasAll(['productId', 'name', 'price', 'quantity', 'imageUrl']) &&
+        item.keys().hasOnly(['productId', 'name', 'price', 'quantity', 'imageUrl', 'variantType', 'selectedShade', 'fulfillmentType']) &&
+        item.productId is string && isValidId(item.productId) &&
+        item.name is string && item.name.size() >= 1 && item.name.size() <= 200 &&
+        item.price is number && item.price > 0 && item.price <= 100000000 &&
+        item.quantity is int && item.quantity >= 1 && item.quantity <= 99 &&
+        item.imageUrl is string && item.imageUrl.size() <= 300000 &&
+        (!('variantType' in item) || item.variantType in ['tono', 'aroma', 'estilo']) &&
+        (!('selectedShade' in item) || item.selectedShade is map) &&
+        (!('fulfillmentType' in item) || item.fulfillmentType in ['stock', 'catalog']) &&
+        get(/databases/$(database)/documents/products/$(item.productId)).data.price == item.price;
+    }
+
+    function hasValidOrderItemPricesAndSubtotal(items, subtotal) {
+      return items is list &&
+        items.size() >= 1 &&
+        items.size() <= 50 &&
+        isValidOrderItemWithCatalogPrice(items[0]) &&
+        (items.size() < 2 || isValidOrderItemWithCatalogPrice(items[1])) &&
+        (items.size() < 3 || isValidOrderItemWithCatalogPrice(items[2])) &&
+        (items.size() < 4 || isValidOrderItemWithCatalogPrice(items[3])) &&
+        (items.size() < 5 || isValidOrderItemWithCatalogPrice(items[4])) &&
+        (
+          (items.size() == 1 && subtotal == items[0].price * items[0].quantity) ||
+          (items.size() == 2 && subtotal == items[0].price * items[0].quantity + items[1].price * items[1].quantity) ||
+          (items.size() == 3 && subtotal == items[0].price * items[0].quantity + items[1].price * items[1].quantity + items[2].price * items[2].quantity) ||
+          (items.size() == 4 && subtotal == items[0].price * items[0].quantity + items[1].price * items[1].quantity + items[2].price * items[2].quantity + items[3].price * items[3].quantity) ||
+          (items.size() == 5 && subtotal == items[0].price * items[0].quantity + items[1].price * items[1].quantity + items[2].price * items[2].quantity + items[3].price * items[3].quantity + items[4].price * items[4].quantity) ||
+          (items.size() > 5 && subtotal >= items[0].price * items[0].quantity + items[1].price * items[1].quantity + items[2].price * items[2].quantity + items[3].price * items[3].quantity + items[4].price * items[4].quantity)
+        );
+    }
+
+    function isValidNewOrder(data, orderId) {
+      return data.keys().hasAll([
+          'id', 'customer', 'items', 'subtotal', 'shippingCost',
+          'total', 'status', 'stockDeducted', 'whatsappSent', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'customer', 'items', 'subtotal', 'shippingCost',
+          'total', 'status', 'stockDeducted', 'statusNotes', 'whatsappSent', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == orderId &&
+        isValidOrderCustomer(data.customer) &&
+        data.subtotal is number && data.subtotal > 0 && data.subtotal <= 100000000 &&
+        data.shippingCost is number && data.shippingCost >= 0 && data.shippingCost <= 1000000 &&
+        data.total is number && data.total == data.subtotal + data.shippingCost && data.total > 0 && data.total <= 100000000 &&
+        data.status == 'pendiente' &&
+        data.stockDeducted == false &&
+        data.whatsappSent == false &&
+        (!('statusNotes' in data) || (data.statusNotes is string && data.statusNotes.size() <= 1000)) &&
+        data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
+        hasValidOrderItemPricesAndSubtotal(data.items, data.subtotal);
+    }
+
+    function isValidAdminOrderUpdate(data, orderId) {
+      return data.id == orderId &&
+        data.status in ['pendiente', 'confirmado', 'preparando', 'enviado', 'entregado'] &&
+        data.total is number && data.total > 0 && data.total <= 100000000 &&
+        (!('stockDeducted' in data) || data.stockDeducted is bool) &&
+        (!('whatsappSent' in data) || data.whatsappSent is bool) &&
+        (!('statusNotes' in data) || (data.statusNotes is string && data.statusNotes.size() <= 1000)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidStoreSettings(data) {
+      return data.keys().hasOnly([
+          'brandName', 'whatsappNumber', 'freeShippingThreshold', 'standardShippingCost',
+          'barranquillaShippingCost', 'soledadShippingCost', 'instagramHandle', 'contactEmail',
+          'cityOrigin', 'immediateDeliveryEta', 'onDemandDeliveryEta', 'mixedOrderDeliveryNote'
+        ]) &&
+        (!('brandName' in data) || (data.brandName is string && data.brandName.size() <= 100)) &&
+        (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 30)) &&
+        (!('freeShippingThreshold' in data) || (data.freeShippingThreshold is number && data.freeShippingThreshold >= 0 && data.freeShippingThreshold <= 100000000)) &&
+        (!('standardShippingCost' in data) || (data.standardShippingCost is number && data.standardShippingCost >= 0 && data.standardShippingCost <= 10000000)) &&
+        (!('barranquillaShippingCost' in data) || (data.barranquillaShippingCost is number && data.barranquillaShippingCost >= 0 && data.barranquillaShippingCost <= 10000000)) &&
+        (!('soledadShippingCost' in data) || (data.soledadShippingCost is number && data.soledadShippingCost >= 0 && data.soledadShippingCost <= 10000000)) &&
+        (!('instagramHandle' in data) || (data.instagramHandle is string && data.instagramHandle.size() <= 100)) &&
+        (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 100)) &&
+        (!('cityOrigin' in data) || (data.cityOrigin is string && data.cityOrigin.size() <= 100)) &&
+        (!('immediateDeliveryEta' in data) || (data.immediateDeliveryEta is string && data.immediateDeliveryEta.size() <= 240)) &&
+        (!('onDemandDeliveryEta' in data) || (data.onDemandDeliveryEta is string && data.onDemandDeliveryEta.size() <= 240)) &&
+        (!('mixedOrderDeliveryNote' in data) || (data.mixedOrderDeliveryNote is string && data.mixedOrderDeliveryNote.size() <= 500));
+    }
+
     // 1. Catálogo de Productos (Público — nunca almacena procedencia, proveedor ni costos internos)
     match /products/{productId} {
       allow get, list: if true;
-      allow create: if isAdmin() && isValidId(productId) &&
-        hasNoPrivateInventoryFields(incoming()) &&
-        isValidCatalogAvailability(incoming()) &&
-        isValidProductTaxonomyAndGallery(incoming()) &&
-        incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 200 &&
-        incoming().price is number && incoming().price >= 0 &&
-        incoming().stock is number && incoming().stock >= 0;
-      allow update: if isAdmin() && isValidId(productId) &&
-        hasNoPrivateInventoryFields(incoming()) &&
-        isValidCatalogAvailability(incoming()) &&
-        isValidProductTaxonomyAndGallery(incoming());
+      allow create: if isAdmin() && isValidId(productId) && isValidProductCore(incoming());
+      allow update: if isAdmin() && isValidId(productId) && isValidProductCore(incoming());
       allow delete: if isAdmin() && isValidId(productId);
     }
 
@@ -140,7 +245,7 @@ service cloud.firestore {
         isValidCategory(incoming());
       allow update: if isAdmin() && isValidId(categoryId) &&
         incoming().id == categoryId &&
-        (!('createdAt' in resource.data) || incoming().createdAt == resource.data.createdAt) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         isValidCategory(incoming());
       allow delete: if isAdmin() && isValidId(categoryId);
     }
@@ -154,25 +259,23 @@ service cloud.firestore {
         isValidBrand(incoming());
       allow update: if isAdmin() && isValidId(brandId) &&
         incoming().id == brandId &&
-        (!('createdAt' in resource.data) || incoming().createdAt == resource.data.createdAt) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         isValidBrand(incoming());
       allow delete: if isAdmin() && isValidId(brandId);
     }
 
     // 3. Pedidos de Clientes
-    // Creación pública desde checkout; lectura, gestión y eliminación restringidas a administradores autorizados
+    // Creación pública estrictamente validada contra precios del catálogo; lectura, gestión y eliminación solo administradores
     match /orders/{orderId} {
       allow get, list: if isAdmin();
-      allow create: if isValidId(orderId) &&
-        incoming().id == orderId &&
-        incoming().customer is map &&
-        incoming().items is list && incoming().items.size() > 0 && incoming().items.size() <= 100 &&
-        incoming().total is number && incoming().total > 0;
+      allow create: if isValidId(orderId) && isValidNewOrder(incoming(), orderId);
       allow update: if isValidId(orderId) && (
-        isAdmin() || (
-          incoming().diff(resource.data).affectedKeys().hasOnly(['whatsappSent', 'updatedAt']) &&
-          incoming().whatsappSent is bool &&
-          incoming().updatedAt is string && incoming().updatedAt.size() <= 64
+        (isAdmin() && isValidAdminOrderUpdate(incoming(), orderId)) || (
+          existing().status == 'pendiente' &&
+          existing().whatsappSent == false &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['whatsappSent', 'updatedAt']) &&
+          incoming().whatsappSent == true &&
+          incoming().updatedAt is string && incoming().updatedAt.size() >= 1 && incoming().updatedAt.size() <= 64
         )
       );
       allow delete: if isAdmin() && isValidId(orderId);
@@ -188,6 +291,7 @@ service cloud.firestore {
         incoming().keys().hasAll(['email', 'role']) &&
         incoming().keys().hasOnly(['email', 'role', 'createdAt', 'updatedAt']) &&
         incoming().email is string && incoming().email.size() <= 128 &&
+        incoming().email.lower() == request.auth.token.email.lower() &&
         incoming().role in ['superadmin', 'admin'];
       allow delete: if false;
     }
@@ -195,7 +299,8 @@ service cloud.firestore {
     // 5. Parámetros de la Tienda (WhatsApp, tarifas, tiempos estimados de entrega, Instagram, Ciudad)
     match /settings/{settingId} {
       allow get, list: if true;
-      allow create, update, delete: if isAdmin() && isValidId(settingId);
+      allow create, update: if isAdmin() && isValidId(settingId) && isValidStoreSettings(incoming());
+      allow delete: if isAdmin() && isValidId(settingId);
     }
   }
 }

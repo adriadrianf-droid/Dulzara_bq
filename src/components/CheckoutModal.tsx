@@ -221,7 +221,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
       // Try opening WhatsApp in a new tab/app immediately
       try {
-        window.open(whatsappUrl, '_blank');
+        window.open(whatsappUrl, '_blank', 'noopener,noreferrer');
       } catch (e) {
         console.warn('Popup notice (will be accessible via confirmation modal):', e);
       }

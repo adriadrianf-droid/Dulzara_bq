@@ -95,10 +95,6 @@ class AuthService {
     return this.currentUser;
   }
 
-  hasActiveFirebaseSession(): boolean {
-    return Boolean(auth.currentUser && this.currentUser);
-  }
-
   async checkIsAdmin(user: User): Promise<boolean> {
     if (!user.email) return false;
     if (isSuperAdminEmail(user.email) && user.emailVerified) {

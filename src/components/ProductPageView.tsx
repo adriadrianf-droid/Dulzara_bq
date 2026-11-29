@@ -50,7 +50,11 @@ interface ProductPageViewProps {
   customerProducts: Product[];
   inCartProductIds: Set<string>;
   settings: StoreSettings;
-  onAddToCart: (product: Product, quantity: number, selectedShade?: SelectedShade) => void;
+  onAddToCart: (
+    product: Product,
+    quantity: number,
+    selectedShade?: SelectedShade
+  ) => { addedQuantity: number; totalInCart: number; maxStock: number; hitLimit: boolean } | void;
   onOpenProduct: (product: Product) => void;
   onQuickView: (product: Product) => void;
   onNavigateHome: () => void;
@@ -86,16 +90,28 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
 }) => {
   const [quantity, setQuantity] = useState(1);
   const [justAdded, setJustAdded] = useState(false);
+  const [addedBurstKey, setAddedBurstKey] = useState(0);
+  const [addedBurstTaps, setAddedBurstTaps] = useState(0);
+  const [addedBurstUnits, setAddedBurstUnits] = useState(0);
+  const [stockLimitFeedback, setStockLimitFeedback] = useState<{
+    maxStock: number;
+    message: string;
+    buttonLabel: string;
+  } | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
   const [selectedShade, setSelectedShade] = useState<ProductShade | null>(null);
   const [activePhotoIndex, setActivePhotoIndex] = useState(0);
   const lastProductIdRef = useRef<string | null>(null);
   const addedTimerRef = useRef<number | null>(null);
+  const resetBurstTimerRef = useRef<number | null>(null);
+  const stockNoticeTimerRef = useRef<number | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (addedTimerRef.current !== null) window.clearTimeout(addedTimerRef.current);
+      if (resetBurstTimerRef.current !== null) window.clearTimeout(resetBurstTimerRef.current);
+      if (stockNoticeTimerRef.current !== null) window.clearTimeout(stockNoticeTimerRef.current);
       if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
     };
   }, []);
@@ -112,6 +128,9 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     if (isNewProduct) {
       setQuantity(1);
       setJustAdded(false);
+      setAddedBurstTaps(0);
+      setAddedBurstUnits(0);
+      setStockLimitFeedback(null);
       setLinkCopied(false);
       setActivePhotoIndex(0);
     }
@@ -257,6 +276,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     options?: { syncGallery?: boolean }
   ) => {
     setSelectedShade(shade);
+    setStockLimitFeedback(null);
     if (options?.syncGallery !== false && shade.imageUrl?.trim()) {
       const trimmed = shade.imageUrl.trim();
       const idx = gallerySlides.findIndex(
@@ -288,12 +308,72 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
           }
         : undefined;
 
-    onAddToCart(product, quantity, shadePayload);
+    const result = onAddToCart(product, quantity, shadePayload);
     if (addedTimerRef.current !== null) window.clearTimeout(addedTimerRef.current);
+    if (resetBurstTimerRef.current !== null) window.clearTimeout(resetBurstTimerRef.current);
+    if (stockNoticeTimerRef.current !== null) window.clearTimeout(stockNoticeTimerRef.current);
+
+    setAddedBurstKey((prev) => prev + 1);
+
+    if (result && result.hitLimit) {
+      const maxS = result.maxStock;
+      setStockLimitFeedback({
+        maxStock: maxS,
+        buttonLabel: maxS === 1 ? '¡Tienes la última!' : '¡Son todas tuyas!',
+        message:
+          maxS === 1
+            ? '¡Qué buen ojo! Ya te llevaste la última joyita disponible en tu bolsa — nadie te la gana.'
+            : `¡Te robaste el show! Ya tienes las ${maxS} unidades disponibles en tu bolsa — no quedó ni una más.`,
+      });
+      setJustAdded(true);
+      addedTimerRef.current = window.setTimeout(() => {
+        setJustAdded(false);
+        addedTimerRef.current = null;
+        resetBurstTimerRef.current = window.setTimeout(() => {
+          setAddedBurstTaps(0);
+          setAddedBurstUnits(0);
+          resetBurstTimerRef.current = null;
+        }, 520);
+      }, 2400);
+      stockNoticeTimerRef.current = window.setTimeout(() => {
+        setStockLimitFeedback(null);
+        stockNoticeTimerRef.current = null;
+      }, 3600);
+      return;
+    }
+
+    const actuallyAdded = result ? result.addedQuantity : quantity;
+    const wasPartialLimit = Boolean(result && result.addedQuantity < quantity);
+
+    if (wasPartialLimit && result) {
+      setStockLimitFeedback({
+        maxStock: result.maxStock,
+        buttonLabel: result.maxStock === 1 ? '¡Tienes la última!' : '¡Son todas tuyas!',
+        message:
+          result.addedQuantity === 1
+            ? '¡Justo a tiempo! Te guardamos la última unidad que nos quedaba — ya está todita en tu bolsa.'
+            : `¡Justo a tiempo! Te guardamos las últimas ${result.addedQuantity} que quedaban (${result.totalInCart} en tu bolsa).`,
+      });
+      stockNoticeTimerRef.current = window.setTimeout(() => {
+        setStockLimitFeedback(null);
+        stockNoticeTimerRef.current = null;
+      }, 3600);
+    } else {
+      setStockLimitFeedback(null);
+    }
+
+    setAddedBurstTaps((prev) => (justAdded ? prev + 1 : 1));
+    setAddedBurstUnits((prev) => (justAdded ? prev + actuallyAdded : actuallyAdded));
     setJustAdded(true);
+
     addedTimerRef.current = window.setTimeout(() => {
       setJustAdded(false);
       addedTimerRef.current = null;
+      resetBurstTimerRef.current = window.setTimeout(() => {
+        setAddedBurstTaps(0);
+        setAddedBurstUnits(0);
+        resetBurstTimerRef.current = null;
+      }, 520);
     }, 2000);
   };
 
@@ -337,12 +417,12 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     const shadeText =
       hasShades && selectedShade ? ` (${variantLabel}: ${selectedShade.name})` : '';
     const msg = `¡Hola Dulzara! Me interesa el producto: *${product.name}*${shadeText} con precio de ${formatCOP(product.price)}.\nEnlace: ${productDirectUrl}\n¿Tienen disponibilidad y me pueden dar más información?`;
-    window.open(createWhatsAppUrl(settings.whatsappNumber, msg), '_blank');
+    window.open(createWhatsAppUrl(settings.whatsappNumber, msg), '_blank', 'noopener,noreferrer');
   };
 
   const handleShadeAdvisoryWhatsApp = () => {
     const msg = `¡Hola Dulzara! Quiero comprar el producto *${product.name}* (${productDirectUrl}) pero tengo dudas sobre cuál tono elegir, ¿me podrían asesorar?`;
-    window.open(createWhatsAppUrl(settings.whatsappNumber, msg), '_blank');
+    window.open(createWhatsAppUrl(settings.whatsappNumber, msg), '_blank', 'noopener,noreferrer');
   };
 
   const resolvedBackHandler =
@@ -632,51 +712,151 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                 type="button"
                 onClick={handleAdd}
                 disabled={isOutOfStock}
-                className={`group/buy relative overflow-hidden flex-1 min-w-0 py-3.5 px-4 sm:px-6 rounded-full font-bold text-sm sm:text-[15px] tracking-[0.01em] transition-all duration-250 flex items-center justify-center gap-2 cursor-pointer ${
+                className={`group/buy relative overflow-hidden flex-1 min-w-0 py-3.5 px-3.5 sm:px-5 rounded-full font-bold text-[13.5px] sm:text-[15px] tracking-[0.01em] transition-[transform,border-color,box-shadow] duration-500 ease-out flex items-center justify-center cursor-pointer ${
                   isOutOfStock
-                    ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                    ? 'bg-slate-100 text-slate-400 border border-transparent cursor-not-allowed'
                     : justAdded
-                    ? 'bg-emerald-700 text-white shadow-[0_10px_24px_-8px_rgba(4,120,87,0.55)]'
-                    : 'bg-gradient-to-r from-[#B76E84] via-[#A3576E] to-[#B87086] hover:from-[#A85F75] hover:via-[#944A61] hover:to-[#A85F75] text-white border border-white/25 hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.985] animate-dulzara-cta-halo'
+                    ? 'bg-gradient-to-r from-[#B76E84] via-[#A3576E] to-[#B87086] border border-[#D596A8] shadow-[0_8px_22px_-6px_rgba(185,120,139,0.38)] active:scale-[0.975]'
+                    : 'bg-gradient-to-r from-[#B76E84] via-[#A3576E] to-[#B87086] hover:from-[#A85F75] hover:via-[#944A61] hover:to-[#A85F75] border border-white/25 hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.985] animate-dulzara-cta-halo'
                 }`}
               >
-                {!isOutOfStock && !justAdded && (
+                {/* Smoothly crossfaded Blush-Pearl confirmation surface (avoids abrupt CSS gradient swap) */}
+                {!isOutOfStock && (
                   <span
                     aria-hidden="true"
+                    className={`pointer-events-none absolute inset-0 rounded-full bg-gradient-to-r from-[#FCECEF] via-[#FFF6F8] to-[#F9E3E9] transition-opacity duration-500 ease-out ${
+                      justAdded ? 'opacity-100' : 'opacity-0'
+                    }`}
+                  />
+                )}
+
+                {/* Fresh luminous pearl sweep re-triggered on every tap (including repeated adds) */}
+                {!isOutOfStock && justAdded && addedBurstKey > 0 && (
+                  <span
+                    key={`sweep-${addedBurstKey}`}
+                    aria-hidden="true"
                     className="pointer-events-none absolute inset-0 rounded-full overflow-hidden"
+                  >
+                    <span className="absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/80 to-transparent animate-dulzara-added-sweep" />
+                  </span>
+                )}
+
+                {!isOutOfStock && (
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-0 rounded-full overflow-hidden transition-opacity duration-300 ${
+                      justAdded ? 'opacity-0' : 'opacity-100'
+                    }`}
                   >
                     <span className="absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/30 to-transparent animate-dulzara-cta-sheen" />
                   </span>
                 )}
 
-                {justAdded ? (
-                  <>
-                    <Check className="relative w-4.5 h-4.5 stroke-[2.5] shrink-0" />
-                    <span className="relative truncate">¡Agregado a tu bolsa!</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="relative w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-white/18 flex items-center justify-center shrink-0">
-                      <ShoppingBag
-                        className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${
-                          !isOutOfStock ? 'animate-dulzara-bag-tilt' : ''
-                        }`}
-                      />
+                {/* Default CTA Content (stays in flow for zero layout shift, smoothly crossfades) */}
+                <span
+                  aria-hidden={justAdded}
+                  className={`relative z-10 flex items-center justify-center gap-2 transition-all duration-400 ease-out ${
+                    isOutOfStock ? 'text-slate-400' : 'text-white'
+                  } ${
+                    justAdded
+                      ? 'opacity-0 -translate-y-1 scale-[0.97] pointer-events-none'
+                      : 'opacity-100 translate-y-0 scale-100'
+                  }`}
+                >
+                  <span className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-white/18 flex items-center justify-center shrink-0">
+                    <ShoppingBag
+                      className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${
+                        !isOutOfStock ? 'animate-dulzara-bag-tilt' : ''
+                      }`}
+                    />
+                  </span>
+                  <span className="whitespace-nowrap leading-snug">
+                    {isOutOfStock ? 'Agotado' : 'Agregar a la bolsa'}
+                  </span>
+                  {!isOutOfStock && (
+                    <span className="hidden sm:inline-flex items-center pl-2 ml-0.5 border-l border-white/30 text-sm font-bold tabular-nums shrink-0">
+                      {formatCOP(product.price * quantity)}
                     </span>
-                    <span className="relative truncate">
-                      {isOutOfStock
-                        ? 'Temporalmente agotado'
-                        : 'Agregar a la bolsa'}
-                    </span>
-                    {!isOutOfStock && (
-                      <span className="relative hidden sm:inline-flex items-center pl-2 ml-0.5 border-l border-white/30 text-sm font-bold tabular-nums shrink-0">
-                        {formatCOP(product.price * quantity)}
+                  )}
+                </span>
+
+                {/* Added Confirmation / Playful Stock-Limit Content */}
+                {!isOutOfStock && (
+                  <span
+                    aria-hidden={!justAdded}
+                    className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 px-3 transition-all duration-400 ease-out ${
+                      justAdded
+                        ? 'opacity-100 translate-y-0 scale-100'
+                        : 'opacity-0 translate-y-1 scale-[0.97]'
+                    }`}
+                  >
+                    {stockLimitFeedback ? (
+                      <span
+                        key={`limit-${addedBurstKey}`}
+                        className="flex items-center justify-center gap-2 animate-dulzara-wink"
+                      >
+                        <span className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-gradient-to-br from-[#D99BB0] to-[#B9788B] text-white flex items-center justify-center shrink-0 shadow-[0_3px_10px_-2px_rgba(185,120,139,0.45)]">
+                          <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                        </span>
+                        <span className="whitespace-nowrap leading-snug text-[#7D374E]">
+                          {stockLimitFeedback.buttonLabel}
+                        </span>
                       </span>
+                    ) : (
+                      <>
+                        <span
+                          key={`check-${addedBurstKey}`}
+                          className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-gradient-to-br from-[#C68095] to-[#A45870] text-white flex items-center justify-center shrink-0 shadow-[0_3px_10px_-2px_rgba(164,88,112,0.5)] ${
+                            addedBurstKey > 0 ? 'animate-dulzara-check-pop' : ''
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.8]" />
+                        </span>
+                        <span className="whitespace-nowrap leading-snug text-[#7D374E]">
+                          ¡En tu bolsa!
+                        </span>
+                        {addedBurstTaps >= 2 ? (
+                          <span
+                            key={`count-${addedBurstKey}`}
+                            className="inline-flex items-center justify-center px-2 py-0.5 rounded-full bg-[#B9788B] text-white text-[11px] font-bold tabular-nums leading-none shadow-2xs shrink-0 animate-dulzara-count-pop"
+                          >
+                            +{addedBurstUnits}
+                          </span>
+                        ) : (
+                          <span
+                            key={`star-${addedBurstKey}`}
+                            aria-hidden="true"
+                            className={`font-serif text-xs leading-none text-[#B9788B] shrink-0 ${
+                              addedBurstKey > 0 ? 'animate-dulzara-check-pop' : ''
+                            }`}
+                          >
+                            ✦
+                          </span>
+                        )}
+                      </>
                     )}
-                  </>
+                  </span>
                 )}
               </button>
             </div>
+
+            {/* Playful Dulzara stock-limit whisper (warm, flattering, never harsh) */}
+            {stockLimitFeedback && (
+              <div
+                key={`limit-note-${addedBurstKey}`}
+                role="status"
+                aria-live="polite"
+                className="flex items-start gap-2 rounded-2xl bg-[#FFF6F9] border border-[#E8BFCB]/85 px-3 py-2 text-[11.5px] leading-snug text-[#6E3648] animate-dulzara-pop"
+              >
+                <span
+                  aria-hidden="true"
+                  className="font-serif text-xs text-[#B9788B] mt-0.5 shrink-0"
+                >
+                  ✦
+                </span>
+                <span>{stockLimitFeedback.message}</span>
+              </div>
+            )}
 
             {/* Quiet Secondary Row: WhatsApp Shade Help + Share Actions (below the Buy CTA) */}
             <div className="pt-2.5 border-t border-[#F7E5E9] flex flex-wrap items-center justify-between gap-2 text-xs">

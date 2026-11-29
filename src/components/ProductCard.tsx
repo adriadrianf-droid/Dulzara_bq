@@ -13,7 +13,10 @@ import { SwatchCircle } from './SwatchCircle';
 interface ProductCardProps {
   product: Product;
   brandName?: string;
-  onAddToCart: (product: Product, selectedShade?: SelectedShade) => void;
+  onAddToCart: (
+    product: Product,
+    selectedShade?: SelectedShade
+  ) => { addedQuantity: number; totalInCart: number; maxStock: number; hitLimit: boolean } | void;
   onQuickView: (product: Product) => void;
   onOpenProduct?: (product: Product) => void;
   isItemInCart?: boolean;
@@ -36,6 +39,9 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
   const [showQuickSelect, setShowQuickSelect] = useState(false);
   const [quickSelectIntent, setQuickSelectIntent] = useState<'select' | 'add'>('select');
   const [isJustAdded, setIsJustAdded] = useState(false);
+  const [addedPulseKey, setAddedPulseKey] = useState(0);
+  const [addedBurstCount, setAddedBurstCount] = useState(0);
+  const [limitWinkKey, setLimitWinkKey] = useState(0);
   const addedTimerRef = useRef<number | null>(null);
 
   // Keep selectedShade synchronized if product shades are updated in real time
@@ -62,15 +68,18 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
     (selectedShade?.imageUrl?.trim() ? selectedShade.imageUrl : null) ||
     product.imageUrl;
 
-  const triggerAddedFeedback = () => {
+  const triggerAddedFeedback = (addedQty = 1) => {
     if (addedTimerRef.current !== null) {
       window.clearTimeout(addedTimerRef.current);
     }
+    setAddedPulseKey((prev) => prev + 1);
+    setAddedBurstCount((prev) => (isJustAdded ? prev + addedQty : addedQty));
     setIsJustAdded(true);
     addedTimerRef.current = window.setTimeout(() => {
       setIsJustAdded(false);
+      setAddedBurstCount(0);
       addedTimerRef.current = null;
-    }, 1300);
+    }, 1600);
   };
 
   const handleQuickSelectPick = (
@@ -83,13 +92,17 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
     setHoveredShade(null);
     setShowQuickSelect(false);
     if (quickSelectIntent === 'add') {
-      onAddToCart(product, {
+      const result = onAddToCart(product, {
         id: shade.id,
         name: shade.name,
         colorHex: shade.colorHex,
         finish: shade.finish,
       });
-      triggerAddedFeedback();
+      if (!result || !result.hitLimit) {
+        triggerAddedFeedback(result ? result.addedQuantity : 1);
+      } else {
+        setLimitWinkKey((prev) => prev + 1);
+      }
     }
   };
 
@@ -108,18 +121,26 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
         setShowQuickSelect(true);
         return;
       }
-      onAddToCart(product, {
+      const result = onAddToCart(product, {
         id: selectedShade.id,
         name: selectedShade.name,
         colorHex: selectedShade.colorHex,
         finish: selectedShade.finish,
       });
-      triggerAddedFeedback();
+      if (!result || !result.hitLimit) {
+        triggerAddedFeedback(result ? result.addedQuantity : 1);
+      } else {
+        setLimitWinkKey((prev) => prev + 1);
+      }
       return;
     }
 
-    onAddToCart(product);
-    triggerAddedFeedback();
+    const result = onAddToCart(product);
+    if (!result || !result.hitLimit) {
+      triggerAddedFeedback(result ? result.addedQuantity : 1);
+    } else {
+      setLimitWinkKey((prev) => prev + 1);
+    }
   };
 
   const hasDiscount =
@@ -248,7 +269,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
           <div
             onClick={(e) => e.stopPropagation()}
             onMouseLeave={() => setHoveredShade(null)}
-            className="absolute inset-x-1.5 sm:inset-x-2 bottom-2 z-20 bg-[#FFFDF9]/98 backdrop-blur-md rounded-2xl border border-[#E8BFCB]/85 shadow-[0_10px_28px_-6px_rgba(56,42,48,0.18)] p-2.5 sm:p-3 space-y-2 animate-dulzara-pop"
+            className="absolute inset-x-1.5 sm:inset-x-2 bottom-2 z-40 bg-[#FFFDF9] rounded-2xl border border-[#E8BFCB]/90 shadow-[0_12px_30px_-6px_rgba(56,42,48,0.2)] p-2.5 sm:p-3 space-y-2 animate-dulzara-pop"
           >
             <div className="flex items-center justify-between gap-1 border-b border-[#F7E5E9] pb-1.5 px-0.5">
               <span className="font-sans text-[11px] font-semibold text-[#382A30] leading-tight">
@@ -336,14 +357,14 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                   setQuickSelectIntent('select');
                   setShowQuickSelect((prev) => !prev);
                 }}
-                className={`group/shade relative w-full inline-flex items-center justify-between gap-2 pl-2 pr-1.5 py-1 rounded-full border text-left transition-all duration-250 cursor-pointer hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.985] ${
+                className={`group/shade relative w-full flex items-center justify-between gap-1.5 pl-2 pr-1.5 py-1.5 rounded-full border transition-all duration-250 cursor-pointer hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.985] ${
                   activeDisplayShade
                     ? 'bg-[#FCF3F6] border-[#B9788B]/65 shadow-[0_2px_10px_-4px_rgba(185,120,139,0.3)]'
                     : 'bg-[#FDF6F8] hover:bg-[#F9EAEF] border-[#E8BFCB] hover:border-[#B9788B] shadow-[0_2px_8px_-4px_rgba(185,120,139,0.26)] hover:shadow-[0_4px_12px_-4px_rgba(185,120,139,0.38)]'
                 }`}
                 title={`Toca para elegir ${variantLabel.toLowerCase()}`}
               >
-                <span className="inline-flex items-center gap-2 min-w-0 flex-1">
+                <span className="flex items-center gap-1.5 min-w-0 flex-1">
                   {activeDisplayShade ? (
                     <>
                       <SwatchCircle
@@ -353,9 +374,9 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                         stock={activeDisplayShade.stock}
                         isAvailable={isCatalogShadeAvailable(product, activeDisplayShade)}
                         size="xs"
-                        className="ring-[1.5px] ring-[#FFFDF9] shadow-2xs transition-transform duration-250 group-hover/shade:scale-105"
+                        className="ring-[1.5px] ring-[#FFFDF9] shadow-2xs transition-transform duration-250 group-hover/shade:scale-105 shrink-0"
                       />
-                      <span className="truncate font-sans text-[10.5px] sm:text-[11px] font-semibold text-[#382A30] tracking-[-0.01em] leading-none">
+                      <span className="flex-1 min-w-0 text-center truncate font-sans text-[10.5px] sm:text-[11px] font-semibold text-[#382A30] tracking-[-0.01em] leading-[1.35]">
                         {activeDisplayShade.name.replace(/^0\d\s+/, '')}
                       </span>
                       {selectedShade && !hoveredShade && (
@@ -372,7 +393,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                       {/* True-to-finish swatch bouquet that gently fans open on hover */}
                       <span
                         aria-hidden="true"
-                        className="inline-flex items-center -space-x-1.5 group-hover/shade:space-x-0.5 transition-all duration-300 shrink-0 pl-0.5"
+                        className="relative isolate flex items-center -space-x-1.5 group-hover/shade:space-x-0.5 transition-all duration-300 shrink-0 pl-0.5"
                       >
                         {ribbonSwatches.map((shade, idx) => (
                           <SwatchCircle
@@ -383,14 +404,14 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                             stock={shade.stock}
                             isAvailable={isCatalogShadeAvailable(product, shade)}
                             size="xs"
-                            className={`ring-[1.5px] ring-[#FFFDF9] ${
-                              idx === 0 ? 'z-30' : idx === 1 ? 'z-20' : 'z-10'
+                            className={`relative ring-[1.5px] ring-[#FFFDF9] ${
+                              idx === 0 ? 'z-[3]' : idx === 1 ? 'z-[2]' : 'z-[1]'
                             }`}
                           />
                         ))}
                       </span>
 
-                      <span className="truncate font-sans text-[10.5px] sm:text-[11px] font-semibold text-[#6E3B4C] group-hover/shade:text-[#382A30] tracking-[-0.01em] leading-none transition-colors">
+                      <span className="flex-1 min-w-0 text-center truncate font-sans text-[10.5px] sm:text-[11px] font-semibold text-[#6E3B4C] group-hover/shade:text-[#382A30] tracking-[-0.01em] leading-[1.35] transition-colors">
                         Elegir {variantLabel.toLowerCase()}
                       </span>
                     </>
@@ -429,18 +450,34 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
             </span>
           </div>
 
-          <div className="relative shrink-0">
+          <div
+            key={limitWinkKey > 0 ? `wink-${limitWinkKey}` : undefined}
+            className={`relative shrink-0 ${limitWinkKey > 0 ? 'animate-dulzara-wink' : ''}`}
+          >
+            {/* Subtle expanding blush ring on every consecutive add */}
+            {isJustAdded && addedPulseKey > 0 && (
+              <span
+                key={`ring-${addedPulseKey}`}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-full border-2 border-[#C98499]/80 animate-dulzara-jewel-ripple"
+              />
+            )}
+
             {isJustAdded && (
               <>
+                {addedBurstCount < 2 && (
+                  <span
+                    key={`sp1-${addedPulseKey}`}
+                    aria-hidden="true"
+                    className="absolute -top-2.5 -right-1 text-xs text-[#B9788B] pointer-events-none select-none font-serif z-20 animate-dulzara-count-pop"
+                  >
+                    ✦
+                  </span>
+                )}
                 <span
+                  key={`sp2-${addedPulseKey}`}
                   aria-hidden="true"
-                  className="absolute -top-2.5 -right-1 text-xs text-[#B9788B] pointer-events-none select-none animate-bounce font-serif z-20"
-                >
-                  ✦
-                </span>
-                <span
-                  aria-hidden="true"
-                  className="absolute -top-2 -left-1.5 text-[10px] text-[#B9788B]/80 pointer-events-none select-none animate-pulse font-serif z-20"
+                  className="absolute -top-2 -left-1.5 text-[10px] text-[#B9788B]/80 pointer-events-none select-none font-serif z-20 animate-dulzara-count-pop"
                 >
                   ✦
                 </span>
@@ -455,7 +492,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                 isOutOfStock
                   ? 'bg-[#F5F1F3] text-[#382A30]/30 border border-[#E8BFCB]/40 cursor-not-allowed'
                   : isJustAdded
-                  ? 'bg-[#A66377] text-white scale-105 ring-4 ring-[#E8BFCB]/85 shadow-[0_8px_18px_-4px_rgba(166,99,119,0.55)]'
+                  ? 'bg-[#A66377] text-white scale-105 ring-4 ring-[#E8BFCB]/85 shadow-[0_8px_18px_-4px_rgba(166,99,119,0.55)] active:scale-95'
                   : isItemInCart && !selectedShade
                   ? 'bg-[#F7E5E9] text-[#A66377] border border-[#B9788B]/60 hover:bg-[#B9788B] hover:text-white hover:border-[#B9788B] active:scale-95 shadow-xs'
                   : 'bg-[#B9788B] hover:bg-[#A66377] text-white group-hover:ring-4 group-hover:ring-[#F7E5E9] shadow-[0_4px_12px_-3px_rgba(185,120,139,0.52)] hover:shadow-[0_8px_18px_-4px_rgba(166,99,119,0.62)] hover:-translate-y-0.5 active:translate-y-0 active:scale-95'
@@ -486,9 +523,23 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
               )}
 
               {isJustAdded ? (
-                <Check className="relative w-[18px] h-[18px] stroke-[2.6]" />
+                <Check
+                  key={`check-${addedPulseKey}`}
+                  className="relative w-[18px] h-[18px] stroke-[2.6] animate-dulzara-check-pop"
+                />
               ) : (
                 <ShoppingBag className="relative w-[17px] h-[17px] stroke-[2] transition-transform duration-200 group-hover/add:-translate-y-[1px]" />
+              )}
+
+              {/* Petite floating +2/+3 counter badge on consecutive adds */}
+              {isJustAdded && addedBurstCount >= 2 && (
+                <span
+                  key={`burst-${addedPulseKey}`}
+                  aria-hidden="true"
+                  className="absolute -top-1.5 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-[#FFFDF9] text-[#9A4E66] border border-[#C98499] text-[10px] font-bold tabular-nums leading-none flex items-center justify-center shadow-xs z-20 animate-dulzara-count-pop"
+                >
+                  +{addedBurstCount}
+                </span>
               )}
 
               {/* Floating ivory pearl '+' / chosen shade / check corner medallion */}

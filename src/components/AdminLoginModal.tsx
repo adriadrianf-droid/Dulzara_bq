@@ -178,7 +178,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
               </div>
               {isProviderDisabled && (
                 <a
-                  href="https://console.firebase.google.com/project/turing-valor-007pf/authentication/providers"
+                  href="https://console.firebase.google.com/"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 font-semibold text-red-900 underline hover:text-red-700 pl-6"

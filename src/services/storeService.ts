@@ -405,7 +405,6 @@ class StoreService {
   private hasLoadedBrands = false;
   private cachedCategories: CategoryItem[] = [];
   private hasFirestoreCategories = false;
-  private hasLoadedCategories = false;
   // Admin-only private inventory map — kept strictly in memory for authenticated admin sessions
   private cachedInventory: Record<string, ProductInventoryRecord> = {};
   private cachedOrders: Order[] = [];
@@ -653,19 +652,16 @@ class StoreService {
           const uniqueCategories = this.dedupeById(list).sort((a, b) => a.order - b.order);
           this.cachedCategories = uniqueCategories;
           this.hasFirestoreCategories = uniqueCategories.length > 0;
-          this.hasLoadedCategories = true;
           this.saveCategoriesToLocalStorage();
           this.notifyCategoryListeners();
         },
         (error) => {
           console.warn('Realtime categories listener notice:', error);
-          this.hasLoadedCategories = true;
           this.notifyCategoryListeners();
         }
       );
     } catch (e) {
       console.warn('Could not establish realtime categories listener:', e);
-      this.hasLoadedCategories = true;
     }
 
     // Subscribe to private admin-only collections (/product_inventory and /orders)
@@ -912,14 +908,6 @@ class StoreService {
 
   getCategories(): CategoryItem[] {
     return this.getEffectiveCategories();
-  }
-
-  getCategoryById(id: string): CategoryItem | undefined {
-    return this.getEffectiveCategories().find((c) => c.id === id);
-  }
-
-  getHasLoadedCategories(): boolean {
-    return this.hasLoadedCategories;
   }
 
   getInventoryMap(): Record<string, ProductInventoryRecord> {
@@ -2679,8 +2667,33 @@ class StoreService {
     customer: CustomerInfo,
     rawCartItems: { productId: string; quantity: number; selectedShade?: SelectedShade }[]
   ): Promise<{ order: Order }> {
-    if (!rawCartItems || rawCartItems.length === 0) {
+    if (!Array.isArray(rawCartItems) || rawCartItems.length === 0) {
       throw new Error('El carrito no puede estar vacío.');
+    }
+    if (rawCartItems.length > 50) {
+      throw new Error('El pedido supera el máximo de 50 artículos permitidos.');
+    }
+
+    const sanitizedCustomer: CustomerInfo = {
+      fullName: String(customer?.fullName || '').trim().slice(0, 120),
+      phone: String(customer?.phone || '').trim().slice(0, 30),
+      department: String(customer?.department || 'Atlántico').trim().slice(0, 80),
+      city: String(customer?.city || '').trim().slice(0, 80),
+      address: String(customer?.address || '').trim().slice(0, 240),
+      neighborhood: String(customer?.neighborhood || '').trim().slice(0, 120),
+      ...(customer?.notes && String(customer.notes).trim()
+        ? { notes: String(customer.notes).trim().slice(0, 500) }
+        : {}),
+    };
+
+    if (
+      sanitizedCustomer.fullName.length < 2 ||
+      sanitizedCustomer.phone.replace(/[^0-9]/g, '').length < 7 ||
+      !sanitizedCustomer.address ||
+      !sanitizedCustomer.neighborhood ||
+      !sanitizedCustomer.city
+    ) {
+      throw new Error('Por favor completa los datos de entrega requeridos.');
     }
 
     const currentProducts = this.getProducts();
@@ -2688,9 +2701,17 @@ class StoreService {
     let calculatedSubtotal = 0;
 
     for (const item of rawCartItems) {
+      const safeQty = Number(item?.quantity);
+      if (!Number.isInteger(safeQty) || safeQty < 1 || safeQty > 99) {
+        throw new Error('La cantidad de cada producto debe ser un número entero entre 1 y 99.');
+      }
+
       const canonical = currentProducts.find((p) => p.id === item.productId);
       if (!canonical || !isCatalogProductAvailable(canonical)) {
         throw new Error(`El producto "${canonical?.name || item.productId}" ya no está disponible.`);
+      }
+      if (!Number.isFinite(canonical.price) || canonical.price <= 0) {
+        throw new Error(`El precio de "${canonical.name}" no es válido en este momento.`);
       }
 
       let resolvedShade: SelectedShade | undefined = item.selectedShade;
@@ -2708,7 +2729,7 @@ class StoreService {
           );
         }
         const maxQty = getMaxOrderQuantity(canonical, matchingShade);
-        if (maxQty < item.quantity) {
+        if (maxQty < safeQty) {
           throw new Error(
             `Cantidad no disponible para "${canonical.name} (${matchingShade.name})". Máximo permitido: ${maxQty}.`
           );
@@ -2724,7 +2745,7 @@ class StoreService {
         }
       } else {
         const maxQty = getMaxOrderQuantity(canonical);
-        if (maxQty < item.quantity) {
+        if (maxQty < safeQty) {
           throw new Error(
             `Cantidad no disponible para "${canonical.name}". Máximo permitido: ${maxQty}.`
           );
@@ -2736,12 +2757,12 @@ class StoreService {
       const fulfillmentType =
         canonical.catalogAvailability === 'available' ? 'catalog' : 'stock';
 
-      calculatedSubtotal += canonical.price * item.quantity;
+      calculatedSubtotal += canonical.price * safeQty;
       verifiedItems.push({
         productId: canonical.id,
         name: canonical.name,
         price: canonical.price, // Uses authentic database price
-        quantity: item.quantity,
+        quantity: safeQty,
         imageUrl: shadeImageUrl,
         variantType: canonical.variantType || 'tono',
         selectedShade: resolvedShade,
@@ -2749,27 +2770,46 @@ class StoreService {
       });
     }
 
+    if (!Number.isFinite(calculatedSubtotal) || calculatedSubtotal <= 0) {
+      throw new Error('No se pudo calcular un subtotal válido para el pedido.');
+    }
+
     const settings = this.getSettings();
-    const cityShippingRate = getCityShippingCost(settings, customer.city);
+    const cityShippingRate = Math.max(0, Number(getCityShippingCost(settings, sanitizedCustomer.city)) || 0);
     const shippingCost =
       calculatedSubtotal >= settings.freeShippingThreshold
         ? 0
         : cityShippingRate;
     const finalTotal = calculatedSubtotal + shippingCost;
 
-    // Generate collision-free readable order reference
+    // Generate high-entropy unpredictable order reference (unambiguous uppercase alphanumeric)
+    const idAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const generateRandomCode = (len: number): string => {
+      const bytes = new Uint8Array(len);
+      if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        crypto.getRandomValues(bytes);
+      } else {
+        for (let i = 0; i < len; i++) {
+          bytes[i] = Math.floor(Math.random() * 256);
+        }
+      }
+      let out = '';
+      for (let i = 0; i < len; i++) {
+        out += idAlphabet[bytes[i] % idAlphabet.length];
+      }
+      return out;
+    };
+
     let orderId = '';
     do {
-      const randomNum = Math.floor(1000 + Math.random() * 9000);
-      const timeCode = Date.now().toString(36).slice(-2).toUpperCase();
-      orderId = `DLZ-2026-${randomNum}${timeCode}`;
+      orderId = `DLZ-2026-${generateRandomCode(8)}`;
     } while (this.cachedOrders.some((o) => o.id === orderId));
 
     const now = new Date().toISOString();
 
     const newOrder: Order = sanitizeForFirestore({
       id: orderId,
-      customer: { ...customer },
+      customer: sanitizedCustomer,
       items: verifiedItems,
       subtotal: calculatedSubtotal,
       shippingCost,

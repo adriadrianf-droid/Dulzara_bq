@@ -97,45 +97,6 @@ body {
   animation: dulzaraImageFade 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-@keyframes dulzaraSilkShimmer {
-  0% {
-    background-position: 0% 50%;
-  }
-  50% {
-    background-position: 100% 50%;
-  }
-  100% {
-    background-position: 0% 50%;
-  }
-}
-
-@keyframes dulzaraStarPulse {
-  0%, 100% {
-    transform: scale(1) rotate(0deg);
-    opacity: 0.95;
-  }
-  50% {
-    transform: scale(1.18) rotate(8deg);
-    opacity: 1;
-  }
-}
-
-.dulzara-shimmer-script {
-  background-image: linear-gradient(
-    110deg,
-    #8E4D60 0%,
-    #B9788B 28%,
-    #D48FA3 50%,
-    #B9788B 72%,
-    #8E4D60 100%
-  );
-  background-size: 220% auto;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: dulzaraSilkShimmer 6s ease-in-out infinite;
-}
-
 @keyframes dulzaraArrowNudge {
   0%, 100% {
     transform: translateY(-1px);
@@ -223,10 +184,6 @@ body {
   }
 }
 
-.animate-dulzara-star {
-  animation: dulzaraStarPulse 3.2s ease-in-out infinite;
-}
-
 .animate-dulzara-nudge {
   animation: dulzaraArrowNudge 2.4s ease-in-out infinite;
 }
@@ -267,12 +224,116 @@ body {
   transform-origin: left center;
 }
 
+@keyframes dulzaraAddedBloom {
+  0% {
+    transform: scale(0.96);
+  }
+  55% {
+    transform: scale(1.02);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes dulzaraAddedSweep {
+  0% {
+    transform: translate3d(-140%, 0, 0) skewX(-20deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(260%, 0, 0) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+@keyframes dulzaraCheckPop {
+  0% {
+    transform: scale(0.72) rotate(-12deg);
+  }
+  58% {
+    transform: scale(1.14) rotate(5deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes dulzaraCountPop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.76);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, -1px, 0) scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dulzaraPlayfulWink {
+  0% {
+    transform: scale(0.98) rotate(0deg);
+  }
+  25% {
+    transform: scale(1.02) rotate(-1.2deg);
+  }
+  55% {
+    transform: scale(1.015) rotate(1.1deg);
+  }
+  80% {
+    transform: scale(1.005) rotate(-0.5deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.animate-dulzara-added {
+  animation: dulzaraAddedBloom 300ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-dulzara-added-sweep {
+  animation: dulzaraAddedSweep 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-dulzara-check-pop {
+  animation: dulzaraCheckPop 380ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+.animate-dulzara-count-pop {
+  animation: dulzaraCountPop 320ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+@keyframes dulzaraJewelRipple {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.48);
+    opacity: 0;
+  }
+}
+
+.animate-dulzara-wink {
+  animation: dulzaraPlayfulWink 440ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-dulzara-jewel-ripple {
+  animation: dulzaraJewelRipple 460ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-dulzara-pop,
   .animate-dulzara-toast,
   .animate-dulzara-fade,
-  .dulzara-shimmer-script,
-  .animate-dulzara-star,
   .animate-dulzara-nudge,
   .animate-dulzara-cta-halo,
   .animate-dulzara-cta-sheen,
@@ -281,7 +342,13 @@ body {
   .animate-dulzara-menu-sheen,
   .animate-dulzara-menu-bar-1,
   .animate-dulzara-menu-bar-2,
-  .animate-dulzara-menu-bar-3 {
+  .animate-dulzara-menu-bar-3,
+  .animate-dulzara-added,
+  .animate-dulzara-added-sweep,
+  .animate-dulzara-check-pop,
+  .animate-dulzara-count-pop,
+  .animate-dulzara-wink,
+  .animate-dulzara-jewel-ripple {
     animation: none !important;
   }
 }

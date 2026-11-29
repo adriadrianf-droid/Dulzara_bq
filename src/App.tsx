@@ -152,11 +152,24 @@ export default function App() {
     );
   }, []);
 
-  // User Cart State
+  // User Cart State (sanitized on hydration against tampered negative/invalid quantities)
   const [cartItems, setCartItems] = useState<CartItem[]>(() => {
     try {
       const saved = localStorage.getItem('dulzara_cart_items_v1');
-      return saved ? JSON.parse(saved) : [];
+      if (!saved) return [];
+      const parsed: unknown = JSON.parse(saved);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((item): item is CartItem => {
+        if (!item || typeof item !== 'object') return false;
+        const candidate = item as Partial<CartItem>;
+        const qty = Number(candidate.quantity);
+        return (
+          Boolean(candidate.product && typeof candidate.product.id === 'string') &&
+          Number.isInteger(qty) &&
+          qty >= 1 &&
+          qty <= 99
+        );
+      });
     } catch {
       return [];
     }
@@ -296,6 +309,7 @@ export default function App() {
 
   // Toast / notification feedback
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastType, setToastType] = useState<'default' | 'stock-limit'>('default');
   const toastTimerRef = useRef<number | null>(null);
 
   const pushPath = (nextPath: string, state: Record<string, unknown>) => {
@@ -642,12 +656,13 @@ export default function App() {
             : 0
           : getMaxOrderQuantity(liveProduct);
 
-        if (maxStock <= 0) {
+        const rawQty = Number(item.quantity);
+        if (maxStock <= 0 || !Number.isFinite(rawQty) || Math.floor(rawQty) < 1) {
           changed = true;
           continue;
         }
 
-        const clampedQty = Math.min(maxStock, item.quantity);
+        const clampedQty = Math.max(1, Math.min(maxStock, Math.floor(rawQty)));
         const nextSelectedShade: SelectedShade | undefined = liveShade
           ? {
               id: liveShade.id,
@@ -786,15 +801,25 @@ export default function App() {
     }
   }, [cartItems]);
 
-  const showToast = (msg: string) => {
+  const cartItemsRef = useRef<CartItem[]>(cartItems);
+  useEffect(() => {
+    cartItemsRef.current = cartItems;
+  }, [cartItems]);
+
+  const showToast = (
+    msg: string,
+    durationMs = 2500,
+    type: 'default' | 'stock-limit' = 'default'
+  ) => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
+    setToastType(type);
     setToastMessage(msg);
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(null);
       toastTimerRef.current = null;
-    }, 2500);
+    }, durationMs);
   };
 
   // Cart operations using unique key ${product.id}_${selectedShade?.id || 'default'}
@@ -802,50 +827,97 @@ export default function App() {
     product: Product,
     quantity = 1,
     selectedShade?: SelectedShade
-  ) => {
-    if (!isCatalogProductAvailable(product)) return;
+  ): { addedQuantity: number; totalInCart: number; maxStock: number; hitLimit: boolean } => {
+    if (!isCatalogProductAvailable(product)) {
+      return { addedQuantity: 0, totalInCart: 0, maxStock: 0, hitLimit: true };
+    }
 
     const targetShadeObj =
       selectedShade && product.shades
         ? product.shades.find((s) => s.id === selectedShade.id)
         : undefined;
     const maxStock = getMaxOrderQuantity(product, targetShadeObj);
-    if (maxStock <= 0) return;
+    if (maxStock <= 0) {
+      return { addedQuantity: 0, totalInCart: 0, maxStock: 0, hitLimit: true };
+    }
+
+    const safeRequestedQty = Number.isFinite(quantity) ? Math.floor(quantity) : 0;
+    if (safeRequestedQty < 1) {
+      return { addedQuantity: 0, totalInCart: 0, maxStock: 0, hitLimit: false };
+    }
 
     const targetKey = getCartItemKey(product.id, selectedShade?.id);
+    const currentCart = cartItemsRef.current;
+    const existingItem = currentCart.find(
+      (item) =>
+        getCartItemKey(item.product.id, item.selectedShade?.id) === targetKey
+    );
+    const existingQty = existingItem ? Math.max(0, Math.floor(Number(existingItem.quantity) || 0)) : 0;
+    const remainingAllowed = Math.max(0, maxStock - existingQty);
+    const actualAdded = Math.min(remainingAllowed, safeRequestedQty);
+    const nextQty = existingQty + actualAdded;
 
-    setCartItems((prev) => {
-      const existing = prev.find(
-        (item) =>
-          getCartItemKey(item.product.id, item.selectedShade?.id) === targetKey
+    if (actualAdded <= 0) {
+      showToast(
+        maxStock === 1
+          ? '¡Qué buen ojo! Ya te quedaste con la última joyita disponible en tu bolsa ✦'
+          : `¡Arrasaste con este favorito! Ya tienes las ${maxStock} disponibles en tu bolsa ✦`,
+        5200,
+        'stock-limit'
       );
-      if (existing) {
-        const newQty = Math.min(maxStock, existing.quantity + quantity);
-        return prev.map((item) =>
+      return {
+        addedQuantity: 0,
+        totalInCart: existingQty,
+        maxStock,
+        hitLimit: true,
+      };
+    }
+
+    const nextCart = existingItem
+      ? currentCart.map((item) =>
           getCartItemKey(item.product.id, item.selectedShade?.id) === targetKey
-            ? { ...item, product, selectedShade, quantity: newQty }
+            ? { ...item, product, selectedShade, quantity: nextQty }
             : item
-        );
-      } else {
-        return [
-          ...prev,
+        )
+      : [
+          ...currentCart,
           {
             product,
             selectedShade,
-            quantity: Math.min(maxStock, quantity),
+            quantity: nextQty,
           },
         ];
-      }
-    });
+
+    cartItemsRef.current = nextCart;
+    setCartItems(nextCart);
 
     const shadeLabel = selectedShade
       ? ` (${getVariantLabel(product.variantType)}: ${selectedShade.name})`
       : '';
-    showToast(`¡Agregaste "${product.name}"${shadeLabel} a tu bolsa!`);
+
+    if (actualAdded < safeRequestedQty) {
+      showToast(
+        actualAdded === 1
+          ? '¡Justo a tiempo! Te guardamos la última unidad que quedaba en tu bolsa ✦'
+          : `¡Justo a tiempo! Te guardamos las últimas ${actualAdded} que quedaban en tu bolsa ✦`,
+        5200,
+        'stock-limit'
+      );
+    } else {
+      showToast(`¡Agregaste "${product.name}"${shadeLabel} a tu bolsa!`);
+    }
+
+    return {
+      addedQuantity: actualAdded,
+      totalInCart: nextQty,
+      maxStock,
+      hitLimit: false,
+    };
   };
 
   const handleUpdateQuantity = (cartItemKey: string, quantity: number) => {
-    if (quantity <= 0) {
+    const safeQuantity = Number.isFinite(quantity) ? Math.floor(quantity) : 0;
+    if (safeQuantity <= 0) {
       handleRemoveFromCart(cartItemKey);
       return;
     }
@@ -859,7 +931,7 @@ export default function App() {
               ? item.product.shades.find((s) => s.id === item.selectedShade?.id)
               : undefined;
           const maxStock = getMaxOrderQuantity(item.product, matchingShade);
-          return { ...item, quantity: Math.min(maxStock, quantity) };
+          return { ...item, quantity: Math.max(1, Math.min(maxStock, safeQuantity)) };
         }
         return item;
       })
@@ -1057,7 +1129,7 @@ export default function App() {
   const handleOpenWhatsAppAdvice = () => {
     const msg =
       '¡Hola equipo Dulzara! Me gustaría recibir asesoría personalizada sobre sus productos y tonos.';
-    window.open(createWhatsAppUrl(settings.whatsappNumber, msg), '_blank');
+    window.open(createWhatsAppUrl(settings.whatsappNumber, msg), '_blank', 'noopener,noreferrer');
   };
 
   const handleLinkClick = (
@@ -1516,7 +1588,9 @@ export default function App() {
         <aside
           role="status"
           aria-live="polite"
-          className="fixed top-20 sm:top-22 left-1/2 -translate-x-1/2 sm:left-auto sm:right-6 sm:translate-x-0 z-50 w-[92vw] max-w-md sm:w-auto sm:max-w-lg bg-[#FFFDF9]/98 backdrop-blur-md text-[#382A30] border border-[#E8BFCB] px-3.5 sm:px-4 py-2.5 rounded-full shadow-lg shadow-[#382A30]/8 flex items-center justify-between gap-3 animate-dulzara-toast"
+          className={`fixed top-20 sm:top-22 left-1/2 -translate-x-1/2 sm:left-auto sm:right-6 sm:translate-x-0 z-50 w-[92vw] max-w-md sm:w-auto sm:max-w-lg bg-[#FFFDF9]/98 backdrop-blur-md text-[#382A30] border border-[#E8BFCB] px-3.5 sm:px-4 py-2.5 shadow-lg shadow-[#382A30]/8 flex items-center justify-between gap-3 animate-dulzara-toast ${
+            toastType === 'stock-limit' ? 'rounded-2xl' : 'rounded-full'
+          }`}
         >
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div className="w-5 h-5 rounded-full bg-[#F7E5E9] text-[#B9788B] flex items-center justify-center shrink-0">
@@ -1524,7 +1598,13 @@ export default function App() {
                 ✦
               </span>
             </div>
-            <p className="text-xs font-medium text-[#382A30] truncate">{toastMessage}</p>
+            <p
+              className={`text-xs font-medium text-[#382A30] ${
+                toastType === 'stock-limit' ? 'leading-snug whitespace-normal' : 'truncate'
+              }`}
+            >
+              {toastMessage}
+            </p>
           </div>
           <button
             onClick={() => {
