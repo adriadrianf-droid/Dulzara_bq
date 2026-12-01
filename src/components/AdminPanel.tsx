@@ -660,6 +660,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   }, [products]);
 
+  React.useEffect(() => {
+    if (selectedProductIds.size === 0) {
+      setBulkSupplierStatusMode('auto');
+    }
+  }, [selectedProductIds.size]);
+
   const visibleProductIds = React.useMemo(
     () => filteredProducts.map((p) => p.id),
     [filteredProducts]
@@ -782,33 +788,65 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Bulk Provenance Reassignment
-  const handleBulkUpdateSource = async (targetSource: ProductSource) => {
+  // Bulk Provenance / Supplier Availability Reassignment
+  const handleBulkUpdateSource = async (
+    targetSource: ProductSource,
+    statusOverride?: 'auto' | SupplierAvailabilityStatus,
+    keepSelection = false
+  ) => {
     if (selectedProductIds.size === 0 || isBulkUpdatingSource) return;
+    const effectiveStatusMode = statusOverride ?? bulkSupplierStatusMode;
     setIsBulkUpdatingSource(true);
     try {
       const ids = Array.from(selectedProductIds);
       const count = await storeService.bulkUpdateProductSource(
         ids,
         targetSource,
-        bulkSupplierStatusMode
+        effectiveStatusMode
       );
-      setSelectedProductIds(new Set());
+      if (!keepSelection) {
+        setSelectedProductIds(new Set());
+        setBulkSupplierStatusMode('auto');
+      }
       onRefreshData();
-      const targetLabel =
-        targetSource === 'la_cosmetics' ? 'L.A. Cosmetics' : 'Nuestro stock';
-      showFeedback(
-        `Se actualizaron ${count} ${count === 1 ? 'referencia' : 'referencias'} a «${targetLabel}».`
-      );
+
+      if (targetSource === 'la_cosmetics' && effectiveStatusMode !== 'auto') {
+        const statusLabels: Record<SupplierAvailabilityStatus, string> = {
+          disponible: 'Disponible',
+          agotado_temporal: 'Temporalmente agotado',
+          pendiente_confirmacion: 'Pendiente de confirmación',
+        };
+        showFeedback(
+          `Se actualizaron ${count} ${count === 1 ? 'referencia' : 'referencias'} a «${statusLabels[effectiveStatusMode]}».`
+        );
+      } else {
+        const targetLabel =
+          targetSource === 'la_cosmetics' ? 'L.A. Cosmetics' : 'Nuestro stock';
+        showFeedback(
+          `Se actualizaron ${count} ${count === 1 ? 'referencia' : 'referencias'} a «${targetLabel}».`
+        );
+      }
     } catch (e) {
       console.error('Error updating provenance in bulk:', e);
+      if (statusOverride) {
+        setBulkSupplierStatusMode('auto');
+      }
       showFeedback(
         e instanceof Error
           ? e.message
-          : 'No se pudo cambiar la procedencia de los productos seleccionados.'
+          : 'No se pudo cambiar el estado de los productos seleccionados.'
       );
     } finally {
       setIsBulkUpdatingSource(false);
+    }
+  };
+
+  const handleBulkSupplierStatusSelectChange = (
+    nextMode: 'auto' | SupplierAvailabilityStatus
+  ) => {
+    setBulkSupplierStatusMode(nextMode);
+    if (nextMode !== 'auto' && selectedProductIds.size > 0) {
+      void handleBulkUpdateSource('la_cosmetics', nextMode, true);
     }
   };
 
@@ -1916,13 +1954,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <select
                         value={bulkSupplierStatusMode}
                         onChange={(e) =>
-                          setBulkSupplierStatusMode(
+                          handleBulkSupplierStatusSelectChange(
                             e.target.value as 'auto' | SupplierAvailabilityStatus
                           )
                         }
                         disabled={isBulkUpdatingSource}
-                        aria-label="Disponibilidad inicial al pasar a L.A. Cosmetics"
-                        className="text-[11px] px-2 py-1 rounded-lg bg-white border border-[#D8C6E8]/70 text-[#5B3E6D] focus:outline-none"
+                        aria-label="Cambiar disponibilidad de los productos seleccionados"
+                        className="text-[11px] px-2 py-1 rounded-lg bg-white border border-[#D8C6E8]/70 text-[#5B3E6D] focus:outline-none cursor-pointer disabled:opacity-50"
                       >
                         <option value="auto">Estado: Auto</option>
                         <option value="disponible">Disponible</option>

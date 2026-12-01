@@ -32,18 +32,6 @@ export const CategoryFilter: React.FC<CategoryFilterProps> = ({
     ready: boolean;
   }>({ left: 0, width: 0, ready: false });
 
-  const categoryImageMap = useMemo(() => {
-    const map = new Map<string, string>();
-    if (categoryItems) {
-      for (const item of categoryItems) {
-        if (item.imageUrl) {
-          map.set(item.name.trim().toLowerCase(), item.imageUrl);
-        }
-      }
-    }
-    return map;
-  }, [categoryItems]);
-
   const activeCategoryObj = useMemo(() => {
     if (!activeCategory || !categoryItems) return null;
     return (
@@ -70,11 +58,10 @@ export const CategoryFilter: React.FC<CategoryFilterProps> = ({
   );
 
   const categories = [
-    { id: null as string | null, label: 'Todo', imageUrl: undefined },
+    { id: null as string | null, label: 'Todo' },
     ...nonEmptyCategories.map((cat) => ({
       id: cat as string | null,
       label: cat,
-      imageUrl: categoryImageMap.get(cat.trim().toLowerCase()),
     })),
   ];
 
@@ -175,14 +162,6 @@ export const CategoryFilter: React.FC<CategoryFilterProps> = ({
                     : 'text-[#382A30]/65 hover:text-[#382A30]'
                 }`}
               >
-                {cat.imageUrl && (
-                  <img
-                    src={cat.imageUrl}
-                    alt=""
-                    aria-hidden="true"
-                    className="w-4 h-4 rounded-full object-cover border border-[#E8BFCB]/70 shrink-0"
-                  />
-                )}
                 <span>{cat.label}</span>
               </button>
             );
@@ -219,14 +198,6 @@ export const CategoryFilter: React.FC<CategoryFilterProps> = ({
                       : 'bg-white border-[#E8BFCB]/65 text-[#5C4952] hover:border-[#B9788B]'
                   }`}
                 >
-                  {sub.imageUrl && (
-                    <img
-                      src={sub.imageUrl}
-                      alt=""
-                      aria-hidden="true"
-                      className="w-4 h-4 rounded-full object-cover shrink-0"
-                    />
-                  )}
                   <span>{sub.name}</span>
                 </button>
               );
