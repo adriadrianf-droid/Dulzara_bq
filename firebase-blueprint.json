@@ -125,7 +125,13 @@
         "cityOrigin": { "type": "string", "maxLength": 100 },
         "immediateDeliveryEta": { "type": "string", "maxLength": 240 },
         "onDemandDeliveryEta": { "type": "string", "maxLength": 240 },
-        "mixedOrderDeliveryNote": { "type": "string", "maxLength": 500 }
+        "mixedOrderDeliveryNote": { "type": "string", "maxLength": 500 },
+        "heroKicker": { "type": "string", "maxLength": 160 },
+        "heroTitle": { "type": "string", "maxLength": 240 },
+        "heroSubtitle": { "type": "string", "maxLength": 600 },
+        "heroBadgeText": { "type": "string", "maxLength": 160 },
+        "heroImageUrl": { "type": "string", "maxLength": 300000 },
+        "heroButtonText": { "type": "string", "maxLength": 100 }
       },
       "required": ["brandName", "whatsappNumber", "freeShippingThreshold", "standardShippingCost"]
     }

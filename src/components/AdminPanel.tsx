@@ -1280,6 +1280,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setTimeout(() => setSettingsSavedMessage(false), 3000);
     } catch (err) {
       console.error('Error saving settings:', err);
+      showFeedback(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo guardar la configuración en Firebase. Inténtalo de nuevo.'
+      );
     } finally {
       setIsSavingSettings(false);
     }

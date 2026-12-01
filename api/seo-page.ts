@@ -257,7 +257,7 @@ async function fetchCollection(
   return { docs, ok };
 }
 
-const SEO_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes in-memory cache per warm instance
+const SEO_CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes in-memory cache per warm instance
 
 interface SeoDataSnapshot {
   brands: BrandRecord[];
@@ -646,7 +646,7 @@ export default async function handler(
     canCache,
   } = await getSeoData();
   const seoCacheControl = canCache
-    ? 'public, s-maxage=3600, stale-while-revalidate=86400'
+    ? 'public, s-maxage=7200, stale-while-revalidate=86400'
     : 'no-store';
   const availableProducts = products.filter(isProductAvailable);
   const brandsById = new Map(brands.map((b) => [b.id, b]));

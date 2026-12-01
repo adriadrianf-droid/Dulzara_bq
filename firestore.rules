@@ -199,7 +199,8 @@ service cloud.firestore {
       return data.keys().hasOnly([
           'brandName', 'whatsappNumber', 'freeShippingThreshold', 'standardShippingCost',
           'barranquillaShippingCost', 'soledadShippingCost', 'instagramHandle', 'contactEmail',
-          'cityOrigin', 'immediateDeliveryEta', 'onDemandDeliveryEta', 'mixedOrderDeliveryNote'
+          'cityOrigin', 'immediateDeliveryEta', 'onDemandDeliveryEta', 'mixedOrderDeliveryNote',
+          'heroKicker', 'heroTitle', 'heroSubtitle', 'heroBadgeText', 'heroImageUrl', 'heroButtonText'
         ]) &&
         (!('brandName' in data) || (data.brandName is string && data.brandName.size() <= 100)) &&
         (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 30)) &&
@@ -212,7 +213,13 @@ service cloud.firestore {
         (!('cityOrigin' in data) || (data.cityOrigin is string && data.cityOrigin.size() <= 100)) &&
         (!('immediateDeliveryEta' in data) || (data.immediateDeliveryEta is string && data.immediateDeliveryEta.size() <= 240)) &&
         (!('onDemandDeliveryEta' in data) || (data.onDemandDeliveryEta is string && data.onDemandDeliveryEta.size() <= 240)) &&
-        (!('mixedOrderDeliveryNote' in data) || (data.mixedOrderDeliveryNote is string && data.mixedOrderDeliveryNote.size() <= 500));
+        (!('mixedOrderDeliveryNote' in data) || (data.mixedOrderDeliveryNote is string && data.mixedOrderDeliveryNote.size() <= 500)) &&
+        (!('heroKicker' in data) || (data.heroKicker is string && data.heroKicker.size() <= 160)) &&
+        (!('heroTitle' in data) || (data.heroTitle is string && data.heroTitle.size() <= 240)) &&
+        (!('heroSubtitle' in data) || (data.heroSubtitle is string && data.heroSubtitle.size() <= 600)) &&
+        (!('heroBadgeText' in data) || (data.heroBadgeText is string && data.heroBadgeText.size() <= 160)) &&
+        (!('heroImageUrl' in data) || (data.heroImageUrl is string && data.heroImageUrl.size() <= 300000)) &&
+        (!('heroButtonText' in data) || (data.heroButtonText is string && data.heroButtonText.size() <= 100));
     }
 
     // 1. Catálogo de Productos (Público — nunca almacena procedencia, proveedor ni costos internos)

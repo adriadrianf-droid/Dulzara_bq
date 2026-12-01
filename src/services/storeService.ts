@@ -3,6 +3,8 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
+  query,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -636,6 +638,25 @@ class StoreService {
     }
   }
 
+  private markLocalAdminWriteNow() {
+    try {
+      localStorage.setItem('dulzara_local_admin_write_at', String(Date.now()));
+    } catch {
+      // Ignored
+    }
+  }
+
+  private getLocalAdminWriteAt(): number {
+    try {
+      const raw = localStorage.getItem('dulzara_local_admin_write_at');
+      if (!raw) return 0;
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   private isLocalCatalogFresh(maxAgeMs: number): boolean {
     try {
       const raw = localStorage.getItem('dulzara_catalog_synced_at');
@@ -651,8 +672,9 @@ class StoreService {
   /**
    * Loads the public storefront catalog with minimal Firestore read usage:
    * 1. Tries Vercel Edge-cached `/api/catalog` first (0 Firestore reads per shopper on production).
-   * 2. Falls back to one-shot Firestore `getDocs`/`getDoc` (with a 3-minute local freshness guard)
-   *    when `/api/catalog` is unavailable (e.g., local Vite preview).
+   * 2. Only falls back to one-shot Firestore `getDocs`/`getDoc` when `/api/catalog` does not exist
+   *    (e.g., local Vite dev / preview), with a 10-minute local freshness guard.
+   *    Never hammers Firestore directly when `/api/catalog` explicitly reports 503/quota unavailability.
    * Authenticated admin sessions upgrade automatically to live `onSnapshot` listeners.
    */
   private async initRealtimeSubscriptions() {
@@ -671,8 +693,8 @@ class StoreService {
     await this.syncPublicCatalog();
   }
 
-  private async fetchCatalogFromCdnApi(): Promise<boolean> {
-    if (typeof window === 'undefined' || typeof fetch !== 'function') return false;
+  private async fetchCatalogFromCdnApi(): Promise<'loaded' | 'unavailable' | 'missing'> {
+    if (typeof window === 'undefined' || typeof fetch !== 'function') return 'missing';
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     try {
@@ -682,18 +704,43 @@ class StoreService {
         signal: controller.signal,
       });
       clearTimeout(timer);
-      if (!res.ok) return false;
+
       const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) return false;
+      if (res.status === 404 || !contentType.includes('application/json')) {
+        // Endpoint does not exist in local Vite dev / preview
+        return 'missing';
+      }
+
+      if (!res.ok) {
+        // Endpoint exists on Vercel but Firestore is temporarily unavailable (e.g., 503/429).
+        // Do NOT fall back to direct browser Firestore reads, which would amplify quota usage.
+        return 'unavailable';
+      }
 
       const data = (await res.json()) as {
         ok?: boolean;
+        fetchedAt?: number;
         products?: Product[];
         brands?: Brand[];
         categories?: CategoryItem[];
         settings?: Partial<StoreSettings> | null;
       };
-      if (!data || !data.ok) return false;
+      if (!data || !data.ok) return 'unavailable';
+
+      // If this browser recently made an admin edit that is newer than the CDN snapshot,
+      // preserve our newer local state until the CDN edge refreshes.
+      const localAdminWriteAt = this.getLocalAdminWriteAt();
+      const cdnFetchedAt = typeof data.fetchedAt === 'number' ? data.fetchedAt : 0;
+      if (
+        localAdminWriteAt > 0 &&
+        cdnFetchedAt > 0 &&
+        cdnFetchedAt < localAdminWriteAt &&
+        this.cachedProducts.length > 0
+      ) {
+        this.hasLoadedBrands = true;
+        this.notifyBrandListeners();
+        return 'loaded';
+      }
 
       if (Array.isArray(data.products) && data.products.length > 0) {
         this.applyProductsList(data.products);
@@ -709,21 +756,29 @@ class StoreService {
       }
 
       this.markCatalogSyncedNow();
-      return true;
+      return 'loaded';
     } catch {
       clearTimeout(timer);
-      return false;
+      return 'missing';
     }
   }
 
   private async syncPublicCatalog(): Promise<void> {
-    // 1. Prefer CDN-cached /api/catalog on production (scales to thousands of visitors without exhausting Firestore quota)
-    const loadedFromCdn = await this.fetchCatalogFromCdnApi();
-    if (loadedFromCdn) return;
+    // If an authenticated admin session already attached live Firestore listeners, skip redundant public fetch
+    if (this.productsUnsubscribe) return;
 
-    // 2. Fallback to one-shot Firestore SDK reads (used in local dev / preview).
-    // Respect a 3-minute local freshness window when we already have synced brands & products in localStorage.
-    const PUBLIC_SDK_TTL_MS = 3 * 60 * 1000;
+    // 1. Prefer CDN-cached /api/catalog on production (scales to thousands of visitors without exhausting Firestore quota)
+    const cdnStatus = await this.fetchCatalogFromCdnApi();
+    if (cdnStatus === 'loaded') return;
+    if (cdnStatus === 'unavailable') {
+      this.hasLoadedBrands = true;
+      this.notifyBrandListeners();
+      return;
+    }
+
+    // 2. Fallback to one-shot Firestore SDK reads (used only in local dev / preview where /api/catalog is absent).
+    // Respect a 10-minute local freshness window when we already have synced brands & products in localStorage.
+    const PUBLIC_SDK_TTL_MS = 10 * 60 * 1000;
     if (
       this.isLocalCatalogFresh(PUBLIC_SDK_TTL_MS) &&
       this.cachedProducts.length > 0 &&
@@ -733,6 +788,9 @@ class StoreService {
       this.notifyBrandListeners();
       return;
     }
+
+    // Re-check right before firing SDK reads in case auth restored an admin session while awaiting
+    if (this.productsUnsubscribe) return;
 
     const [productsRes, brandsRes, categoriesRes, settingsRes] = await Promise.allSettled([
       getDocs(collection(db, 'products')),
@@ -746,7 +804,8 @@ class StoreService {
     if (productsRes.status === 'fulfilled') {
       const list: Product[] = [];
       productsRes.value.forEach((docSnap) => {
-        list.push(docSnap.data() as Product);
+        const data = docSnap.data() as Product;
+        list.push({ ...data, id: data.id || docSnap.id });
       });
       if (list.length > 0) {
         this.applyProductsList(list);
@@ -759,7 +818,8 @@ class StoreService {
     if (brandsRes.status === 'fulfilled') {
       const list: Brand[] = [];
       brandsRes.value.forEach((docSnap) => {
-        list.push(docSnap.data() as Brand);
+        const data = docSnap.data() as Brand;
+        list.push({ ...data, id: data.id || docSnap.id });
       });
       this.applyBrandsList(list);
       anySuccess = true;
@@ -772,7 +832,8 @@ class StoreService {
     if (categoriesRes.status === 'fulfilled') {
       const list: CategoryItem[] = [];
       categoriesRes.value.forEach((docSnap) => {
-        list.push(docSnap.data() as CategoryItem);
+        const data = docSnap.data() as CategoryItem;
+        list.push({ ...data, id: data.id || docSnap.id });
       });
       this.applyCategoriesList(list);
       anySuccess = true;
@@ -801,7 +862,8 @@ class StoreService {
           (snapshot) => {
             const list: Product[] = [];
             snapshot.forEach((docSnap) => {
-              list.push(docSnap.data() as Product);
+              const data = docSnap.data() as Product;
+              list.push({ ...data, id: data.id || docSnap.id });
             });
             this.applyProductsList(list);
             this.markCatalogSyncedNow();
@@ -822,7 +884,8 @@ class StoreService {
           (snapshot) => {
             const list: Brand[] = [];
             snapshot.forEach((docSnap) => {
-              list.push(docSnap.data() as Brand);
+              const data = docSnap.data() as Brand;
+              list.push({ ...data, id: data.id || docSnap.id });
             });
             this.applyBrandsList(list);
           },
@@ -845,7 +908,8 @@ class StoreService {
           (snapshot) => {
             const list: CategoryItem[] = [];
             snapshot.forEach((docSnap) => {
-              list.push(docSnap.data() as CategoryItem);
+              const data = docSnap.data() as CategoryItem;
+              list.push({ ...data, id: data.id || docSnap.id });
             });
             this.applyCategoriesList(list);
           },
@@ -975,7 +1039,8 @@ class StoreService {
 
   async seedCatalogIfEmpty(): Promise<void> {
     try {
-      const snapshot = await getDocs(collection(db, 'products'));
+      // Uses limit(1) so checking whether /products is empty costs only 1 Firestore read instead of reading the entire catalog
+      const snapshot = await getDocs(query(collection(db, 'products'), limit(1)));
       if (snapshot.empty) {
         await this.seedCatalogToFirestore();
       }
@@ -1126,6 +1191,7 @@ class StoreService {
         'Tu sesión administrativa de Firebase no está activa o expiró. Cierra sesión y vuelve a ingresar con tu correo y contraseña para guardar cambios.'
       );
     }
+    this.markLocalAdminWriteNow();
   }
 
   private formatFirestoreAdminError(error: unknown, fallbackMessage: string): Error {
@@ -3234,23 +3300,26 @@ class StoreService {
   }
 
   async saveSettings(newSettings: Partial<StoreSettings>): Promise<StoreSettings> {
+    this.ensureAdminAuthorized();
     const normalized = normalizeStoreSettings({ ...this.cachedSettings, ...newSettings });
     const merged = sanitizeForFirestore(normalized);
-    this.cachedSettings = merged;
 
+    try {
+      await setDoc(doc(db, 'settings', 'store'), merged, { merge: true });
+    } catch (error) {
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo guardar la configuración de la tienda en Firebase.'
+      );
+    }
+
+    this.cachedSettings = merged;
     try {
       localStorage.setItem('dulzara_settings_v1', JSON.stringify(merged));
     } catch (e) {
       console.warn('Could not save settings to localStorage:', e);
     }
-
     this.notifySettingsListeners();
-
-    try {
-      await setDoc(doc(db, 'settings', 'store'), merged, { merge: true });
-    } catch (error) {
-      console.warn('Firestore settings sync notice (saved in local store):', error);
-    }
 
     return merged;
   }

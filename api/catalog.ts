@@ -3,7 +3,7 @@ const FIRESTORE_DATABASE_ID =
   'ai-studio-dulzaratiendadem-a5afeb1e-af60-4534-9811-a82e4d0c9908';
 const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents`;
 
-const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes in-memory cache per warm serverless instance
+const CATALOG_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes in-memory cache per warm serverless instance
 
 const PRIVATE_PRODUCT_FIELDS = new Set([
   'supplierCost',
@@ -256,12 +256,12 @@ export default async function handler(
     return;
   }
 
-  // Edge CDN caches valid catalog responses for 5 minutes + serves stale while revalidating for 1 hour,
-  // reducing thousands of visitor page loads to a tiny handful of Firestore reads per day.
+  // Edge CDN caches valid catalog responses for 30 minutes + serves stale while revalidating for 24 hours,
+  // keeping daily Firestore reads minimal across global Vercel PoPs even under heavy Instagram/Google traffic.
   if (result.stale) {
-    res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+    res.setHeader('Cache-Control', 'public, s-maxage=120, stale-while-revalidate=600');
   } else {
-    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=3600');
+    res.setHeader('Cache-Control', 'public, s-maxage=1800, stale-while-revalidate=86400');
   }
 
   res.status(200).send(

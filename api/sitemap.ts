@@ -115,7 +115,8 @@ function isProductAvailableDoc(fields: Record<string, FirestoreValue> | undefine
 
 async function fetchCollection(
   collectionName: string,
-  pageSize: number
+  pageSize: number,
+  fieldPaths?: string[]
 ): Promise<{ docs: FirestoreDocument[]; ok: boolean }> {
   const results: FirestoreDocument[] = [];
   let pageToken = '';
@@ -127,6 +128,11 @@ async function fetchCollection(
     try {
       const qs = new URLSearchParams({ pageSize: String(pageSize) });
       if (pageToken) qs.set('pageToken', pageToken);
+      if (fieldPaths && fieldPaths.length > 0) {
+        for (const field of fieldPaths) {
+          qs.append('mask.fieldPaths', field);
+        }
+      }
       const res = await fetch(
         `${FIRESTORE_BASE}/${collectionName}?${qs.toString()}`,
         { signal: controller.signal }
@@ -149,7 +155,7 @@ async function fetchCollection(
   return { docs: results, ok };
 }
 
-const SITEMAP_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes in-memory cache
+const SITEMAP_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours in-memory cache
 
 interface CachedSitemapData {
   brandDocs: FirestoreDocument[];
@@ -184,9 +190,21 @@ async function getSitemapData() {
   inflightSitemapFetch = (async () => {
     try {
       const [brandsRes, categoriesRes, productsRes] = await Promise.all([
-        fetchCollection('brands', 200),
-        fetchCollection('categories', 200),
-        fetchCollection('products', 500),
+        fetchCollection('brands', 200, ['name', 'slug', 'updatedAt', 'createdAt']),
+        fetchCollection('categories', 200, ['name', 'slug', 'subcategories', 'updatedAt', 'createdAt']),
+        fetchCollection('products', 500, [
+          'name',
+          'slug',
+          'category',
+          'subcategory',
+          'isRecognizedBrand',
+          'brandId',
+          'catalogAvailability',
+          'stock',
+          'shades',
+          'updatedAt',
+          'createdAt',
+        ]),
       ]);
 
       if (brandsRes.ok && categoriesRes.ok && productsRes.ok) {
@@ -457,7 +475,7 @@ export default async function handler(
   res.setHeader('Content-Type', 'application/xml; charset=utf-8');
   res.setHeader(
     'Cache-Control',
-    canCache ? 'public, s-maxage=3600, stale-while-revalidate=86400' : 'no-store'
+    canCache ? 'public, s-maxage=7200, stale-while-revalidate=86400' : 'no-store'
   );
   res.status(200).send(xmlLines.join('\n'));
 }
