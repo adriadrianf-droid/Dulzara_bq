@@ -257,6 +257,103 @@ async function fetchCollection(
   return { docs, ok };
 }
 
+const SEO_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes in-memory cache per warm instance
+
+interface SeoDataSnapshot {
+  brands: BrandRecord[];
+  categories: CategoryRecord[];
+  products: ProductRecord[];
+  fetchedAt: number;
+}
+
+let cachedSeoSnapshot: SeoDataSnapshot | null = null;
+let inflightSeoFetch: Promise<{
+  brands: BrandRecord[];
+  categories: CategoryRecord[];
+  products: ProductRecord[];
+  brandsOk: boolean;
+  productsOk: boolean;
+  canCache: boolean;
+}> | null = null;
+
+async function getSeoData(): Promise<{
+  brands: BrandRecord[];
+  categories: CategoryRecord[];
+  products: ProductRecord[];
+  brandsOk: boolean;
+  productsOk: boolean;
+  canCache: boolean;
+}> {
+  const now = Date.now();
+  if (cachedSeoSnapshot && now - cachedSeoSnapshot.fetchedAt < SEO_CACHE_TTL_MS) {
+    return {
+      brands: cachedSeoSnapshot.brands,
+      categories: cachedSeoSnapshot.categories,
+      products: cachedSeoSnapshot.products,
+      brandsOk: true,
+      productsOk: true,
+      canCache: true,
+    };
+  }
+
+  if (inflightSeoFetch) {
+    return inflightSeoFetch;
+  }
+
+  inflightSeoFetch = (async () => {
+    try {
+      const [brandsResult, categoriesResult, productsResult] = await Promise.all([
+        fetchCollection('brands', 200),
+        fetchCollection('categories', 200),
+        fetchCollection('products', 500),
+      ]);
+
+      if (brandsResult.ok && categoriesResult.ok && productsResult.ok) {
+        const snapshot: SeoDataSnapshot = {
+          brands: mapBrands(brandsResult.docs),
+          categories: mapCategories(categoriesResult.docs),
+          products: mapProducts(productsResult.docs),
+          fetchedAt: Date.now(),
+        };
+        cachedSeoSnapshot = snapshot;
+        return {
+          brands: snapshot.brands,
+          categories: snapshot.categories,
+          products: snapshot.products,
+          brandsOk: true,
+          productsOk: true,
+          canCache: true,
+        };
+      }
+
+      // If Firestore returns 429 or transient error, serve last good in-memory snapshot instead of empty HTML
+      if (cachedSeoSnapshot) {
+        return {
+          brands: cachedSeoSnapshot.brands,
+          categories: cachedSeoSnapshot.categories,
+          products: cachedSeoSnapshot.products,
+          brandsOk: true,
+          productsOk: true,
+          canCache: true,
+        };
+      }
+
+      return {
+        brands: mapBrands(brandsResult.docs),
+        categories: mapCategories(categoriesResult.docs),
+        products: mapProducts(productsResult.docs),
+        brandsOk: brandsResult.ok,
+        productsOk: productsResult.ok,
+        canCache: false,
+      };
+    } finally {
+      inflightSeoFetch = null;
+    }
+  })();
+
+  return inflightSeoFetch;
+}
+
 function mapBrands(docs: FirestoreDocument[]): BrandRecord[] {
   return docs
     .map((doc) => {
@@ -540,15 +637,17 @@ export default async function handler(
   const { path: cleanPath, hasFilterQuery } = extractRequestInfo(req);
   const parts = cleanPath.split('/').filter(Boolean);
 
-  const [brandsResult, categoriesResult, productsResult] = await Promise.all([
-    fetchCollection('brands', 200),
-    fetchCollection('categories', 200),
-    fetchCollection('products', 500),
-  ]);
-
-  const brands = mapBrands(brandsResult.docs);
-  const categories = mapCategories(categoriesResult.docs);
-  const products = mapProducts(productsResult.docs);
+  const {
+    brands,
+    categories,
+    products,
+    brandsOk,
+    productsOk,
+    canCache,
+  } = await getSeoData();
+  const seoCacheControl = canCache
+    ? 'public, s-maxage=3600, stale-while-revalidate=86400'
+    : 'no-store';
   const availableProducts = products.filter(isProductAvailable);
   const brandsById = new Map(brands.map((b) => [b.id, b]));
 
@@ -713,7 +812,7 @@ export default async function handler(
     });
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+    res.setHeader('Cache-Control', seoCacheControl);
     res.status(200).send(html);
     return;
   }
@@ -796,7 +895,7 @@ export default async function handler(
     });
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+    res.setHeader('Cache-Control', seoCacheControl);
     res.status(200).send(html);
     return;
   }
@@ -840,7 +939,7 @@ export default async function handler(
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.status(productsResult.ok ? 404 : 200).send(html);
+      res.status(productsOk ? 404 : 200).send(html);
       return;
     }
 
@@ -875,7 +974,7 @@ export default async function handler(
         });
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
-        res.status(productsResult.ok ? 404 : 200).send(html);
+        res.status(productsOk ? 404 : 200).send(html);
         return;
       }
 
@@ -940,7 +1039,7 @@ export default async function handler(
       });
 
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+      res.setHeader('Cache-Control', seoCacheControl);
       res.status(200).send(html);
       return;
     }
@@ -1018,7 +1117,7 @@ export default async function handler(
     });
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+    res.setHeader('Cache-Control', seoCacheControl);
     res.status(200).send(html);
     return;
   }
@@ -1097,7 +1196,7 @@ export default async function handler(
     });
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+    res.setHeader('Cache-Control', seoCacheControl);
     res.status(200).send(html);
     return;
   }
@@ -1126,7 +1225,7 @@ export default async function handler(
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.status(brandsResult.ok ? 404 : 200).send(html);
+      res.status(brandsOk ? 404 : 200).send(html);
       return;
     }
 
@@ -1213,7 +1312,7 @@ export default async function handler(
     });
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+    res.setHeader('Cache-Control', seoCacheControl);
     res.status(200).send(html);
     return;
   }
@@ -1242,7 +1341,7 @@ export default async function handler(
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.status(productsResult.ok ? 404 : 200).send(html);
+      res.status(productsOk ? 404 : 200).send(html);
       return;
     }
 
@@ -1352,7 +1451,7 @@ export default async function handler(
     });
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+    res.setHeader('Cache-Control', seoCacheControl);
     res.status(200).send(html);
     return;
   }
@@ -1428,6 +1527,6 @@ export default async function handler(
   });
 
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+  res.setHeader('Cache-Control', seoCacheControl);
   res.status(200).send(html);
 }

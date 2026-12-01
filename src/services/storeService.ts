@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   setDoc,
   updateDoc,
@@ -417,6 +418,10 @@ class StoreService {
   private settingsListeners: ((settings: StoreSettings) => void)[] = [];
   private ordersUnsubscribe: (() => void) | null = null;
   private inventoryUnsubscribe: (() => void) | null = null;
+  private productsUnsubscribe: (() => void) | null = null;
+  private brandsUnsubscribe: (() => void) | null = null;
+  private categoriesUnsubscribe: (() => void) | null = null;
+  private settingsUnsubscribe: (() => void) | null = null;
   private isInitialized = false;
 
   constructor() {
@@ -562,110 +567,99 @@ class StoreService {
     }
   }
 
+  private applyProductsList(rawItems: Product[]) {
+    const list: Product[] = [];
+    for (const rawItem of rawItems) {
+      if (rawItem && rawItem.id && !LEGACY_DELETED_IDS.has(rawItem.id)) {
+        list.push(normalizeProductWithShades(rawItem));
+      }
+    }
+    const uniqueProducts = this.dedupeById(list).sort((a, b) => {
+      const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tB - tA;
+    });
+    this.cachedProducts = uniqueProducts;
+    this.saveProductsToLocalStorage();
+    this.notifyProductListeners();
+    if (!this.hasFirestoreCategories) {
+      this.notifyCategoryListeners();
+    }
+  }
+
+  private applyBrandsList(rawBrands: Brand[]) {
+    const list: Brand[] = [];
+    for (const rawBrand of rawBrands) {
+      if (rawBrand && rawBrand.id && rawBrand.name) {
+        list.push(normalizeBrand(rawBrand));
+      }
+    }
+    const uniqueBrands = this.dedupeById(list).sort((a, b) =>
+      a.name.localeCompare(b.name, 'es', { sensitivity: 'base' })
+    );
+    this.cachedBrands = uniqueBrands;
+    this.hasLoadedBrands = true;
+    this.saveBrandsToLocalStorage();
+    this.notifyBrandListeners();
+  }
+
+  private applyCategoriesList(rawCategories: CategoryItem[]) {
+    const list: CategoryItem[] = [];
+    for (const rawCat of rawCategories) {
+      if (rawCat && rawCat.id && rawCat.name) {
+        list.push(normalizeCategoryItem(rawCat, list.length));
+      }
+    }
+    const uniqueCategories = this.dedupeById(list).sort((a, b) => a.order - b.order);
+    this.cachedCategories = uniqueCategories;
+    this.hasFirestoreCategories = uniqueCategories.length > 0;
+    this.saveCategoriesToLocalStorage();
+    this.notifyCategoryListeners();
+  }
+
+  private applySettingsDoc(rawSettings: Partial<StoreSettings> | null | undefined) {
+    if (!rawSettings || typeof rawSettings !== 'object') return;
+    this.cachedSettings = normalizeStoreSettings(rawSettings);
+    try {
+      localStorage.setItem('dulzara_settings_v1', JSON.stringify(this.cachedSettings));
+    } catch {
+      // Ignored
+    }
+    this.notifySettingsListeners();
+  }
+
+  private markCatalogSyncedNow() {
+    try {
+      localStorage.setItem('dulzara_catalog_synced_at', String(Date.now()));
+    } catch {
+      // Ignored
+    }
+  }
+
+  private isLocalCatalogFresh(maxAgeMs: number): boolean {
+    try {
+      const raw = localStorage.getItem('dulzara_catalog_synced_at');
+      if (!raw) return false;
+      const syncedAt = Number(raw);
+      if (!Number.isFinite(syncedAt) || syncedAt <= 0) return false;
+      return Date.now() - syncedAt < maxAgeMs;
+    } catch {
+      return false;
+    }
+  }
+
   /**
-   * Initializes real-time listener with Firestore as source of truth
+   * Loads the public storefront catalog with minimal Firestore read usage:
+   * 1. Tries Vercel Edge-cached `/api/catalog` first (0 Firestore reads per shopper on production).
+   * 2. Falls back to one-shot Firestore `getDocs`/`getDoc` (with a 3-minute local freshness guard)
+   *    when `/api/catalog` is unavailable (e.g., local Vite preview).
+   * Authenticated admin sessions upgrade automatically to live `onSnapshot` listeners.
    */
   private async initRealtimeSubscriptions() {
     if (this.isInitialized) return;
     this.isInitialized = true;
 
-    // Subscribe to /products
-    try {
-      const productsRef = collection(db, 'products');
-      onSnapshot(
-        productsRef,
-        (snapshot) => {
-          const list: Product[] = [];
-          snapshot.forEach((docSnap) => {
-            const rawItem = docSnap.data() as Product;
-            if (rawItem && rawItem.id && !LEGACY_DELETED_IDS.has(rawItem.id)) {
-              const normalized = normalizeProductWithShades(rawItem);
-              list.push(normalized);
-            }
-          });
-          // Keep consistent ordering by createdAt descending or id
-          const uniqueProducts = this.dedupeById(list).sort((a, b) => {
-            const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-            const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-            return tB - tA;
-          });
-          this.cachedProducts = uniqueProducts;
-          this.saveProductsToLocalStorage();
-          this.notifyProductListeners();
-          if (!this.hasFirestoreCategories) {
-            this.notifyCategoryListeners();
-          }
-        },
-        (error) => {
-          console.warn('Realtime products listener notice (operating in local resilience mode):', error);
-        }
-      );
-    } catch (e) {
-      console.warn('Could not establish realtime product listener:', e);
-    }
-
-    // Subscribe to /brands
-    try {
-      const brandsRef = collection(db, 'brands');
-      onSnapshot(
-        brandsRef,
-        (snapshot) => {
-          const list: Brand[] = [];
-          snapshot.forEach((docSnap) => {
-            const rawBrand = docSnap.data() as Brand;
-            if (rawBrand && rawBrand.id && rawBrand.name) {
-              list.push(normalizeBrand(rawBrand));
-            }
-          });
-          const uniqueBrands = this.dedupeById(list).sort((a, b) =>
-            a.name.localeCompare(b.name, 'es', { sensitivity: 'base' })
-          );
-          this.cachedBrands = uniqueBrands;
-          this.hasLoadedBrands = true;
-          this.saveBrandsToLocalStorage();
-          this.notifyBrandListeners();
-        },
-        (error) => {
-          console.warn('Realtime brands listener notice:', error);
-          this.hasLoadedBrands = true;
-          this.notifyBrandListeners();
-        }
-      );
-    } catch (e) {
-      console.warn('Could not establish realtime brands listener:', e);
-      this.hasLoadedBrands = true;
-    }
-
-    // Subscribe to /categories
-    try {
-      const categoriesRef = collection(db, 'categories');
-      onSnapshot(
-        categoriesRef,
-        (snapshot) => {
-          const list: CategoryItem[] = [];
-          snapshot.forEach((docSnap) => {
-            const rawCat = docSnap.data() as CategoryItem;
-            if (rawCat && rawCat.id && rawCat.name) {
-              list.push(normalizeCategoryItem(rawCat, list.length));
-            }
-          });
-          const uniqueCategories = this.dedupeById(list).sort((a, b) => a.order - b.order);
-          this.cachedCategories = uniqueCategories;
-          this.hasFirestoreCategories = uniqueCategories.length > 0;
-          this.saveCategoriesToLocalStorage();
-          this.notifyCategoryListeners();
-        },
-        (error) => {
-          console.warn('Realtime categories listener notice:', error);
-          this.notifyCategoryListeners();
-        }
-      );
-    } catch (e) {
-      console.warn('Could not establish realtime categories listener:', e);
-    }
-
-    // Subscribe to private admin-only collections (/product_inventory and /orders)
-    // strictly when an authenticated administrator session is active.
+    // Upgrade to full real-time Firestore listeners only when an authenticated admin session is active
     authService.onAuthChanged((adminUser) => {
       if (adminUser) {
         this.attachAdminRealtimeListeners();
@@ -674,33 +668,215 @@ class StoreService {
       }
     });
 
-    // Subscribe to /settings/store
+    await this.syncPublicCatalog();
+  }
+
+  private async fetchCatalogFromCdnApi(): Promise<boolean> {
+    if (typeof window === 'undefined' || typeof fetch !== 'function') return false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      const settingsRef = doc(db, 'settings', 'store');
-      onSnapshot(
-        settingsRef,
-        (docSnap) => {
-          if (docSnap.exists()) {
-            const firestoreSettings = docSnap.data() as Partial<StoreSettings>;
-            this.cachedSettings = normalizeStoreSettings(firestoreSettings);
-            try {
-              localStorage.setItem('dulzara_settings_v1', JSON.stringify(this.cachedSettings));
-            } catch {
-              // Ignored
-            }
-            this.notifySettingsListeners();
-          }
-        },
-        (error) => {
-          console.warn('Settings listener notice:', error);
-        }
-      );
-    } catch (e) {
-      console.warn('Settings listener notice:', e);
+      const res = await fetch('/api/catalog', {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) return false;
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) return false;
+
+      const data = (await res.json()) as {
+        ok?: boolean;
+        products?: Product[];
+        brands?: Brand[];
+        categories?: CategoryItem[];
+        settings?: Partial<StoreSettings> | null;
+      };
+      if (!data || !data.ok) return false;
+
+      if (Array.isArray(data.products) && data.products.length > 0) {
+        this.applyProductsList(data.products);
+      }
+      if (Array.isArray(data.brands)) {
+        this.applyBrandsList(data.brands);
+      }
+      if (Array.isArray(data.categories)) {
+        this.applyCategoriesList(data.categories);
+      }
+      if (data.settings) {
+        this.applySettingsDoc(data.settings);
+      }
+
+      this.markCatalogSyncedNow();
+      return true;
+    } catch {
+      clearTimeout(timer);
+      return false;
+    }
+  }
+
+  private async syncPublicCatalog(): Promise<void> {
+    // 1. Prefer CDN-cached /api/catalog on production (scales to thousands of visitors without exhausting Firestore quota)
+    const loadedFromCdn = await this.fetchCatalogFromCdnApi();
+    if (loadedFromCdn) return;
+
+    // 2. Fallback to one-shot Firestore SDK reads (used in local dev / preview).
+    // Respect a 3-minute local freshness window when we already have synced brands & products in localStorage.
+    const PUBLIC_SDK_TTL_MS = 3 * 60 * 1000;
+    if (
+      this.isLocalCatalogFresh(PUBLIC_SDK_TTL_MS) &&
+      this.cachedProducts.length > 0 &&
+      this.cachedBrands.length > 0
+    ) {
+      this.hasLoadedBrands = true;
+      this.notifyBrandListeners();
+      return;
+    }
+
+    const [productsRes, brandsRes, categoriesRes, settingsRes] = await Promise.allSettled([
+      getDocs(collection(db, 'products')),
+      getDocs(collection(db, 'brands')),
+      getDocs(collection(db, 'categories')),
+      getDoc(doc(db, 'settings', 'store')),
+    ]);
+
+    let anySuccess = false;
+
+    if (productsRes.status === 'fulfilled') {
+      const list: Product[] = [];
+      productsRes.value.forEach((docSnap) => {
+        list.push(docSnap.data() as Product);
+      });
+      if (list.length > 0) {
+        this.applyProductsList(list);
+      }
+      anySuccess = true;
+    } else {
+      console.warn('Public products fetch notice (operating in local resilience mode):', productsRes.reason);
+    }
+
+    if (brandsRes.status === 'fulfilled') {
+      const list: Brand[] = [];
+      brandsRes.value.forEach((docSnap) => {
+        list.push(docSnap.data() as Brand);
+      });
+      this.applyBrandsList(list);
+      anySuccess = true;
+    } else {
+      console.warn('Public brands fetch notice:', brandsRes.reason);
+      this.hasLoadedBrands = true;
+      this.notifyBrandListeners();
+    }
+
+    if (categoriesRes.status === 'fulfilled') {
+      const list: CategoryItem[] = [];
+      categoriesRes.value.forEach((docSnap) => {
+        list.push(docSnap.data() as CategoryItem);
+      });
+      this.applyCategoriesList(list);
+      anySuccess = true;
+    } else {
+      console.warn('Public categories fetch notice:', categoriesRes.reason);
+      this.notifyCategoryListeners();
+    }
+
+    if (settingsRes.status === 'fulfilled' && settingsRes.value.exists()) {
+      this.applySettingsDoc(settingsRes.value.data() as Partial<StoreSettings>);
+      anySuccess = true;
+    } else if (settingsRes.status === 'rejected') {
+      console.warn('Public settings fetch notice:', settingsRes.reason);
+    }
+
+    if (anySuccess) {
+      this.markCatalogSyncedNow();
     }
   }
 
   private attachAdminRealtimeListeners() {
+    if (!this.productsUnsubscribe) {
+      try {
+        this.productsUnsubscribe = onSnapshot(
+          collection(db, 'products'),
+          (snapshot) => {
+            const list: Product[] = [];
+            snapshot.forEach((docSnap) => {
+              list.push(docSnap.data() as Product);
+            });
+            this.applyProductsList(list);
+            this.markCatalogSyncedNow();
+          },
+          (error) => {
+            console.warn('Admin products listener notice:', error);
+          }
+        );
+      } catch (e) {
+        console.warn('Could not establish realtime product listener:', e);
+      }
+    }
+
+    if (!this.brandsUnsubscribe) {
+      try {
+        this.brandsUnsubscribe = onSnapshot(
+          collection(db, 'brands'),
+          (snapshot) => {
+            const list: Brand[] = [];
+            snapshot.forEach((docSnap) => {
+              list.push(docSnap.data() as Brand);
+            });
+            this.applyBrandsList(list);
+          },
+          (error) => {
+            console.warn('Admin brands listener notice:', error);
+            this.hasLoadedBrands = true;
+            this.notifyBrandListeners();
+          }
+        );
+      } catch (e) {
+        console.warn('Could not establish realtime brands listener:', e);
+        this.hasLoadedBrands = true;
+      }
+    }
+
+    if (!this.categoriesUnsubscribe) {
+      try {
+        this.categoriesUnsubscribe = onSnapshot(
+          collection(db, 'categories'),
+          (snapshot) => {
+            const list: CategoryItem[] = [];
+            snapshot.forEach((docSnap) => {
+              list.push(docSnap.data() as CategoryItem);
+            });
+            this.applyCategoriesList(list);
+          },
+          (error) => {
+            console.warn('Admin categories listener notice:', error);
+            this.notifyCategoryListeners();
+          }
+        );
+      } catch (e) {
+        console.warn('Could not establish realtime categories listener:', e);
+      }
+    }
+
+    if (!this.settingsUnsubscribe) {
+      try {
+        this.settingsUnsubscribe = onSnapshot(
+          doc(db, 'settings', 'store'),
+          (docSnap) => {
+            if (docSnap.exists()) {
+              this.applySettingsDoc(docSnap.data() as Partial<StoreSettings>);
+            }
+          },
+          (error) => {
+            console.warn('Admin settings listener notice:', error);
+          }
+        );
+      } catch (e) {
+        console.warn('Settings listener notice:', e);
+      }
+    }
+
     if (!this.inventoryUnsubscribe) {
       try {
         const invRef = collection(db, 'product_inventory');
@@ -754,6 +930,22 @@ class StoreService {
   }
 
   private detachAdminRealtimeListeners() {
+    if (this.productsUnsubscribe) {
+      this.productsUnsubscribe();
+      this.productsUnsubscribe = null;
+    }
+    if (this.brandsUnsubscribe) {
+      this.brandsUnsubscribe();
+      this.brandsUnsubscribe = null;
+    }
+    if (this.categoriesUnsubscribe) {
+      this.categoriesUnsubscribe();
+      this.categoriesUnsubscribe = null;
+    }
+    if (this.settingsUnsubscribe) {
+      this.settingsUnsubscribe();
+      this.settingsUnsubscribe = null;
+    }
     if (this.inventoryUnsubscribe) {
       this.inventoryUnsubscribe();
       this.inventoryUnsubscribe = null;

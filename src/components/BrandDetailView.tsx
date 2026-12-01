@@ -1,7 +1,9 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   ArrowLeft,
+  ArrowRight,
   ChevronRight,
+  CornerDownLeft,
   Search,
   Share2,
   Check,
@@ -17,7 +19,12 @@ import {
   OFFICIAL_CATEGORIES,
 } from '../types/store';
 import { getBrandSlug, CANONICAL_ORIGIN } from '../utils/seo';
-import { matchesSearchQuery } from '../utils/formatters';
+import {
+  formatCOP,
+  getSpanishWordVariants,
+  matchesSearchQuery,
+  normalizeSearchText,
+} from '../utils/formatters';
 import { ProductCard } from './ProductCard';
 import { CatalogFilterBar } from './CatalogFilterBar';
 
@@ -54,11 +61,17 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
   const [isDiscountsActive, setIsDiscountsActive] = useState(false);
   const [sortBy, setSortBy] = useState<CatalogSortOption>('all');
   const [linkCopied, setLinkCopied] = useState(false);
+  const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const copyTimerRef = useRef<number | null>(null);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Reset local filters when switching brands
   useEffect(() => {
     setLocalSearch('');
+    setSearchDropdownOpen(false);
+    setHighlightedIndex(-1);
     setSelectedCategory(null);
     setSelectedSubcategory(null);
     setMinPrice('');
@@ -70,6 +83,24 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
   useEffect(() => {
     setSelectedSubcategory(null);
   }, [selectedCategory]);
+
+  // Dismiss brand search dropdown on click outside
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(event.target as Node)
+      ) {
+        setSearchDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  useEffect(() => {
+    setHighlightedIndex(-1);
+  }, [localSearch]);
 
   useEffect(() => {
     return () => {
@@ -122,6 +153,135 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
 
   const handleToggleDiscounts = () => {
     setIsDiscountsActive((prev) => !prev);
+  };
+
+  // Live predictive autocomplete suggestions strictly scoped to this brand's products
+  const normalizedLocalSearch = normalizeSearchText(localSearch);
+
+  const { brandSuggestions, totalBrandMatches } = useMemo(() => {
+    if (!normalizedLocalSearch || allBrandProducts.length === 0) {
+      return { brandSuggestions: [], totalBrandMatches: 0 };
+    }
+
+    const matches = allBrandProducts.filter((product) => {
+      const matchesShade =
+        Array.isArray(product.shades) &&
+        product.shades.some((s) => matchesSearchQuery(s.name, normalizedLocalSearch));
+      return (
+        matchesSearchQuery(product.name, normalizedLocalSearch) ||
+        matchesSearchQuery(product.category || '', normalizedLocalSearch) ||
+        matchesSearchQuery(product.subcategory || '', normalizedLocalSearch) ||
+        matchesSearchQuery(product.shortDescription || '', normalizedLocalSearch) ||
+        matchesSearchQuery(product.description || '', normalizedLocalSearch) ||
+        matchesShade
+      );
+    });
+
+    // Rank exact prefix matches on product name first (same relevance order as main Navbar search)
+    matches.sort((a, b) => {
+      const aNorm = normalizeSearchText(a.name);
+      const bNorm = normalizeSearchText(b.name);
+      const aStarts = aNorm.startsWith(normalizedLocalSearch);
+      const bStarts = bNorm.startsWith(normalizedLocalSearch);
+      if (aStarts && !bStarts) return -1;
+      if (!aStarts && bStarts) return 1;
+      return 0;
+    });
+
+    return {
+      brandSuggestions: matches.slice(0, 5),
+      totalBrandMatches: matches.length,
+    };
+  }, [normalizedLocalSearch, allBrandProducts]);
+
+  const handleSelectSuggestedProduct = (product: Product) => {
+    setSearchDropdownOpen(false);
+    searchInputRef.current?.blur();
+    if (onOpenProduct) {
+      onOpenProduct(product);
+    } else {
+      onQuickView(product);
+    }
+  };
+
+  const handleCommitBrandSearch = () => {
+    setSearchDropdownOpen(false);
+    searchInputRef.current?.blur();
+    const gridEl = document.getElementById('grid-productos-marca');
+    if (gridEl) {
+      const y = gridEl.getBoundingClientRect().top + window.scrollY - 96;
+      window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
+    }
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      if (brandSuggestions.length > 0) {
+        e.preventDefault();
+        setHighlightedIndex((prev) => (prev + 1) % brandSuggestions.length);
+        setSearchDropdownOpen(true);
+      }
+    } else if (e.key === 'ArrowUp') {
+      if (brandSuggestions.length > 0) {
+        e.preventDefault();
+        setHighlightedIndex(
+          (prev) => (prev - 1 + brandSuggestions.length) % brandSuggestions.length
+        );
+        setSearchDropdownOpen(true);
+      }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (
+        searchDropdownOpen &&
+        highlightedIndex >= 0 &&
+        brandSuggestions[highlightedIndex]
+      ) {
+        handleSelectSuggestedProduct(brandSuggestions[highlightedIndex]);
+      } else {
+        handleCommitBrandSearch();
+      }
+    } else if (e.key === 'Escape') {
+      setSearchDropdownOpen(false);
+      searchInputRef.current?.blur();
+    }
+  };
+
+  const renderHighlightedText = (text: string, query: string) => {
+    if (!query.trim()) return text;
+    const normText = normalizeSearchText(text);
+    const normQuery = normalizeSearchText(query);
+    if (!normQuery) return text;
+
+    const queryVariants = getSpanishWordVariants(normQuery);
+    let bestIndex = -1;
+    let matchLen = 0;
+
+    for (const variant of [normQuery, ...queryVariants]) {
+      const idx = normText.indexOf(variant);
+      if (idx !== -1) {
+        bestIndex = idx;
+        matchLen = variant.length;
+        break;
+      }
+    }
+
+    if (bestIndex === -1 || matchLen === 0) {
+      return text;
+    }
+
+    const before = text.slice(0, bestIndex);
+    const match = text.slice(bestIndex, bestIndex + matchLen);
+    const after = text.slice(bestIndex + matchLen);
+
+    return (
+      <>
+        {before}
+        <span className="text-[#B9788B] font-bold bg-[#F7E5E9]/90 rounded px-0.5">
+          {match}
+        </span>
+        {after}
+      </>
+    );
   };
 
   const filteredProducts = useMemo(() => {
@@ -409,25 +569,157 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
         <div className="space-y-4">
           {/* Search & Category Pills */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="relative w-full md:w-80">
+            <div ref={searchContainerRef} className="relative w-full md:w-80">
               <Search className="w-4 h-4 text-[#B9788B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                ref={searchInputRef}
                 type="text"
                 value={localSearch}
-                onChange={(e) => setLocalSearch(e.target.value)}
+                onFocus={() => {
+                  if (localSearch.trim().length > 0) {
+                    setSearchDropdownOpen(true);
+                  }
+                }}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setLocalSearch(nextVal);
+                  setSearchDropdownOpen(nextVal.trim().length > 0);
+                }}
+                onKeyDown={handleSearchKeyDown}
                 placeholder={`Buscar en ${brand.name}...`}
                 aria-label={`Buscar productos de ${brand.name}`}
+                aria-expanded={searchDropdownOpen && normalizedLocalSearch.length > 0}
+                aria-autocomplete="list"
                 className="w-full pl-10 pr-8 py-2 text-xs sm:text-[13px] bg-white border border-[#E8BFCB] focus:border-[#B9788B] focus:ring-2 focus:ring-[#F7E5E9] rounded-xl focus:outline-none text-[#382A30] placeholder-[#382A30]/45 transition-all"
               />
               {localSearch && (
                 <button
                   type="button"
-                  onClick={() => setLocalSearch('')}
+                  onClick={() => {
+                    setLocalSearch('');
+                    setSearchDropdownOpen(false);
+                    searchInputRef.current?.focus();
+                  }}
                   aria-label="Limpiar búsqueda"
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#382A30]/50 hover:text-[#382A30] cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
+              )}
+
+              {/* Brand-Scoped Live Predictive Search Dropdown */}
+              {searchDropdownOpen && normalizedLocalSearch.length > 0 && (
+                <div className="absolute left-0 right-0 sm:right-auto sm:w-96 max-w-full sm:max-w-[calc(100vw-2rem)] top-full mt-2 bg-white/98 backdrop-blur-md rounded-2xl shadow-2xl border border-[#E8BFCB] overflow-hidden z-50 animate-in fade-in slide-in-from-top-2 duration-150">
+                  {brandSuggestions.length > 0 ? (
+                    <div>
+                      <div className="px-3.5 py-2 bg-[#F7E5E9]/50 border-b border-[#E8BFCB]/40 flex items-center justify-between text-[11px] font-medium text-[#382A30]/70">
+                        <span className="flex items-center gap-1.5 min-w-0 truncate">
+                          <Sparkles className="w-3 h-3 text-[#B9788B] shrink-0" />
+                          <span className="truncate">
+                            En {brand.name} ({totalBrandMatches})
+                          </span>
+                        </span>
+                        <span className="text-[10px] text-[#B9788B] hidden sm:inline-flex items-center gap-1 shrink-0 ml-2">
+                          Presiona <CornerDownLeft className="w-2.5 h-2.5 inline" /> Enter para filtrar
+                        </span>
+                      </div>
+
+                      <div className="divide-y divide-[#F7E5E9]/70 max-h-80 overflow-y-auto">
+                        {brandSuggestions.map((item, idx) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleSelectSuggestedProduct(item)}
+                            onMouseEnter={() => setHighlightedIndex(idx)}
+                            className={`w-full text-left p-2.5 sm:p-3 flex items-center gap-3 transition-colors cursor-pointer group ${
+                              highlightedIndex === idx
+                                ? 'bg-[#F7E5E9]/80'
+                                : 'hover:bg-[#F7E5E9]/40'
+                            }`}
+                          >
+                            {/* Product Thumbnail with Elegant Fallback */}
+                            <div className="w-11 h-11 rounded-xl bg-[#F7E5E9] overflow-hidden shrink-0 border border-[#E8BFCB]/50 flex items-center justify-center relative">
+                              {item.imageUrl ? (
+                                <img
+                                  src={item.imageUrl}
+                                  alt={item.name}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                  onError={(e) => {
+                                    (e.currentTarget as HTMLElement).style.display = 'none';
+                                  }}
+                                />
+                              ) : null}
+                              <span className="text-xs text-[#B9788B] font-serif select-none">
+                                ✦
+                              </span>
+                            </div>
+
+                            {/* Product Meta & Price */}
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[9px] font-semibold uppercase tracking-wider text-[#B9788B] truncate">
+                                  {item.category}
+                                  {item.subcategory ? ` › ${item.subcategory}` : ''}
+                                </span>
+                                {item.catalogAvailability !== 'available' &&
+                                  item.stock <= 3 &&
+                                  item.stock > 0 && (
+                                    <span className="text-[9px] bg-rose-100 text-rose-700 px-1 rounded-sm font-medium shrink-0">
+                                      ¡Últimas unidades!
+                                    </span>
+                                  )}
+                              </div>
+                              <h5 className="text-xs font-medium text-[#382A30] truncate group-hover:text-[#B9788B] transition-colors">
+                                {renderHighlightedText(item.name, localSearch)}
+                              </h5>
+                              <div className="flex items-center gap-2 mt-0.5">
+                                <span className="text-xs font-bold text-[#382A30] tabular-nums">
+                                  {formatCOP(item.price)}
+                                </span>
+                                {item.originalPrice && item.originalPrice > item.price && (
+                                  <span className="text-[10px] text-[#382A30]/50 line-through tabular-nums">
+                                    {formatCOP(item.originalPrice)}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Selection indicator icon */}
+                            <div className="shrink-0 p-1 rounded-full text-[#B9788B]/60 group-hover:text-[#B9788B] group-hover:translate-x-0.5 transition-all">
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* View all matching brand results CTA */}
+                      <button
+                        type="button"
+                        onClick={handleCommitBrandSearch}
+                        className="w-full py-2.5 px-4 bg-[#F7E5E9]/60 hover:bg-[#F7E5E9] text-xs font-semibold text-[#B9788B] flex items-center justify-center gap-2 border-t border-[#E8BFCB]/50 transition-colors cursor-pointer"
+                      >
+                        <span className="truncate">
+                          {totalBrandMatches === 1
+                            ? `Ver 1 producto para "${localSearch.trim()}"`
+                            : `Ver los ${totalBrandMatches} productos para "${localSearch.trim()}"`}
+                        </span>
+                        <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="p-5 text-center space-y-2">
+                      <div className="w-10 h-10 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+                        <Search className="w-5 h-5" />
+                      </div>
+                      <p className="text-xs font-semibold text-[#382A30]">
+                        No encontramos coincidencias en {brand.name} para "{localSearch.trim()}"
+                      </p>
+                      <p className="text-[11px] text-[#382A30]/60 max-w-xs mx-auto">
+                        Prueba con otra palabra clave o tono disponible de esta marca.
+                      </p>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
 

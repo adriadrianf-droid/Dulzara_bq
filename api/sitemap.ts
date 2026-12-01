@@ -116,9 +116,10 @@ function isProductAvailableDoc(fields: Record<string, FirestoreValue> | undefine
 async function fetchCollection(
   collectionName: string,
   pageSize: number
-): Promise<FirestoreDocument[]> {
+): Promise<{ docs: FirestoreDocument[]; ok: boolean }> {
   const results: FirestoreDocument[] = [];
   let pageToken = '';
+  let ok = false;
 
   for (let page = 0; page < 8; page += 1) {
     const controller = new AbortController();
@@ -131,7 +132,8 @@ async function fetchCollection(
         { signal: controller.signal }
       );
       clearTimeout(timer);
-      if (!res.ok) break;
+      if (!res.ok) return { docs: results, ok: false };
+      ok = true;
       const data = (await res.json()) as FirestoreListResponse;
       if (Array.isArray(data.documents)) {
         results.push(...data.documents);
@@ -140,11 +142,89 @@ async function fetchCollection(
       pageToken = data.nextPageToken;
     } catch {
       clearTimeout(timer);
-      break;
+      return { docs: results, ok: false };
     }
   }
 
-  return results;
+  return { docs: results, ok };
+}
+
+const SITEMAP_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes in-memory cache
+
+interface CachedSitemapData {
+  brandDocs: FirestoreDocument[];
+  categoryDocs: FirestoreDocument[];
+  productDocs: FirestoreDocument[];
+  fetchedAt: number;
+}
+
+let cachedSitemapData: CachedSitemapData | null = null;
+let inflightSitemapFetch: Promise<{
+  brandDocs: FirestoreDocument[];
+  categoryDocs: FirestoreDocument[];
+  productDocs: FirestoreDocument[];
+  canCache: boolean;
+}> | null = null;
+
+async function getSitemapData() {
+  const now = Date.now();
+  if (cachedSitemapData && now - cachedSitemapData.fetchedAt < SITEMAP_CACHE_TTL_MS) {
+    return {
+      brandDocs: cachedSitemapData.brandDocs,
+      categoryDocs: cachedSitemapData.categoryDocs,
+      productDocs: cachedSitemapData.productDocs,
+      canCache: true,
+    };
+  }
+
+  if (inflightSitemapFetch) {
+    return inflightSitemapFetch;
+  }
+
+  inflightSitemapFetch = (async () => {
+    try {
+      const [brandsRes, categoriesRes, productsRes] = await Promise.all([
+        fetchCollection('brands', 200),
+        fetchCollection('categories', 200),
+        fetchCollection('products', 500),
+      ]);
+
+      if (brandsRes.ok && categoriesRes.ok && productsRes.ok) {
+        cachedSitemapData = {
+          brandDocs: brandsRes.docs,
+          categoryDocs: categoriesRes.docs,
+          productDocs: productsRes.docs,
+          fetchedAt: Date.now(),
+        };
+        return {
+          brandDocs: brandsRes.docs,
+          categoryDocs: categoriesRes.docs,
+          productDocs: productsRes.docs,
+          canCache: true,
+        };
+      }
+
+      if (cachedSitemapData) {
+        return {
+          brandDocs: cachedSitemapData.brandDocs,
+          categoryDocs: cachedSitemapData.categoryDocs,
+          productDocs: cachedSitemapData.productDocs,
+          canCache: true,
+        };
+      }
+
+      return {
+        brandDocs: brandsRes.docs,
+        categoryDocs: categoriesRes.docs,
+        productDocs: productsRes.docs,
+        canCache: false,
+      };
+    } finally {
+      inflightSitemapFetch = null;
+    }
+  })();
+
+  return inflightSitemapFetch;
 }
 
 interface SitemapEntry {
@@ -160,11 +240,8 @@ export default async function handler(
 ) {
   const today = new Date().toISOString().slice(0, 10);
 
-  const [brandDocs, categoryDocs, productDocs] = await Promise.all([
-    fetchCollection('brands', 200),
-    fetchCollection('categories', 200),
-    fetchCollection('products', 500),
-  ]);
+  const { brandDocs, categoryDocs, productDocs, canCache } =
+    await getSitemapData();
 
   // Index available products first so we only publish non-empty brands, categories & subcategories
   const availableProducts: Array<{
@@ -380,7 +457,7 @@ export default async function handler(
   res.setHeader('Content-Type', 'application/xml; charset=utf-8');
   res.setHeader(
     'Cache-Control',
-    'public, s-maxage=300, stale-while-revalidate=600'
+    canCache ? 'public, s-maxage=3600, stale-while-revalidate=86400' : 'no-store'
   );
   res.status(200).send(xmlLines.join('\n'));
 }

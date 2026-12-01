@@ -1,0 +1,278 @@
+const FIRESTORE_PROJECT_ID = 'turing-valor-007pf';
+const FIRESTORE_DATABASE_ID =
+  'ai-studio-dulzaratiendadem-a5afeb1e-af60-4534-9811-a82e4d0c9908';
+const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents`;
+
+const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes in-memory cache per warm serverless instance
+
+const PRIVATE_PRODUCT_FIELDS = new Set([
+  'supplierCost',
+  'supplierStatus',
+  'source',
+  'physicalStockBackup',
+]);
+
+interface ApiRequestLike {
+  method?: string;
+}
+
+interface ApiResponseLike {
+  status: (code: number) => ApiResponseLike;
+  setHeader: (name: string, value: string) => void;
+  send: (body: string) => void;
+}
+
+interface FirestoreValue {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  nullValue?: null;
+  timestampValue?: string;
+  arrayValue?: { values?: FirestoreValue[] };
+  mapValue?: { fields?: Record<string, FirestoreValue> };
+}
+
+interface FirestoreDocument {
+  name?: string;
+  fields?: Record<string, FirestoreValue>;
+}
+
+interface FirestoreListResponse {
+  documents?: FirestoreDocument[];
+  nextPageToken?: string;
+}
+
+interface CachedCatalogPayload {
+  products: Record<string, unknown>[];
+  brands: Record<string, unknown>[];
+  categories: Record<string, unknown>[];
+  settings: Record<string, unknown> | null;
+  fetchedAt: number;
+}
+
+let cachedPayload: CachedCatalogPayload | null = null;
+let inflightRefresh: Promise<{ payload: CachedCatalogPayload; stale: boolean } | null> | null =
+  null;
+
+function decodeFirestoreValue(val: FirestoreValue | undefined): unknown {
+  if (!val) return undefined;
+  if ('stringValue' in val && val.stringValue !== undefined) return val.stringValue;
+  if ('booleanValue' in val && val.booleanValue !== undefined) return val.booleanValue;
+  if ('integerValue' in val && val.integerValue !== undefined) {
+    const num = Number(val.integerValue);
+    return Number.isFinite(num) ? num : 0;
+  }
+  if ('doubleValue' in val && val.doubleValue !== undefined) return val.doubleValue;
+  if ('timestampValue' in val && val.timestampValue !== undefined) return val.timestampValue;
+  if ('nullValue' in val) return null;
+  if (val.arrayValue) {
+    const items = val.arrayValue.values || [];
+    return items.map((entry) => decodeFirestoreValue(entry));
+  }
+  if (val.mapValue) {
+    const fields = val.mapValue.fields || {};
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      const decoded = decodeFirestoreValue(v);
+      if (decoded !== undefined) {
+        out[k] = decoded;
+      }
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function decodeDocument(
+  doc: FirestoreDocument,
+  stripPrivateFields = false
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const docId = doc.name ? doc.name.split('/').pop() || '' : '';
+  const fields = doc.fields || {};
+  for (const [key, val] of Object.entries(fields)) {
+    if (stripPrivateFields && PRIVATE_PRODUCT_FIELDS.has(key)) continue;
+    const decoded = decodeFirestoreValue(val);
+    if (decoded !== undefined) {
+      out[key] = decoded;
+    }
+  }
+  if (!out.id && docId) {
+    out.id = docId;
+  }
+  return out;
+}
+
+async function fetchCollection(
+  collectionName: string,
+  pageSize: number
+): Promise<{ docs: FirestoreDocument[]; ok: boolean }> {
+  const docs: FirestoreDocument[] = [];
+  let pageToken = '';
+  let ok = false;
+
+  for (let page = 0; page < 8; page += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const qs = new URLSearchParams({ pageSize: String(pageSize) });
+      if (pageToken) qs.set('pageToken', pageToken);
+      const res = await fetch(
+        `${FIRESTORE_BASE}/${collectionName}?${qs.toString()}`,
+        { signal: controller.signal }
+      );
+      clearTimeout(timer);
+      if (!res.ok) return { docs, ok: false };
+      ok = true;
+      const data = (await res.json()) as FirestoreListResponse;
+      if (Array.isArray(data.documents)) {
+        docs.push(...data.documents);
+      }
+      if (!data.nextPageToken) break;
+      pageToken = data.nextPageToken;
+    } catch {
+      clearTimeout(timer);
+      return { docs, ok: false };
+    }
+  }
+
+  return { docs, ok };
+}
+
+async function fetchStoreSettings(): Promise<{
+  doc: Record<string, unknown> | null;
+  ok: boolean;
+}> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(`${FIRESTORE_BASE}/settings/store`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.status === 404) {
+      return { doc: null, ok: true };
+    }
+    if (!res.ok) {
+      return { doc: null, ok: false };
+    }
+    const raw = (await res.json()) as FirestoreDocument;
+    return { doc: decodeDocument(raw, false), ok: true };
+  } catch {
+    clearTimeout(timer);
+    return { doc: null, ok: false };
+  }
+}
+
+async function loadCatalogSnapshot(): Promise<{
+  payload: CachedCatalogPayload;
+  stale: boolean;
+} | null> {
+  const now = Date.now();
+  if (cachedPayload && now - cachedPayload.fetchedAt < CATALOG_CACHE_TTL_MS) {
+    return { payload: cachedPayload, stale: false };
+  }
+
+  if (inflightRefresh) {
+    return inflightRefresh;
+  }
+
+  inflightRefresh = (async () => {
+    try {
+      const [productsRes, brandsRes, categoriesRes, settingsRes] = await Promise.all([
+        fetchCollection('products', 500),
+        fetchCollection('brands', 200),
+        fetchCollection('categories', 200),
+        fetchStoreSettings(),
+      ]);
+
+      const allCoreOk = productsRes.ok && brandsRes.ok && categoriesRes.ok;
+
+      if (allCoreOk) {
+        const nextPayload: CachedCatalogPayload = {
+          products: productsRes.docs.map((d) => decodeDocument(d, true)),
+          brands: brandsRes.docs.map((d) => decodeDocument(d, false)),
+          categories: categoriesRes.docs.map((d) => decodeDocument(d, false)),
+          settings: settingsRes.ok ? settingsRes.doc : cachedPayload?.settings ?? null,
+          fetchedAt: Date.now(),
+        };
+        cachedPayload = nextPayload;
+        return { payload: nextPayload, stale: false };
+      }
+
+      // If Firestore hit quota (429) or transient error, preserve last known good snapshot
+      if (cachedPayload) {
+        return { payload: cachedPayload, stale: true };
+      }
+
+      // Partial recovery: if at least products or brands loaded cleanly, return them as uncached fallback
+      if (productsRes.ok || brandsRes.ok || categoriesRes.ok) {
+        return {
+          payload: {
+            products: productsRes.ok
+              ? productsRes.docs.map((d) => decodeDocument(d, true))
+              : [],
+            brands: brandsRes.ok
+              ? brandsRes.docs.map((d) => decodeDocument(d, false))
+              : [],
+            categories: categoriesRes.ok
+              ? categoriesRes.docs.map((d) => decodeDocument(d, false))
+              : [],
+            settings: settingsRes.ok ? settingsRes.doc : null,
+            fetchedAt: Date.now(),
+          },
+          stale: true,
+        };
+      }
+
+      return null;
+    } finally {
+      inflightRefresh = null;
+    }
+  })();
+
+  return inflightRefresh;
+}
+
+export default async function handler(
+  req: ApiRequestLike,
+  res: ApiResponseLike
+) {
+  if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(405).send(JSON.stringify({ ok: false, error: 'Method not allowed' }));
+    return;
+  }
+
+  const result = await loadCatalogSnapshot();
+
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+
+  if (!result) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(503).send(JSON.stringify({ ok: false, error: 'Catalog temporarily unavailable' }));
+    return;
+  }
+
+  // Edge CDN caches valid catalog responses for 5 minutes + serves stale while revalidating for 1 hour,
+  // reducing thousands of visitor page loads to a tiny handful of Firestore reads per day.
+  if (result.stale) {
+    res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+  } else {
+    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=3600');
+  }
+
+  res.status(200).send(
+    JSON.stringify({
+      ok: true,
+      stale: result.stale,
+      fetchedAt: result.payload.fetchedAt,
+      products: result.payload.products,
+      brands: result.payload.brands,
+      categories: result.payload.categories,
+      settings: result.payload.settings,
+    })
+  );
+}
