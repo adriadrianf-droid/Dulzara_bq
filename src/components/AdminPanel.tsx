@@ -150,7 +150,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [brandCreateTrigger, setBrandCreateTrigger] = useState(0);
   const [categoryCreateTrigger, setCategoryCreateTrigger] = useState(0);
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
-  const [isCleaningBase64, setIsCleaningBase64] = useState(false);
   const [isMigratingCloud, setIsMigratingCloud] = useState(false);
   const [migrationProgress, setMigrationProgress] = useState<{
     current: number;
@@ -1438,7 +1437,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       base64BrandImages,
       heroIsBase64,
       totalBase64Images,
-      unusedBase64Count: base64CategoryImages + (heroIsBase64 ? 1 : 0),
       base64KB: Math.round(base64Bytes / 1024),
       estExtraReadUnitsPerLoad: Math.ceil(base64Bytes / 4096),
       cloudinaryReady: isCloudinaryConfigured(),
@@ -1455,28 +1453,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       showFeedback('No se pudo sincronizar en este momento.');
     } finally {
       setIsSyncingCloud(false);
-    }
-  };
-
-  const handleCleanupUnusedBase64 = async () => {
-    if (isCleaningBase64) return;
-    setIsCleaningBase64(true);
-    try {
-      const res = await storeService.cleanupUnusedBase64Media();
-      onRefreshData();
-      if (res.savedKB > 0) {
-        showFeedback(
-          `¡Listo! Se liberaron ${res.savedKB} KB de Firestore (${res.cleanedCategories} categorías${res.cleanedHero ? ' y portada Hero' : ''}).`
-        );
-      } else {
-        showFeedback('No había imágenes Base64 innecesarias pendientes de limpiar.');
-      }
-    } catch (err) {
-      showFeedback(
-        err instanceof Error ? err.message : 'No se pudo completar la limpieza.'
-      );
-    } finally {
-      setIsCleaningBase64(false);
     }
   };
 
@@ -2942,9 +2918,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div className="p-3.5 rounded-2xl bg-[#FFFDF9] border border-[#E8BFCB]/60">
-                  <span className="text-[#382A30]/60 block">Imágenes Base64 en BD</span>
+                  <span className="text-[#382A30]/60 block">Imágenes Base64 pendientes</span>
                   <strong className="text-lg font-semibold text-[#382A30] tabular-nums">
                     {mediaOptimizationStats.totalBase64Images}
                   </strong>
@@ -2959,12 +2935,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <span className="text-[#382A30]/60 block">Lecturas extra por recarga</span>
                   <strong className="text-lg font-semibold text-[#B9788B] tabular-nums">
                     ~{mediaOptimizationStats.estExtraReadUnitsPerLoad}
-                  </strong>
-                </div>
-                <div className="p-3.5 rounded-2xl bg-[#FFFDF9] border border-[#E8BFCB]/60">
-                  <span className="text-[#382A30]/60 block">Categorías / Hero sin uso</span>
-                  <strong className="text-lg font-semibold text-[#382A30] tabular-nums">
-                    {mediaOptimizationStats.unusedBase64Count}
                   </strong>
                 </div>
               </div>
@@ -2996,32 +2966,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3">
                 <button
                   type="button"
-                  onClick={handleCleanupUnusedBase64}
-                  disabled={
-                    isCleaningBase64 ||
-                    isMigratingCloud ||
-                    mediaOptimizationStats.unusedBase64Count === 0
-                  }
-                  className="px-4 py-2.5 rounded-full border border-[#E8BFCB] bg-[#FFFDF9] hover:bg-[#F7E5E9] text-xs font-semibold text-[#382A30] transition-colors flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
-                >
-                  {isCleaningBase64 ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-[#B9788B]" />
-                  ) : (
-                    <Trash2 className="w-4 h-4 text-[#B9788B]" />
-                  )}
-                  <span>
-                    {isCleaningBase64
-                      ? 'Limpiando...'
-                      : 'Limpiar fotos Base64 innecesarias (Categorías y Hero)'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
                   onClick={handleMigrateToCloudinary}
                   disabled={
                     isMigratingCloud ||
-                    isCleaningBase64 ||
                     !mediaOptimizationStats.cloudinaryReady ||
                     mediaOptimizationStats.totalBase64Images === 0
                   }
@@ -3035,7 +2982,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <span>
                     {isMigratingCloud
                       ? 'Migrando fotos a Cloudinary...'
-                      : 'Migrar todas las fotos a Cloudinary (1 clic)'}
+                      : mediaOptimizationStats.totalBase64Images === 0
+                      ? 'Todas las fotos ya están en Cloudinary ✓'
+                      : 'Migrar fotos pendientes a Cloudinary (sin borrar nada)'}
                   </span>
                 </button>
               </div>

@@ -3343,92 +3343,9 @@ class StoreService {
   }
 
   /**
-   * Removes unused Base64 images from categories/subcategories (no longer rendered in the filter bar)
-   * and restores a Base64 heroImageUrl to the lightweight static asset, cutting ~350+ KB (~90 Read Units/load)
-   * immediately without requiring any external service.
-   */
-  async cleanupUnusedBase64Media(): Promise<{
-    cleanedCategories: number;
-    cleanedHero: boolean;
-    savedKB: number;
-  }> {
-    this.ensureAdminAuthorized();
-
-    let savedBytes = 0;
-    let cleanedCategories = 0;
-    let cleanedHero = false;
-    const now = new Date().toISOString();
-
-    // 1. Strip Base64 thumbnails from categories & subcategories
-    if (this.hasFirestoreCategories && this.cachedCategories.length > 0) {
-      const nextCategories: CategoryItem[] = [];
-      for (const cat of this.cachedCategories) {
-        let modified = false;
-        let nextImageUrl = cat.imageUrl;
-        if (isBase64DataUrl(nextImageUrl)) {
-          savedBytes += nextImageUrl!.length;
-          nextImageUrl = undefined;
-          modified = true;
-        }
-
-        const nextSubs = (cat.subcategories || []).map((sub) => {
-          if (isBase64DataUrl(sub.imageUrl)) {
-            savedBytes += sub.imageUrl!.length;
-            modified = true;
-            const copy = { ...sub };
-            delete copy.imageUrl;
-            return copy;
-          }
-          return sub;
-        });
-
-        if (modified) {
-          const updatedCat: CategoryItem = sanitizeForFirestore({
-            id: cat.id,
-            name: cat.name,
-            slug: cat.slug,
-            order: cat.order,
-            ...(cat.description ? { description: cat.description } : {}),
-            ...(nextImageUrl ? { imageUrl: nextImageUrl } : {}),
-            subcategories: nextSubs,
-            createdAt: cat.createdAt || now,
-            updatedAt: now,
-          });
-          await setDoc(doc(db, 'categories', cat.id), updatedCat);
-          nextCategories.push(updatedCat);
-          cleanedCategories += 1;
-        } else {
-          nextCategories.push(cat);
-        }
-      }
-
-      if (cleanedCategories > 0) {
-        this.cachedCategories = nextCategories.sort((a, b) => a.order - b.order);
-        this.saveCategoriesToLocalStorage();
-        this.notifyCategoryListeners();
-      }
-    }
-
-    // 2. Replace heavy Base64 Hero image with static lightweight asset
-    if (isBase64DataUrl(this.cachedSettings.heroImageUrl)) {
-      savedBytes += this.cachedSettings.heroImageUrl!.length;
-      await this.saveSettings({
-        heroImageUrl: DEFAULT_HERO_SETTINGS.heroImageUrl,
-      });
-      cleanedHero = true;
-    }
-
-    return {
-      cleanedCategories,
-      cleanedHero,
-      savedKB: Math.round(savedBytes / 1024),
-    };
-  }
-
-  /**
-   * One-click migration of all Base64 (`data:image/...`) images stored in Firestore
-   * (products, gallery, shades, brands, hero) to Cloudinary CDN URLs.
-   * Safe to re-run: automatically skips any image already hosted on `https://`.
+   * One-click non-destructive migration of all Base64 (`data:image/...`) images stored in Firestore
+   * (products, gallery, shades, brands, categories, subcategories, hero) to Cloudinary CDN URLs.
+   * Safe to re-run: automatically skips any image already hosted on `https://` and never deletes photos.
    */
   async migrateImagesToCloudinary(
     onProgress?: (status: { current: number; total: number; label: string }) => void
@@ -3442,10 +3359,21 @@ class StoreService {
         (Array.isArray(p.shades) && p.shades.some((s) => isBase64DataUrl(s.imageUrl)))
     );
     const brandsWithBase64 = this.cachedBrands.filter((b) => isBase64DataUrl(b.logoUrl));
+    const categoriesWithBase64 = this.hasFirestoreCategories
+      ? this.cachedCategories.filter(
+          (c) =>
+            isBase64DataUrl(c.imageUrl) ||
+            (Array.isArray(c.subcategories) &&
+              c.subcategories.some((s) => isBase64DataUrl(s.imageUrl)))
+        )
+      : [];
     const heroIsBase64 = isBase64DataUrl(this.cachedSettings.heroImageUrl);
 
     const totalTasks =
-      productsWithBase64.length + brandsWithBase64.length + (heroIsBase64 ? 1 : 0);
+      productsWithBase64.length +
+      brandsWithBase64.length +
+      categoriesWithBase64.length +
+      (heroIsBase64 ? 1 : 0);
 
     let current = 0;
     let migratedImages = 0;
@@ -3454,6 +3382,7 @@ class StoreService {
     let savedBytes = 0;
 
     // 1. Products (main + gallery + shades)
+    let updatedProductsCount = 0;
     for (const product of productsWithBase64) {
       current += 1;
       onProgress?.({ current, total: totalTasks, label: `Producto: ${product.name}` });
@@ -3512,6 +3441,7 @@ class StoreService {
         this.cachedProducts = this.cachedProducts.map((p) =>
           p.id === product.id ? updatedProduct : p
         );
+        updatedProductsCount += 1;
         updatedDocs += 1;
       } catch (err) {
         console.warn(`Cloudinary migration skipped for product ${product.id}:`, err);
@@ -3519,7 +3449,7 @@ class StoreService {
       }
     }
 
-    if (updatedDocs > 0) {
+    if (updatedProductsCount > 0) {
       this.saveProductsToLocalStorage();
       this.notifyProductListeners();
     }
@@ -3540,7 +3470,64 @@ class StoreService {
       }
     }
 
-    // 3. Hero image
+    // 3. Categories & Subcategories (preserves custom cover photos on /categorias)
+    let updatedCategoriesCount = 0;
+    for (const cat of categoriesWithBase64) {
+      current += 1;
+      onProgress?.({ current, total: totalTasks, label: `Categoría: ${cat.name}` });
+      try {
+        let nextImageUrl = cat.imageUrl;
+        if (isBase64DataUrl(nextImageUrl)) {
+          const uploaded = await uploadToCloudinary(nextImageUrl!, 'dulzara/categories');
+          savedBytes += Math.max(0, nextImageUrl!.length - uploaded.length);
+          nextImageUrl = uploaded;
+          migratedImages += 1;
+        }
+
+        const nextSubs: SubcategoryItem[] = [];
+        for (const sub of cat.subcategories || []) {
+          if (isBase64DataUrl(sub.imageUrl)) {
+            const uploaded = await uploadToCloudinary(sub.imageUrl!, 'dulzara/categories');
+            savedBytes += Math.max(0, sub.imageUrl!.length - uploaded.length);
+            nextSubs.push({ ...sub, imageUrl: uploaded });
+            migratedImages += 1;
+          } else {
+            nextSubs.push(sub);
+          }
+        }
+
+        const now = new Date().toISOString();
+        const updatedCat: CategoryItem = sanitizeForFirestore({
+          id: cat.id,
+          name: cat.name,
+          slug: cat.slug,
+          order: cat.order,
+          ...(cat.description ? { description: cat.description } : {}),
+          ...(nextImageUrl ? { imageUrl: nextImageUrl } : {}),
+          subcategories: nextSubs,
+          createdAt: cat.createdAt || now,
+          updatedAt: now,
+        });
+
+        await setDoc(doc(db, 'categories', cat.id), updatedCat);
+        this.cachedCategories = this.cachedCategories.map((c) =>
+          c.id === cat.id ? updatedCat : c
+        );
+        updatedCategoriesCount += 1;
+        updatedDocs += 1;
+      } catch (err) {
+        console.warn(`Cloudinary migration skipped for category ${cat.id}:`, err);
+        failed += 1;
+      }
+    }
+
+    if (updatedCategoriesCount > 0) {
+      this.cachedCategories = [...this.cachedCategories].sort((a, b) => a.order - b.order);
+      this.saveCategoriesToLocalStorage();
+      this.notifyCategoryListeners();
+    }
+
+    // 4. Hero image
     if (heroIsBase64 && this.cachedSettings.heroImageUrl) {
       current += 1;
       onProgress?.({ current, total: totalTasks, label: 'Imagen principal (Hero)' });
