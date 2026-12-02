@@ -3,7 +3,7 @@ const FIRESTORE_DATABASE_ID =
   'ai-studio-dulzaratiendadem-a5afeb1e-af60-4534-9811-a82e4d0c9908';
 const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents`;
 
-const CATALOG_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes in-memory cache per warm serverless instance
+const CATALOG_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours in-memory cache per warm serverless instance
 
 const PRIVATE_PRODUCT_FIELDS = new Set([
   'supplierCost',
@@ -240,6 +240,17 @@ export default async function handler(
   req: ApiRequestLike,
   res: ApiResponseLike
 ) {
+  // Public read-only catalog (contains zero PII or private inventory fields).
+  // Allow cross-origin GET/HEAD so preview environments reuse this cached CDN snapshot instead of querying Firestore.
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.status(204).send('');
+    return;
+  }
+
   if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
@@ -257,12 +268,12 @@ export default async function handler(
     return;
   }
 
-  // Edge CDN caches valid catalog responses for 30 minutes + serves stale while revalidating for 24 hours,
-  // keeping daily Firestore reads minimal across global Vercel PoPs even under heavy Instagram/Google traffic.
+  // Edge CDN caches valid catalog responses for 2 hours + serves stale while revalidating for 24 hours,
+  // keeping daily Firestore Read Units minimal across all visitors, crawlers, and previews.
   if (result.stale) {
     res.setHeader('Cache-Control', 'public, s-maxage=120, stale-while-revalidate=600');
   } else {
-    res.setHeader('Cache-Control', 'public, s-maxage=1800, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', 'public, s-maxage=7200, stale-while-revalidate=86400');
   }
 
   res.status(200).send(

@@ -153,7 +153,7 @@ async function fetchCollection(
   }
 }
 
-const SITEMAP_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours in-memory cache
+const SITEMAP_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours in-memory cache
 
 interface CachedSitemapData {
   brandDocs: FirestoreDocument[];
@@ -473,7 +473,7 @@ export default async function handler(
   res.setHeader('Content-Type', 'application/xml; charset=utf-8');
   res.setHeader(
     'Cache-Control',
-    canCache ? 'public, s-maxage=7200, stale-while-revalidate=86400' : 'no-store'
+    canCache ? 'public, s-maxage=21600, stale-while-revalidate=86400' : 'no-store'
   );
   res.status(200).send(xmlLines.join('\n'));
 }

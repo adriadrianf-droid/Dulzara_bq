@@ -8,11 +8,11 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
-  onSnapshot,
   writeBatch,
   deleteField,
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
+import { isBase64DataUrl, uploadToCloudinary } from '../utils/imageStorage';
 import {
   Product,
   Brand,
@@ -418,17 +418,13 @@ class StoreService {
   private inventoryListeners: ((inventory: Record<string, ProductInventoryRecord>) => void)[] = [];
   private orderListeners: ((orders: Order[]) => void)[] = [];
   private settingsListeners: ((settings: StoreSettings) => void)[] = [];
-  private ordersUnsubscribe: (() => void) | null = null;
-  private inventoryUnsubscribe: (() => void) | null = null;
-  private productsUnsubscribe: (() => void) | null = null;
-  private brandsUnsubscribe: (() => void) | null = null;
-  private categoriesUnsubscribe: (() => void) | null = null;
-  private settingsUnsubscribe: (() => void) | null = null;
+  private lastAdminSyncAt = 0;
+  private adminSyncInflight: Promise<void> | null = null;
   private isInitialized = false;
 
   constructor() {
     this.loadFromLocalStorage();
-    this.initRealtimeSubscriptions();
+    this.initCatalogSync();
   }
 
   private dedupeById<T extends { id: string }>(items: T[]): T[] {
@@ -670,36 +666,38 @@ class StoreService {
   }
 
   /**
-   * Loads the public storefront catalog with minimal Firestore read usage:
-   * 1. Tries Vercel Edge-cached `/api/catalog` first (0 Firestore reads per shopper on production).
-   * 2. Only falls back to one-shot Firestore `getDocs`/`getDoc` when `/api/catalog` does not exist
-   *    (e.g., local Vite dev / preview), with a 10-minute local freshness guard.
-   *    Never hammers Firestore directly when `/api/catalog` explicitly reports 503/quota unavailability.
-   * Authenticated admin sessions upgrade automatically to live `onSnapshot` listeners.
+   * Loads the public storefront catalog with ultra-low Firestore Read Unit usage:
+   * 1. Tries Vercel Edge-cached `/api/catalog` first (0 Firestore Read Units per shopper on production).
+   * 2. In non-Vercel preview/dev environments where `/api/catalog` returns 404, reuses the CORS-enabled
+   *    production CDN endpoint (`https://dulzara.vercel.app/api/catalog`) for 0 extra Firestore reads.
+   * 3. Only falls back to one-shot Firestore `getDocs`/`getDoc` if both CDN paths fail, with a 60-minute TTL.
+   * 4. Admin private data (`orders`, `product_inventory`) is NEVER loaded during storefront browsing —
+   *    it loads lazily on-demand via `syncAdminData()` ONLY when the Admin Panel is actually opened.
    */
-  private async initRealtimeSubscriptions() {
+  private async initCatalogSync() {
     if (this.isInitialized) return;
     this.isInitialized = true;
 
-    // Upgrade to full real-time Firestore listeners only when an authenticated admin session is active
+    // Clear sensitive admin-only state immediately upon sign-out without attaching eager onSnapshot listeners
     authService.onAuthChanged((adminUser) => {
-      if (adminUser) {
-        this.attachAdminRealtimeListeners();
-      } else {
-        this.detachAdminRealtimeListeners();
+      if (!adminUser) {
+        this.clearAdminPrivateData();
       }
     });
 
     await this.syncPublicCatalog();
   }
 
-  private fetchCatalogFromCdnApi(): Promise<'loaded' | 'unavailable' | 'missing'> {
+  private fetchCatalogFromUrl(
+    url: string,
+    timeoutMs = 8000
+  ): Promise<'loaded' | 'unavailable' | 'missing'> {
     if (typeof window === 'undefined' || typeof fetch !== 'function') {
       return Promise.resolve('missing');
     }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    return fetch('/api/catalog', {
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    return fetch(url, {
       method: 'GET',
       headers: { Accept: 'application/json' },
       signal: controller.signal,
@@ -763,6 +761,31 @@ class StoreService {
       });
   }
 
+  private async fetchCatalogFromCdnApi(): Promise<'loaded' | 'unavailable' | 'missing'> {
+    // 1. Same-origin Edge CDN endpoint on Vercel production / preview deployments
+    const sameOriginStatus = await this.fetchCatalogFromUrl('/api/catalog', 8000);
+    if (sameOriginStatus === 'loaded' || sameOriginStatus === 'unavailable') {
+      return sameOriginStatus;
+    }
+
+    // 2. Non-Vercel environments (AI Studio preview / local Vite dev): reuse the public Edge CDN endpoint
+    // so preview reloads cost 0 Firestore Read Units as well.
+    const isProductionOrigin =
+      typeof window !== 'undefined' &&
+      window.location.origin === 'https://dulzara.vercel.app';
+    if (!isProductionOrigin) {
+      const prodCdnStatus = await this.fetchCatalogFromUrl(
+        'https://dulzara.vercel.app/api/catalog',
+        6000
+      );
+      if (prodCdnStatus === 'loaded') {
+        return 'loaded';
+      }
+    }
+
+    return 'missing';
+  }
+
   private isFallbackCooldownActive(): boolean {
     try {
       const raw = sessionStorage.getItem('dulzara_sdk_fallback_at');
@@ -783,10 +806,10 @@ class StoreService {
   }
 
   private async syncPublicCatalog(): Promise<void> {
-    // If an authenticated admin session already attached live Firestore listeners, skip redundant public fetch
-    if (this.productsUnsubscribe) return;
+    // If admin data was already synced in this session, skip redundant public fetch
+    if (this.lastAdminSyncAt > 0) return;
 
-    // 1. Prefer CDN-cached /api/catalog on production (scales to thousands of visitors with 0 Firestore reads per visitor)
+    // 1. Prefer CDN-cached /api/catalog (0 Firestore Read Units per visitor)
     const cdnStatus = await this.fetchCatalogFromCdnApi();
     if (cdnStatus === 'loaded') return;
 
@@ -803,9 +826,9 @@ class StoreService {
       this.markFallbackAttempted();
     }
 
-    // 2. One-shot Firestore SDK read (used in local dev / preview or first-time Incognito recovery).
-    // Respect a 10-minute local freshness window when we already have synced brands & products in localStorage.
-    const PUBLIC_SDK_TTL_MS = 10 * 60 * 1000;
+    // 2. One-shot Firestore SDK fallback (local dev / first-time Incognito recovery).
+    // Respect a 60-minute local freshness window when we already have synced brands & products in localStorage.
+    const PUBLIC_SDK_TTL_MS = 60 * 60 * 1000;
     if (
       this.isLocalCatalogFresh(PUBLIC_SDK_TTL_MS) &&
       this.cachedProducts.length > 0 &&
@@ -816,8 +839,7 @@ class StoreService {
       return;
     }
 
-    // Re-check right before firing SDK reads in case auth restored an admin session while awaiting
-    if (this.productsUnsubscribe) return;
+    if (this.lastAdminSyncAt > 0) return;
 
     const [productsRes, brandsRes, categoriesRes, settingsRes] = await Promise.allSettled([
       getDocs(collection(db, 'products')),
@@ -881,170 +903,139 @@ class StoreService {
     }
   }
 
-  private attachAdminRealtimeListeners() {
-    if (!this.productsUnsubscribe) {
-      try {
-        this.productsUnsubscribe = onSnapshot(
-          collection(db, 'products'),
-          (snapshot) => {
-            const list: Product[] = [];
-            snapshot.forEach((docSnap) => {
-              const data = docSnap.data() as Product;
-              list.push({ ...data, id: data.id || docSnap.id });
-            });
-            this.applyProductsList(list);
-            this.markCatalogSyncedNow();
-          },
-          (error) => {
-            console.warn('Admin products listener notice:', error);
-          }
-        );
-      } catch (e) {
-        console.warn('Could not establish realtime product listener:', e);
-      }
+  /**
+   * Lazy on-demand admin synchronization using one-shot `getDocs`/`getDoc` calls instead of
+   * persistent `onSnapshot` listeners. Invoked ONLY when the Admin Panel is opened or when the
+   * admin explicitly clicks "Sincronizar", eliminating background Real-time Update Units on
+   * Firestore Enterprise Edition.
+   */
+  async syncAdminData(forceRefresh = false): Promise<void> {
+    if (!authService.getCurrentUser() || !auth.currentUser) return;
+
+    const ADMIN_SESSION_TTL_MS = 30 * 60 * 1000; // 30 min in-session reuse when toggling Store <-> Admin
+    if (
+      !forceRefresh &&
+      this.lastAdminSyncAt > 0 &&
+      Date.now() - this.lastAdminSyncAt < ADMIN_SESSION_TTL_MS
+    ) {
+      return;
     }
 
-    if (!this.brandsUnsubscribe) {
-      try {
-        this.brandsUnsubscribe = onSnapshot(
-          collection(db, 'brands'),
-          (snapshot) => {
-            const list: Brand[] = [];
-            snapshot.forEach((docSnap) => {
-              const data = docSnap.data() as Brand;
-              list.push({ ...data, id: data.id || docSnap.id });
-            });
-            this.applyBrandsList(list);
-          },
-          (error) => {
-            console.warn('Admin brands listener notice:', error);
-            this.hasLoadedBrands = true;
-            this.notifyBrandListeners();
-          }
-        );
-      } catch (e) {
-        console.warn('Could not establish realtime brands listener:', e);
-        this.hasLoadedBrands = true;
-      }
+    if (this.adminSyncInflight) {
+      return this.adminSyncInflight;
     }
 
-    if (!this.categoriesUnsubscribe) {
+    this.adminSyncInflight = (async () => {
       try {
-        this.categoriesUnsubscribe = onSnapshot(
-          collection(db, 'categories'),
-          (snapshot) => {
-            const list: CategoryItem[] = [];
-            snapshot.forEach((docSnap) => {
-              const data = docSnap.data() as CategoryItem;
-              list.push({ ...data, id: data.id || docSnap.id });
-            });
-            this.applyCategoriesList(list);
-          },
-          (error) => {
-            console.warn('Admin categories listener notice:', error);
-            this.notifyCategoryListeners();
-          }
-        );
-      } catch (e) {
-        console.warn('Could not establish realtime categories listener:', e);
-      }
-    }
+        const [
+          productsRes,
+          brandsRes,
+          categoriesRes,
+          settingsRes,
+          inventoryRes,
+          ordersRes,
+        ] = await Promise.allSettled([
+          getDocs(collection(db, 'products')),
+          getDocs(collection(db, 'brands')),
+          getDocs(collection(db, 'categories')),
+          getDoc(doc(db, 'settings', 'store')),
+          getDocs(collection(db, 'product_inventory')),
+          getDocs(collection(db, 'orders')),
+        ]);
 
-    if (!this.settingsUnsubscribe) {
-      try {
-        this.settingsUnsubscribe = onSnapshot(
-          doc(db, 'settings', 'store'),
-          (docSnap) => {
-            if (docSnap.exists()) {
-              this.applySettingsDoc(docSnap.data() as Partial<StoreSettings>);
+        let anySuccess = false;
+
+        if (productsRes.status === 'fulfilled') {
+          const list: Product[] = [];
+          productsRes.value.forEach((docSnap) => {
+            const data = docSnap.data() as Product;
+            list.push({ ...data, id: data.id || docSnap.id });
+          });
+          this.applyProductsList(list);
+          anySuccess = true;
+        } else {
+          console.warn('Admin products sync notice:', productsRes.reason);
+        }
+
+        if (brandsRes.status === 'fulfilled') {
+          const list: Brand[] = [];
+          brandsRes.value.forEach((docSnap) => {
+            const data = docSnap.data() as Brand;
+            list.push({ ...data, id: data.id || docSnap.id });
+          });
+          this.applyBrandsList(list);
+          anySuccess = true;
+        } else {
+          console.warn('Admin brands sync notice:', brandsRes.reason);
+          this.hasLoadedBrands = true;
+          this.notifyBrandListeners();
+        }
+
+        if (categoriesRes.status === 'fulfilled') {
+          const list: CategoryItem[] = [];
+          categoriesRes.value.forEach((docSnap) => {
+            const data = docSnap.data() as CategoryItem;
+            list.push({ ...data, id: data.id || docSnap.id });
+          });
+          this.applyCategoriesList(list);
+          anySuccess = true;
+        } else {
+          console.warn('Admin categories sync notice:', categoriesRes.reason);
+          this.notifyCategoryListeners();
+        }
+
+        if (settingsRes.status === 'fulfilled' && settingsRes.value.exists()) {
+          this.applySettingsDoc(settingsRes.value.data() as Partial<StoreSettings>);
+          anySuccess = true;
+        } else if (settingsRes.status === 'rejected') {
+          console.warn('Admin settings sync notice:', settingsRes.reason);
+        }
+
+        if (inventoryRes.status === 'fulfilled') {
+          const nextMap: Record<string, ProductInventoryRecord> = {};
+          inventoryRes.value.forEach((docSnap) => {
+            const raw = docSnap.data() as Partial<ProductInventoryRecord>;
+            const pid = raw.productId || docSnap.id;
+            if (pid) {
+              nextMap[pid] = normalizeInventoryRecord(pid, raw);
             }
-          },
-          (error) => {
-            console.warn('Admin settings listener notice:', error);
-          }
-        );
-      } catch (e) {
-        console.warn('Settings listener notice:', e);
-      }
-    }
+          });
+          this.cachedInventory = nextMap;
+          this.notifyInventoryListeners();
+          anySuccess = true;
+        } else {
+          console.warn('Admin inventory sync notice:', inventoryRes.reason);
+        }
 
-    if (!this.inventoryUnsubscribe) {
-      try {
-        const invRef = collection(db, 'product_inventory');
-        this.inventoryUnsubscribe = onSnapshot(
-          invRef,
-          (snapshot) => {
-            const nextMap: Record<string, ProductInventoryRecord> = {};
-            snapshot.forEach((docSnap) => {
-              const raw = docSnap.data() as Partial<ProductInventoryRecord>;
-              const pid = raw.productId || docSnap.id;
-              if (pid) {
-                nextMap[pid] = normalizeInventoryRecord(pid, raw);
-              }
-            });
-            this.cachedInventory = nextMap;
-            this.notifyInventoryListeners();
-          },
-          (error) => {
-            console.warn('Private inventory listener notice:', error);
-          }
-        );
-      } catch (e) {
-        console.warn('Private inventory listener notice:', e);
-      }
-    }
+        if (ordersRes.status === 'fulfilled') {
+          const list: Order[] = [];
+          ordersRes.value.forEach((docSnap) => {
+            list.push(docSnap.data() as Order);
+          });
+          const uniqueOrders = this.dedupeById(list).sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+          this.cachedOrders = uniqueOrders;
+          this.notifyOrderListeners();
+          anySuccess = true;
+        } else {
+          console.warn('Admin orders sync notice:', ordersRes.reason);
+        }
 
-    if (!this.ordersUnsubscribe) {
-      try {
-        const ordersRef = collection(db, 'orders');
-        this.ordersUnsubscribe = onSnapshot(
-          ordersRef,
-          (snapshot) => {
-            const list: Order[] = [];
-            snapshot.forEach((docSnap) => {
-              list.push(docSnap.data() as Order);
-            });
-            const uniqueOrders = this.dedupeById(list).sort(
-              (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-            );
-            this.cachedOrders = uniqueOrders;
-            this.notifyOrderListeners();
-          },
-          (error) => {
-            console.warn('Orders listener notice:', error);
-          }
-        );
-      } catch (e) {
-        console.warn('Orders listener notice:', e);
+        if (anySuccess) {
+          this.lastAdminSyncAt = Date.now();
+          this.markCatalogSyncedNow();
+        }
+      } finally {
+        this.adminSyncInflight = null;
       }
-    }
+    })();
+
+    return this.adminSyncInflight;
   }
 
-  private detachAdminRealtimeListeners() {
-    if (this.productsUnsubscribe) {
-      this.productsUnsubscribe();
-      this.productsUnsubscribe = null;
-    }
-    if (this.brandsUnsubscribe) {
-      this.brandsUnsubscribe();
-      this.brandsUnsubscribe = null;
-    }
-    if (this.categoriesUnsubscribe) {
-      this.categoriesUnsubscribe();
-      this.categoriesUnsubscribe = null;
-    }
-    if (this.settingsUnsubscribe) {
-      this.settingsUnsubscribe();
-      this.settingsUnsubscribe = null;
-    }
-    if (this.inventoryUnsubscribe) {
-      this.inventoryUnsubscribe();
-      this.inventoryUnsubscribe = null;
-    }
-    if (this.ordersUnsubscribe) {
-      this.ordersUnsubscribe();
-      this.ordersUnsubscribe = null;
-    }
+  private clearAdminPrivateData() {
+    this.lastAdminSyncAt = 0;
     this.cachedInventory = {};
     this.cachedOrders = [];
     this.notifyInventoryListeners();
@@ -3349,6 +3340,231 @@ class StoreService {
     this.notifySettingsListeners();
 
     return merged;
+  }
+
+  /**
+   * Removes unused Base64 images from categories/subcategories (no longer rendered in the filter bar)
+   * and restores a Base64 heroImageUrl to the lightweight static asset, cutting ~350+ KB (~90 Read Units/load)
+   * immediately without requiring any external service.
+   */
+  async cleanupUnusedBase64Media(): Promise<{
+    cleanedCategories: number;
+    cleanedHero: boolean;
+    savedKB: number;
+  }> {
+    this.ensureAdminAuthorized();
+
+    let savedBytes = 0;
+    let cleanedCategories = 0;
+    let cleanedHero = false;
+    const now = new Date().toISOString();
+
+    // 1. Strip Base64 thumbnails from categories & subcategories
+    if (this.hasFirestoreCategories && this.cachedCategories.length > 0) {
+      const nextCategories: CategoryItem[] = [];
+      for (const cat of this.cachedCategories) {
+        let modified = false;
+        let nextImageUrl = cat.imageUrl;
+        if (isBase64DataUrl(nextImageUrl)) {
+          savedBytes += nextImageUrl!.length;
+          nextImageUrl = undefined;
+          modified = true;
+        }
+
+        const nextSubs = (cat.subcategories || []).map((sub) => {
+          if (isBase64DataUrl(sub.imageUrl)) {
+            savedBytes += sub.imageUrl!.length;
+            modified = true;
+            const copy = { ...sub };
+            delete copy.imageUrl;
+            return copy;
+          }
+          return sub;
+        });
+
+        if (modified) {
+          const updatedCat: CategoryItem = sanitizeForFirestore({
+            id: cat.id,
+            name: cat.name,
+            slug: cat.slug,
+            order: cat.order,
+            ...(cat.description ? { description: cat.description } : {}),
+            ...(nextImageUrl ? { imageUrl: nextImageUrl } : {}),
+            subcategories: nextSubs,
+            createdAt: cat.createdAt || now,
+            updatedAt: now,
+          });
+          await setDoc(doc(db, 'categories', cat.id), updatedCat);
+          nextCategories.push(updatedCat);
+          cleanedCategories += 1;
+        } else {
+          nextCategories.push(cat);
+        }
+      }
+
+      if (cleanedCategories > 0) {
+        this.cachedCategories = nextCategories.sort((a, b) => a.order - b.order);
+        this.saveCategoriesToLocalStorage();
+        this.notifyCategoryListeners();
+      }
+    }
+
+    // 2. Replace heavy Base64 Hero image with static lightweight asset
+    if (isBase64DataUrl(this.cachedSettings.heroImageUrl)) {
+      savedBytes += this.cachedSettings.heroImageUrl!.length;
+      await this.saveSettings({
+        heroImageUrl: DEFAULT_HERO_SETTINGS.heroImageUrl,
+      });
+      cleanedHero = true;
+    }
+
+    return {
+      cleanedCategories,
+      cleanedHero,
+      savedKB: Math.round(savedBytes / 1024),
+    };
+  }
+
+  /**
+   * One-click migration of all Base64 (`data:image/...`) images stored in Firestore
+   * (products, gallery, shades, brands, hero) to Cloudinary CDN URLs.
+   * Safe to re-run: automatically skips any image already hosted on `https://`.
+   */
+  async migrateImagesToCloudinary(
+    onProgress?: (status: { current: number; total: number; label: string }) => void
+  ): Promise<{ migratedImages: number; updatedDocs: number; failed: number; savedKB: number }> {
+    this.ensureAdminAuthorized();
+
+    const productsWithBase64 = this.cachedProducts.filter(
+      (p) =>
+        isBase64DataUrl(p.imageUrl) ||
+        (Array.isArray(p.galleryImages) && p.galleryImages.some((g) => isBase64DataUrl(g))) ||
+        (Array.isArray(p.shades) && p.shades.some((s) => isBase64DataUrl(s.imageUrl)))
+    );
+    const brandsWithBase64 = this.cachedBrands.filter((b) => isBase64DataUrl(b.logoUrl));
+    const heroIsBase64 = isBase64DataUrl(this.cachedSettings.heroImageUrl);
+
+    const totalTasks =
+      productsWithBase64.length + brandsWithBase64.length + (heroIsBase64 ? 1 : 0);
+
+    let current = 0;
+    let migratedImages = 0;
+    let updatedDocs = 0;
+    let failed = 0;
+    let savedBytes = 0;
+
+    // 1. Products (main + gallery + shades)
+    for (const product of productsWithBase64) {
+      current += 1;
+      onProgress?.({ current, total: totalTasks, label: `Producto: ${product.name}` });
+      try {
+        let nextMainUrl = product.imageUrl;
+        if (isBase64DataUrl(nextMainUrl)) {
+          const uploaded = await uploadToCloudinary(nextMainUrl, 'dulzara/products');
+          savedBytes += Math.max(0, nextMainUrl.length - uploaded.length);
+          nextMainUrl = uploaded;
+          migratedImages += 1;
+        }
+
+        let nextGallery = product.galleryImages;
+        if (Array.isArray(product.galleryImages) && product.galleryImages.length > 0) {
+          const updatedGallery: string[] = [];
+          for (const gUrl of product.galleryImages) {
+            if (isBase64DataUrl(gUrl)) {
+              const uploaded = await uploadToCloudinary(gUrl, 'dulzara/products');
+              savedBytes += Math.max(0, gUrl.length - uploaded.length);
+              updatedGallery.push(uploaded);
+              migratedImages += 1;
+            } else {
+              updatedGallery.push(gUrl);
+            }
+          }
+          nextGallery = updatedGallery;
+        }
+
+        let nextShades = product.shades;
+        if (Array.isArray(product.shades) && product.shades.length > 0) {
+          const updatedShades: ProductShade[] = [];
+          for (const shade of product.shades) {
+            if (isBase64DataUrl(shade.imageUrl)) {
+              const uploaded = await uploadToCloudinary(shade.imageUrl!, 'dulzara/shades');
+              savedBytes += Math.max(0, shade.imageUrl!.length - uploaded.length);
+              updatedShades.push({ ...shade, imageUrl: uploaded });
+              migratedImages += 1;
+            } else {
+              updatedShades.push(shade);
+            }
+          }
+          nextShades = updatedShades;
+        }
+
+        const updatedProduct = normalizeProductWithShades(
+          sanitizeForFirestore({
+            ...product,
+            imageUrl: nextMainUrl,
+            ...(nextGallery ? { galleryImages: nextGallery } : {}),
+            ...(nextShades ? { shades: nextShades } : {}),
+            updatedAt: new Date().toISOString(),
+          })
+        );
+
+        await setDoc(doc(db, 'products', product.id), sanitizeForFirestore(updatedProduct));
+        this.cachedProducts = this.cachedProducts.map((p) =>
+          p.id === product.id ? updatedProduct : p
+        );
+        updatedDocs += 1;
+      } catch (err) {
+        console.warn(`Cloudinary migration skipped for product ${product.id}:`, err);
+        failed += 1;
+      }
+    }
+
+    if (updatedDocs > 0) {
+      this.saveProductsToLocalStorage();
+      this.notifyProductListeners();
+    }
+
+    // 2. Brands
+    for (const brand of brandsWithBase64) {
+      current += 1;
+      onProgress?.({ current, total: totalTasks, label: `Marca: ${brand.name}` });
+      try {
+        const uploaded = await uploadToCloudinary(brand.logoUrl, 'dulzara/brands');
+        savedBytes += Math.max(0, brand.logoUrl.length - uploaded.length);
+        await this.updateBrand(brand.id, { logoUrl: uploaded });
+        migratedImages += 1;
+        updatedDocs += 1;
+      } catch (err) {
+        console.warn(`Cloudinary migration skipped for brand ${brand.id}:`, err);
+        failed += 1;
+      }
+    }
+
+    // 3. Hero image
+    if (heroIsBase64 && this.cachedSettings.heroImageUrl) {
+      current += 1;
+      onProgress?.({ current, total: totalTasks, label: 'Imagen principal (Hero)' });
+      try {
+        const uploaded = await uploadToCloudinary(
+          this.cachedSettings.heroImageUrl,
+          'dulzara/hero'
+        );
+        savedBytes += Math.max(0, this.cachedSettings.heroImageUrl.length - uploaded.length);
+        await this.saveSettings({ heroImageUrl: uploaded });
+        migratedImages += 1;
+        updatedDocs += 1;
+      } catch (err) {
+        console.warn('Cloudinary migration skipped for hero image:', err);
+        failed += 1;
+      }
+    }
+
+    return {
+      migratedImages,
+      updatedDocs,
+      failed,
+      savedKB: Math.round(savedBytes / 1024),
+    };
   }
 }
 

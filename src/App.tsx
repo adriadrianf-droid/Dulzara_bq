@@ -626,7 +626,7 @@ export default function App() {
 
     const unsubscribeAuth = authService.onAuthChanged(async (user) => {
       setAdminUser(user);
-      if (user) {
+      if (user && storeService.getProducts().length === 0) {
         await storeService.seedCatalogIfEmpty();
       }
     });
@@ -646,6 +646,13 @@ export default function App() {
       }
     };
   }, []);
+
+  // Load private Admin collections lazily ONLY when entering the Admin Panel (0 reads while browsing storefront)
+  useEffect(() => {
+    if (isAdminPanelActive && adminUser) {
+      void storeService.syncAdminData(false);
+    }
+  }, [isAdminPanelActive, adminUser]);
 
   // Keep quickViewProduct and Cart synchronized with live Firestore updates
   useEffect(() => {
@@ -1225,6 +1232,10 @@ export default function App() {
           inventoryMap={inventoryMap}
           settings={settings}
           onRefreshData={loadData}
+          onSyncFromCloud={async () => {
+            await storeService.syncAdminData(true);
+            loadData();
+          }}
         />
       </Suspense>
     );

@@ -222,20 +222,25 @@ function getSchemaAvailabilityUrl(product: ProductRecord): string {
 
 async function fetchCollection(
   collectionName: string,
-  maxLimit: number
+  maxLimit: number,
+  fieldPaths?: string[]
 ): Promise<{ docs: FirestoreDocument[]; ok: boolean }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
+    const structuredQuery: Record<string, unknown> = {
+      from: [{ collectionId: collectionName }],
+      limit: maxLimit,
+    };
+    if (fieldPaths && fieldPaths.length > 0) {
+      structuredQuery.select = {
+        fields: fieldPaths.map((fieldPath) => ({ fieldPath })),
+      };
+    }
     const res = await fetch(`${FIRESTORE_BASE}:runQuery`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: collectionName }],
-          limit: maxLimit,
-        },
-      }),
+      body: JSON.stringify({ structuredQuery }),
       signal: controller.signal,
     });
     clearTimeout(timer);
@@ -256,7 +261,7 @@ async function fetchCollection(
   }
 }
 
-const SEO_CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes in-memory cache per warm instance
+const SEO_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours in-memory cache per warm instance
 
 interface SeoDataSnapshot {
   brands: BrandRecord[];
@@ -274,6 +279,152 @@ let inflightSeoFetch: Promise<{
   productsOk: boolean;
   canCache: boolean;
 }> | null = null;
+
+function mapPlainBrands(rawBrands: Array<Record<string, unknown>>): BrandRecord[] {
+  return rawBrands
+    .map((b) => {
+      const id = String(b.id || '').trim();
+      const name = String(b.name || '').trim();
+      const rawSlug = String(b.slug || '').trim();
+      return {
+        id,
+        name,
+        slug: toSlug(rawSlug || name || id),
+        logoUrl: String(b.logoUrl || '').trim(),
+        description: String(b.description || '').trim(),
+      };
+    })
+    .filter((b) => Boolean(b.id && b.name && b.slug))
+    .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+}
+
+function mapPlainCategories(rawCats: Array<Record<string, unknown>>): CategoryRecord[] {
+  return rawCats
+    .map((c, index) => {
+      const id = String(c.id || '').trim();
+      const name = String(c.name || '').trim();
+      const rawSlug = String(c.slug || '').trim();
+      const rawSubs = Array.isArray(c.subcategories) ? c.subcategories : [];
+      const subcategories: SubcategoryRecord[] = rawSubs
+        .map((sub, idx) => {
+          const s = (sub || {}) as Record<string, unknown>;
+          const subName = String(s.name || '').trim();
+          const subSlug = toSlug(String(s.slug || '').trim() || subName);
+          return {
+            id: String(s.id || '').trim() || `${id}-sub-${idx}`,
+            name: subName,
+            slug: subSlug,
+            order: typeof s.order === 'number' ? s.order : idx,
+          };
+        })
+        .filter((s) => Boolean(s.name && s.slug))
+        .sort((a, b) => a.order - b.order);
+
+      return {
+        id,
+        name,
+        slug: toSlug(rawSlug || name || id),
+        description: String(c.description || '').trim(),
+        imageUrl: String(c.imageUrl || '').trim(),
+        order: typeof c.order === 'number' ? c.order : index,
+        subcategories,
+      };
+    })
+    .filter((c) => Boolean(c.id && c.name && c.slug))
+    .sort((a, b) => a.order - b.order);
+}
+
+function mapPlainProducts(rawProducts: Array<Record<string, unknown>>): ProductRecord[] {
+  return rawProducts
+    .map((p) => {
+      const id = String(p.id || '').trim();
+      const name = String(p.name || '').trim();
+      const rawSlug = String(p.slug || '').trim();
+      const catalogAvailability = String(p.catalogAvailability || '').trim();
+      const rawShades = Array.isArray(p.shades) ? p.shades : [];
+      const hasShades = rawShades.length > 0;
+      const shadeNames: string[] = [];
+      let hasAvailableShade = false;
+
+      for (const entry of rawShades) {
+        const s = (entry || {}) as Record<string, unknown>;
+        const sName = String(s.name || '').trim();
+        if (sName) shadeNames.push(sName);
+        if (catalogAvailability === 'available') {
+          if (s.available === undefined || Boolean(s.available)) {
+            hasAvailableShade = true;
+          }
+        } else if (Number(s.stock) > 0) {
+          hasAvailableShade = true;
+        }
+      }
+
+      const rawGallery = Array.isArray(p.galleryImages)
+        ? p.galleryImages.map((g) => String(g || '').trim()).filter(Boolean)
+        : [];
+      const rawBenefits = Array.isArray(p.benefits)
+        ? p.benefits.map((b) => String(b || '').trim()).filter(Boolean)
+        : [];
+
+      return {
+        id,
+        name,
+        slug: toSlug(rawSlug || name || id),
+        category: String(p.category || '').trim() || 'Rostro',
+        subcategory: String(p.subcategory || '').trim(),
+        price: Number(p.price) || 0,
+        originalPrice: Number(p.originalPrice) || 0,
+        stock: Number(p.stock) || 0,
+        catalogAvailability,
+        shortDescription: String(p.shortDescription || '').trim(),
+        description: String(p.description || '').trim(),
+        imageUrl: String(p.imageUrl || '').trim(),
+        galleryImages: rawGallery,
+        isFeatured: Boolean(p.isFeatured),
+        isRecognizedBrand: Boolean(p.isRecognizedBrand),
+        brandId: String(p.brandId || '').trim(),
+        benefits: rawBenefits,
+        howToUse: String(p.howToUse || '').trim(),
+        ingredients: String(p.ingredients || '').trim(),
+        shadeNames,
+        hasAvailableShade,
+        hasShades,
+        createdAt: String(p.createdAt || '').trim(),
+      };
+    })
+    .filter((p) => Boolean(p.id && p.name && p.slug));
+}
+
+async function fetchFromCachedCatalogApi(): Promise<SeoDataSnapshot | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`${CANONICAL_ORIGIN}/api/catalog`, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      ok?: boolean;
+      products?: Array<Record<string, unknown>>;
+      brands?: Array<Record<string, unknown>>;
+      categories?: Array<Record<string, unknown>>;
+    };
+    if (!data || !data.ok || !Array.isArray(data.products) || data.products.length === 0) {
+      return null;
+    }
+    return {
+      brands: mapPlainBrands(Array.isArray(data.brands) ? data.brands : []),
+      categories: mapPlainCategories(Array.isArray(data.categories) ? data.categories : []),
+      products: mapPlainProducts(data.products),
+      fetchedAt: Date.now(),
+    };
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
 
 async function getSeoData(): Promise<{
   brands: BrandRecord[];
@@ -301,10 +452,44 @@ async function getSeoData(): Promise<{
 
   inflightSeoFetch = (async () => {
     try {
+      // 1. Prefer the shared Edge-cached /api/catalog snapshot (0 extra Firestore Read Units for crawlers!)
+      const edgeSnapshot = await fetchFromCachedCatalogApi();
+      if (edgeSnapshot) {
+        cachedSeoSnapshot = edgeSnapshot;
+        return {
+          brands: edgeSnapshot.brands,
+          categories: edgeSnapshot.categories,
+          products: edgeSnapshot.products,
+          brandsOk: true,
+          productsOk: true,
+          canCache: true,
+        };
+      }
+
+      // 2. Direct Firestore fallback with strict field projection (skips heavy Base64 gallery/category images)
       const [brandsResult, categoriesResult, productsResult] = await Promise.all([
-        fetchCollection('brands', 200),
-        fetchCollection('categories', 200),
-        fetchCollection('products', 500),
+        fetchCollection('brands', 200, ['name', 'slug', 'description', 'logoUrl']),
+        fetchCollection('categories', 200, ['name', 'slug', 'description', 'order', 'subcategories']),
+        fetchCollection('products', 500, [
+          'name',
+          'slug',
+          'category',
+          'subcategory',
+          'price',
+          'originalPrice',
+          'stock',
+          'catalogAvailability',
+          'shortDescription',
+          'description',
+          'isFeatured',
+          'isRecognizedBrand',
+          'brandId',
+          'benefits',
+          'howToUse',
+          'ingredients',
+          'shades',
+          'createdAt',
+        ]),
       ]);
 
       if (brandsResult.ok && categoriesResult.ok && productsResult.ok) {
@@ -645,7 +830,7 @@ export default async function handler(
     canCache,
   } = await getSeoData();
   const seoCacheControl = canCache
-    ? 'public, s-maxage=7200, stale-while-revalidate=86400'
+    ? 'public, s-maxage=21600, stale-while-revalidate=86400'
     : 'no-store';
   const availableProducts = products.filter(isProductAvailable);
   const brandsById = new Map(brands.map((b) => [b.id, b]));

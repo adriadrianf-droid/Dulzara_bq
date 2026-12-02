@@ -36,6 +36,8 @@ import {
   FolderTree,
   ChevronLeft,
   ChevronRight,
+  RefreshCw,
+  CloudUpload,
 } from 'lucide-react';
 import {
   Product,
@@ -69,6 +71,11 @@ import { BeautyImage } from './BeautyImage';
 import { SwatchCircle } from './SwatchCircle';
 import { AdminBrandsTab } from './AdminBrandsTab';
 import { AdminCategoriesTab } from './AdminCategoriesTab';
+import {
+  finalizeAdminImage,
+  isBase64DataUrl,
+  isCloudinaryConfigured,
+} from '../utils/imageStorage';
 
 const MAKEUP_QUICK_PALETTE: { name: string; hex: string }[] = [
   { name: 'Claro Marfil', hex: '#F3DFC8' },
@@ -123,6 +130,7 @@ interface AdminPanelProps {
   inventoryMap: Record<string, ProductInventoryRecord>;
   settings: StoreSettings;
   onRefreshData: () => void;
+  onSyncFromCloud?: () => Promise<void>;
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
@@ -136,10 +144,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   inventoryMap = {},
   settings,
   onRefreshData,
+  onSyncFromCloud,
 }) => {
   const [activeTab, setActiveTab] = useState<'pedidos' | 'productos' | 'categorias' | 'marcas' | 'configuracion'>('pedidos');
   const [brandCreateTrigger, setBrandCreateTrigger] = useState(0);
   const [categoryCreateTrigger, setCategoryCreateTrigger] = useState(0);
+  const [isSyncingCloud, setIsSyncingCloud] = useState(false);
+  const [isCleaningBase64, setIsCleaningBase64] = useState(false);
+  const [isMigratingCloud, setIsMigratingCloud] = useState(false);
+  const [migrationProgress, setMigrationProgress] = useState<{
+    current: number;
+    total: number;
+    label: string;
+  } | null>(null);
 
   // Dynamic category list for dropdowns (Firestore categories with fallback to OFFICIAL_CATEGORIES)
   const categoryOptions = React.useMemo<CategoryItem[]>(() => {
@@ -383,11 +400,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsCompressingHeroImage(true);
     try {
       const compressedData = await compressImageFromDevice(file, 1200, 0.82);
+      const { url, hostedInCloud } = await finalizeAdminImage(compressedData, 'dulzara/hero');
       setSettingsForm((prev) => ({
         ...prev,
-        heroImageUrl: compressedData,
+        heroImageUrl: url,
       }));
-      showFeedback('¡Imagen optimizada con éxito! Haz clic en "Guardar Configuración" para publicarla.');
+      showFeedback(
+        hostedInCloud
+          ? '¡Imagen subida a Cloudinary con éxito! Haz clic en "Guardar Portada" para publicarla.'
+          : '¡Imagen optimizada con éxito! Haz clic en "Guardar Portada" para publicarla.'
+      );
     } catch (err) {
       showFeedback(err instanceof Error ? err.message : 'No se pudo procesar la imagen.');
     } finally {
@@ -404,9 +426,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsCompressingProductImage(true);
     try {
       const compressedData = await compressImageFromDevice(file, 760, 0.8);
+      const { url } = await finalizeAdminImage(compressedData, 'dulzara/products');
       setProductFormData((prev) => ({
         ...prev,
-        imageUrl: compressedData,
+        imageUrl: url,
       }));
     } catch (err) {
       setProductFormError(
@@ -431,15 +454,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setProductFormError(null);
     setIsCompressingGalleryImage(true);
     try {
-      const compressedList: string[] = [];
+      const uploadedList: string[] = [];
       for (const file of files.slice(0, remainingSlots)) {
         const compressedData = await compressImageFromDevice(file, 760, 0.78, 140000);
-        compressedList.push(compressedData);
+        const { url } = await finalizeAdminImage(compressedData, 'dulzara/products');
+        uploadedList.push(url);
       }
-      if (compressedList.length > 0) {
+      if (uploadedList.length > 0) {
         setProductFormData((prev) => ({
           ...prev,
-          galleryImages: [...prev.galleryImages, ...compressedList].slice(0, 4),
+          galleryImages: [...prev.galleryImages, ...uploadedList].slice(0, 4),
         }));
       }
     } catch (err) {
@@ -481,7 +505,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setCompressingShadeId(shadeId);
     try {
       const compressedData = await compressImageFromDevice(file, 600, 0.78);
-      handleUpdateShadeRow(shadeId, { imageUrl: compressedData });
+      const { url } = await finalizeAdminImage(compressedData, 'dulzara/shades');
+      handleUpdateShadeRow(shadeId, { imageUrl: url });
     } catch (err) {
       setProductFormError(
         err instanceof Error ? err.message : 'No se pudo adjuntar la foto del tono.'
@@ -1344,6 +1369,143 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const mediaOptimizationStats = React.useMemo(() => {
+    let base64ProductImages = 0;
+    let base64ShadeImages = 0;
+    let base64CategoryImages = 0;
+    let base64BrandImages = 0;
+    let base64Bytes = 0;
+
+    for (const p of products) {
+      if (isBase64DataUrl(p.imageUrl)) {
+        base64ProductImages += 1;
+        base64Bytes += p.imageUrl.length;
+      }
+      if (Array.isArray(p.galleryImages)) {
+        for (const g of p.galleryImages) {
+          if (isBase64DataUrl(g)) {
+            base64ProductImages += 1;
+            base64Bytes += g.length;
+          }
+        }
+      }
+      if (Array.isArray(p.shades)) {
+        for (const s of p.shades) {
+          if (isBase64DataUrl(s.imageUrl)) {
+            base64ShadeImages += 1;
+            base64Bytes += s.imageUrl!.length;
+          }
+        }
+      }
+    }
+
+    for (const c of categories) {
+      if (isBase64DataUrl(c.imageUrl)) {
+        base64CategoryImages += 1;
+        base64Bytes += c.imageUrl!.length;
+      }
+      for (const s of c.subcategories || []) {
+        if (isBase64DataUrl(s.imageUrl)) {
+          base64CategoryImages += 1;
+          base64Bytes += s.imageUrl!.length;
+        }
+      }
+    }
+
+    for (const b of brands) {
+      if (isBase64DataUrl(b.logoUrl)) {
+        base64BrandImages += 1;
+        base64Bytes += b.logoUrl.length;
+      }
+    }
+
+    const heroIsBase64 = isBase64DataUrl(settings.heroImageUrl);
+    if (heroIsBase64 && settings.heroImageUrl) {
+      base64Bytes += settings.heroImageUrl.length;
+    }
+
+    const totalBase64Images =
+      base64ProductImages +
+      base64ShadeImages +
+      base64CategoryImages +
+      base64BrandImages +
+      (heroIsBase64 ? 1 : 0);
+
+    return {
+      base64ProductImages,
+      base64ShadeImages,
+      base64CategoryImages,
+      base64BrandImages,
+      heroIsBase64,
+      totalBase64Images,
+      unusedBase64Count: base64CategoryImages + (heroIsBase64 ? 1 : 0),
+      base64KB: Math.round(base64Bytes / 1024),
+      estExtraReadUnitsPerLoad: Math.ceil(base64Bytes / 4096),
+      cloudinaryReady: isCloudinaryConfigured(),
+    };
+  }, [products, categories, brands, settings.heroImageUrl]);
+
+  const handleManualCloudSync = async () => {
+    if (!onSyncFromCloud || isSyncingCloud) return;
+    setIsSyncingCloud(true);
+    try {
+      await onSyncFromCloud();
+      showFeedback('Datos actualizados desde Firebase.');
+    } catch {
+      showFeedback('No se pudo sincronizar en este momento.');
+    } finally {
+      setIsSyncingCloud(false);
+    }
+  };
+
+  const handleCleanupUnusedBase64 = async () => {
+    if (isCleaningBase64) return;
+    setIsCleaningBase64(true);
+    try {
+      const res = await storeService.cleanupUnusedBase64Media();
+      onRefreshData();
+      if (res.savedKB > 0) {
+        showFeedback(
+          `¡Listo! Se liberaron ${res.savedKB} KB de Firestore (${res.cleanedCategories} categorías${res.cleanedHero ? ' y portada Hero' : ''}).`
+        );
+      } else {
+        showFeedback('No había imágenes Base64 innecesarias pendientes de limpiar.');
+      }
+    } catch (err) {
+      showFeedback(
+        err instanceof Error ? err.message : 'No se pudo completar la limpieza.'
+      );
+    } finally {
+      setIsCleaningBase64(false);
+    }
+  };
+
+  const handleMigrateToCloudinary = async () => {
+    if (isMigratingCloud || !isCloudinaryConfigured()) return;
+    setIsMigratingCloud(true);
+    setMigrationProgress({ current: 0, total: 1, label: 'Preparando migración...' });
+    try {
+      const res = await storeService.migrateImagesToCloudinary((progress) => {
+        setMigrationProgress(progress);
+      });
+      onRefreshData();
+      if (res.migratedImages > 0) {
+        showFeedback(
+          `¡Migración completada! ${res.migratedImages} fotos subidas a Cloudinary (${res.savedKB} KB liberados en Firestore${res.failed > 0 ? `, ${res.failed} pendientes` : ''}).`
+        );
+      } else {
+        showFeedback('Todas tus imágenes ya están alojadas fuera de Firestore.');
+      }
+    } catch (err) {
+      showFeedback(
+        err instanceof Error ? err.message : 'Ocurrió un error al migrar las imágenes.'
+      );
+    } finally {
+      setIsMigratingCloud(false);
+      setMigrationProgress(null);
+    }
+  };
+
   // Status helper rendering
   const getStatusBadge = (status: OrderStatus) => {
     switch (status) {
@@ -1421,7 +1583,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            {onSyncFromCloud && (
+              <button
+                type="button"
+                onClick={handleManualCloudSync}
+                disabled={isSyncingCloud}
+                className="px-2.5 py-2 text-xs font-medium text-[#382A30] hover:text-[#B9788B] hover:bg-[#F7E5E9]/60 rounded-xl transition-colors flex items-center gap-1.5 border border-[#E8BFCB]/80 disabled:opacity-60 cursor-pointer"
+                title="Sincronizar pedidos y catálogo desde Firebase"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-[#B9788B] ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                <span className="hidden md:inline">
+                  {isSyncingCloud ? 'Sincronizando...' : 'Actualizar'}
+                </span>
+              </button>
+            )}
             <div className="text-right hidden sm:block">
               <span className="text-xs font-semibold text-[#382A30] block">
                 {user.name}
@@ -2730,6 +2906,147 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   {'}'}
                 </p>
               </div>
+            </div>
+
+            {/* Optimización de Lecturas Firestore & Alojamiento de Imágenes (Cloudinary) */}
+            <div className="lg:col-span-12 bg-white p-6 sm:p-7 rounded-3xl border border-[#E8BFCB]/70 shadow-xs space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#F7E5E9]">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-full bg-[#F7E5E9] border border-[#E8BFCB] flex items-center justify-center text-[#B9788B]">
+                    <CloudUpload className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-serif-brand font-semibold text-[#382A30]">
+                      Optimización de Lecturas & Imágenes en la Nube
+                    </h3>
+                    <p className="text-xs text-[#382A30]/65">
+                      Reduce hasta 8× el consumo de unidades de lectura de Firestore Enterprise sacando imágenes Base64 de la base de datos
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border self-start sm:self-auto ${
+                    mediaOptimizationStats.cloudinaryReady
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      mediaOptimizationStats.cloudinaryReady ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
+                  {mediaOptimizationStats.cloudinaryReady
+                    ? 'Cloudinary conectado'
+                    : 'Cloudinary pendiente de conectar'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3.5 rounded-2xl bg-[#FFFDF9] border border-[#E8BFCB]/60">
+                  <span className="text-[#382A30]/60 block">Imágenes Base64 en BD</span>
+                  <strong className="text-lg font-semibold text-[#382A30] tabular-nums">
+                    {mediaOptimizationStats.totalBase64Images}
+                  </strong>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-[#FFFDF9] border border-[#E8BFCB]/60">
+                  <span className="text-[#382A30]/60 block">Peso en fotos Base64</span>
+                  <strong className="text-lg font-semibold text-[#382A30] tabular-nums">
+                    {mediaOptimizationStats.base64KB.toLocaleString('es-CO')} KB
+                  </strong>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-[#FFFDF9] border border-[#E8BFCB]/60">
+                  <span className="text-[#382A30]/60 block">Lecturas extra por recarga</span>
+                  <strong className="text-lg font-semibold text-[#B9788B] tabular-nums">
+                    ~{mediaOptimizationStats.estExtraReadUnitsPerLoad}
+                  </strong>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-[#FFFDF9] border border-[#E8BFCB]/60">
+                  <span className="text-[#382A30]/60 block">Categorías / Hero sin uso</span>
+                  <strong className="text-lg font-semibold text-[#382A30] tabular-nums">
+                    {mediaOptimizationStats.unusedBase64Count}
+                  </strong>
+                </div>
+              </div>
+
+              {migrationProgress && (
+                <div className="p-4 rounded-2xl bg-[#F7E5E9]/55 border border-[#E8BFCB] space-y-2">
+                  <div className="flex items-center justify-between text-xs font-medium text-[#382A30]">
+                    <span className="truncate pr-3">{migrationProgress.label}</span>
+                    <span className="tabular-nums shrink-0">
+                      {migrationProgress.current} / {migrationProgress.total}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-white overflow-hidden">
+                    <div
+                      className="h-full bg-[#B9788B] transition-all duration-300"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round(
+                            (migrationProgress.current / Math.max(1, migrationProgress.total)) * 100
+                          )
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleCleanupUnusedBase64}
+                  disabled={
+                    isCleaningBase64 ||
+                    isMigratingCloud ||
+                    mediaOptimizationStats.unusedBase64Count === 0
+                  }
+                  className="px-4 py-2.5 rounded-full border border-[#E8BFCB] bg-[#FFFDF9] hover:bg-[#F7E5E9] text-xs font-semibold text-[#382A30] transition-colors flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                >
+                  {isCleaningBase64 ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-[#B9788B]" />
+                  ) : (
+                    <Trash2 className="w-4 h-4 text-[#B9788B]" />
+                  )}
+                  <span>
+                    {isCleaningBase64
+                      ? 'Limpiando...'
+                      : 'Limpiar fotos Base64 innecesarias (Categorías y Hero)'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleMigrateToCloudinary}
+                  disabled={
+                    isMigratingCloud ||
+                    isCleaningBase64 ||
+                    !mediaOptimizationStats.cloudinaryReady ||
+                    mediaOptimizationStats.totalBase64Images === 0
+                  }
+                  className="px-5 py-2.5 rounded-full bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs font-semibold transition-all shadow-xs flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                >
+                  {isMigratingCloud ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CloudUpload className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isMigratingCloud
+                      ? 'Migrando fotos a Cloudinary...'
+                      : 'Migrar todas las fotos a Cloudinary (1 clic)'}
+                  </span>
+                </button>
+              </div>
+
+              {!mediaOptimizationStats.cloudinaryReady && (
+                <p className="text-[11px] text-[#382A30]/70 leading-relaxed">
+                  Para activar la subida y migración automática a Cloudinary (gratis hasta 25 GB/mes), agrega tus variables públicas{' '}
+                  <code className="px-1.5 py-0.5 rounded bg-[#F7E5E9]/70 text-[#382A30]">VITE_CLOUDINARY_CLOUD_NAME</code> y{' '}
+                  <code className="px-1.5 py-0.5 rounded bg-[#F7E5E9]/70 text-[#382A30]">VITE_CLOUDINARY_UPLOAD_PRESET</code> en Vercel y vuelve a desplegar.
+                </p>
+              )}
             </div>
 
           </div>

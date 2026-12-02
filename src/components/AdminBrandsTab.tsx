@@ -24,6 +24,7 @@ import { storeService } from '../services/storeService';
 import { formatCOP, matchesSearchQuery } from '../utils/formatters';
 import { toSlug, getBrandSlug, CANONICAL_ORIGIN } from '../utils/seo';
 import { isCatalogProductAvailable } from '../utils/availability';
+import { finalizeAdminImage } from '../utils/imageStorage';
 import { BeautyImage } from './BeautyImage';
 
 interface AdminBrandsTabProps {
@@ -300,7 +301,8 @@ export const AdminBrandsTab: React.FC<AdminBrandsTabProps> = ({
     setIsCompressingLogo(true);
     try {
       const optimized = await compressBrandLogo(file);
-      setBrandFormLogo(optimized);
+      const { url } = await finalizeAdminImage(optimized, 'dulzara/brands');
+      setBrandFormLogo(url);
     } catch (err) {
       setBrandFormError(
         err instanceof Error ? err.message : 'No se pudo procesar el logotipo seleccionado.'

@@ -20,6 +20,7 @@ import {
 import { CategoryItem, Product, SubcategoryItem } from '../types/store';
 import { storeService } from '../services/storeService';
 import { formatCOP, matchesSearchQuery } from '../utils/formatters';
+import { finalizeAdminImage } from '../utils/imageStorage';
 
 interface AdminCategoriesTabProps {
   categories: CategoryItem[];
@@ -226,7 +227,8 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
     if (!file) return;
     try {
       const compressed = await compressTaxonomyImage(file);
-      setCatImageUrl(compressed);
+      const { url } = await finalizeAdminImage(compressed, 'dulzara/categories');
+      setCatImageUrl(url);
     } catch (err) {
       showNotice(
         'error',
@@ -291,7 +293,8 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
     if (!file) return;
     try {
       const compressed = await compressTaxonomyImage(file);
-      setSubImageUrl(compressed);
+      const { url } = await finalizeAdminImage(compressed, 'dulzara/categories');
+      setSubImageUrl(url);
     } catch (err) {
       showNotice(
         'error',
