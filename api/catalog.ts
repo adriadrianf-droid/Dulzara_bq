@@ -38,9 +38,8 @@ interface FirestoreDocument {
   fields?: Record<string, FirestoreValue>;
 }
 
-interface FirestoreListResponse {
-  documents?: FirestoreDocument[];
-  nextPageToken?: string;
+interface FirestoreRunQueryRow {
+  document?: FirestoreDocument;
 }
 
 interface CachedCatalogPayload {
@@ -106,38 +105,40 @@ function decodeDocument(
 
 async function fetchCollection(
   collectionName: string,
-  pageSize: number
+  maxLimit: number
 ): Promise<{ docs: FirestoreDocument[]; ok: boolean }> {
-  const docs: FirestoreDocument[] = [];
-  let pageToken = '';
-  let ok = false;
-
-  for (let page = 0; page < 8; page += 1) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    try {
-      const qs = new URLSearchParams({ pageSize: String(pageSize) });
-      if (pageToken) qs.set('pageToken', pageToken);
-      const res = await fetch(
-        `${FIRESTORE_BASE}/${collectionName}?${qs.toString()}`,
-        { signal: controller.signal }
-      );
-      clearTimeout(timer);
-      if (!res.ok) return { docs, ok: false };
-      ok = true;
-      const data = (await res.json()) as FirestoreListResponse;
-      if (Array.isArray(data.documents)) {
-        docs.push(...data.documents);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    // Firestore Enterprise requires POST :runQuery for public unauthenticated collection reads
+    // (GET /documents/{collection} returns 403 PERMISSION_DENIED even when allow list: if true).
+    const res = await fetch(`${FIRESTORE_BASE}:runQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: collectionName }],
+          limit: maxLimit,
+        },
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return { docs: [], ok: false };
+    const rows = (await res.json()) as FirestoreRunQueryRow[];
+    const docs: FirestoreDocument[] = [];
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        if (row && row.document) {
+          docs.push(row.document);
+        }
       }
-      if (!data.nextPageToken) break;
-      pageToken = data.nextPageToken;
-    } catch {
-      clearTimeout(timer);
-      return { docs, ok: false };
     }
+    return { docs, ok: true };
+  } catch {
+    clearTimeout(timer);
+    return { docs: [], ok: false };
   }
-
-  return { docs, ok };
 }
 
 async function fetchStoreSettings(): Promise<{

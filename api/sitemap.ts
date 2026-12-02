@@ -31,9 +31,8 @@ interface FirestoreDocument {
   updateTime?: string;
 }
 
-interface FirestoreListResponse {
-  documents?: FirestoreDocument[];
-  nextPageToken?: string;
+interface FirestoreRunQueryRow {
+  document?: FirestoreDocument;
 }
 
 function toSlug(text: string): string {
@@ -115,44 +114,43 @@ function isProductAvailableDoc(fields: Record<string, FirestoreValue> | undefine
 
 async function fetchCollection(
   collectionName: string,
-  pageSize: number,
+  maxLimit: number,
   fieldPaths?: string[]
 ): Promise<{ docs: FirestoreDocument[]; ok: boolean }> {
-  const results: FirestoreDocument[] = [];
-  let pageToken = '';
-  let ok = false;
-
-  for (let page = 0; page < 8; page += 1) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    try {
-      const qs = new URLSearchParams({ pageSize: String(pageSize) });
-      if (pageToken) qs.set('pageToken', pageToken);
-      if (fieldPaths && fieldPaths.length > 0) {
-        for (const field of fieldPaths) {
-          qs.append('mask.fieldPaths', field);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const structuredQuery: Record<string, unknown> = {
+      from: [{ collectionId: collectionName }],
+      limit: maxLimit,
+    };
+    if (fieldPaths && fieldPaths.length > 0) {
+      structuredQuery.select = {
+        fields: fieldPaths.map((fieldPath) => ({ fieldPath })),
+      };
+    }
+    const res = await fetch(`${FIRESTORE_BASE}:runQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ structuredQuery }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return { docs: [], ok: false };
+    const rows = (await res.json()) as FirestoreRunQueryRow[];
+    const results: FirestoreDocument[] = [];
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        if (row && row.document) {
+          results.push(row.document);
         }
       }
-      const res = await fetch(
-        `${FIRESTORE_BASE}/${collectionName}?${qs.toString()}`,
-        { signal: controller.signal }
-      );
-      clearTimeout(timer);
-      if (!res.ok) return { docs: results, ok: false };
-      ok = true;
-      const data = (await res.json()) as FirestoreListResponse;
-      if (Array.isArray(data.documents)) {
-        results.push(...data.documents);
-      }
-      if (!data.nextPageToken) break;
-      pageToken = data.nextPageToken;
-    } catch {
-      clearTimeout(timer);
-      return { docs: results, ok: false };
     }
+    return { docs: results, ok: true };
+  } catch {
+    clearTimeout(timer);
+    return { docs: [], ok: false };
   }
-
-  return { docs: results, ok };
 }
 
 const SITEMAP_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours in-memory cache

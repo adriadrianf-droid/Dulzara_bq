@@ -693,73 +693,92 @@ class StoreService {
     await this.syncPublicCatalog();
   }
 
-  private async fetchCatalogFromCdnApi(): Promise<'loaded' | 'unavailable' | 'missing'> {
-    if (typeof window === 'undefined' || typeof fetch !== 'function') return 'missing';
+  private fetchCatalogFromCdnApi(): Promise<'loaded' | 'unavailable' | 'missing'> {
+    if (typeof window === 'undefined' || typeof fetch !== 'function') {
+      return Promise.resolve('missing');
+    }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    try {
-      const res = await fetch('/api/catalog', {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
+    const timer = setTimeout(() => controller.abort(), 8000);
+    return fetch('/api/catalog', {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    })
+      .then(async (res): Promise<'loaded' | 'unavailable' | 'missing'> => {
+        clearTimeout(timer);
 
-      const contentType = res.headers.get('content-type') || '';
-      if (res.status === 404 || !contentType.includes('application/json')) {
-        // Endpoint does not exist in local Vite dev / preview
-        return 'missing';
-      }
+        const contentType = res.headers.get('content-type') || '';
+        if (res.status === 404 || !contentType.includes('application/json')) {
+          return 'missing';
+        }
 
-      if (!res.ok) {
-        // Endpoint exists on Vercel but Firestore is temporarily unavailable (e.g., 503/429).
-        // Do NOT fall back to direct browser Firestore reads, which would amplify quota usage.
-        return 'unavailable';
-      }
+        if (!res.ok) {
+          return 'unavailable';
+        }
 
-      const data = (await res.json()) as {
-        ok?: boolean;
-        fetchedAt?: number;
-        products?: Product[];
-        brands?: Brand[];
-        categories?: CategoryItem[];
-        settings?: Partial<StoreSettings> | null;
-      };
-      if (!data || !data.ok) return 'unavailable';
+        const data = (await res.json()) as {
+          ok?: boolean;
+          fetchedAt?: number;
+          products?: Product[];
+          brands?: Brand[];
+          categories?: CategoryItem[];
+          settings?: Partial<StoreSettings> | null;
+        };
+        if (!data || !data.ok) return 'unavailable';
 
-      // If this browser recently made an admin edit that is newer than the CDN snapshot,
-      // preserve our newer local state until the CDN edge refreshes.
-      const localAdminWriteAt = this.getLocalAdminWriteAt();
-      const cdnFetchedAt = typeof data.fetchedAt === 'number' ? data.fetchedAt : 0;
-      if (
-        localAdminWriteAt > 0 &&
-        cdnFetchedAt > 0 &&
-        cdnFetchedAt < localAdminWriteAt &&
-        this.cachedProducts.length > 0
-      ) {
-        this.hasLoadedBrands = true;
-        this.notifyBrandListeners();
+        // If this browser recently made an admin edit that is newer than the CDN snapshot,
+        // preserve our newer local state until the CDN edge refreshes.
+        const localAdminWriteAt = this.getLocalAdminWriteAt();
+        const cdnFetchedAt = typeof data.fetchedAt === 'number' ? data.fetchedAt : 0;
+        if (
+          localAdminWriteAt > 0 &&
+          cdnFetchedAt > 0 &&
+          cdnFetchedAt < localAdminWriteAt &&
+          this.cachedProducts.length > 0
+        ) {
+          this.hasLoadedBrands = true;
+          this.notifyBrandListeners();
+          return 'loaded';
+        }
+
+        if (Array.isArray(data.products) && data.products.length > 0) {
+          this.applyProductsList(data.products);
+        }
+        if (Array.isArray(data.brands)) {
+          this.applyBrandsList(data.brands);
+        }
+        if (Array.isArray(data.categories)) {
+          this.applyCategoriesList(data.categories);
+        }
+        if (data.settings) {
+          this.applySettingsDoc(data.settings);
+        }
+
+        this.markCatalogSyncedNow();
         return 'loaded';
-      }
+      })
+      .catch(() => {
+        clearTimeout(timer);
+        return 'missing';
+      });
+  }
 
-      if (Array.isArray(data.products) && data.products.length > 0) {
-        this.applyProductsList(data.products);
-      }
-      if (Array.isArray(data.brands)) {
-        this.applyBrandsList(data.brands);
-      }
-      if (Array.isArray(data.categories)) {
-        this.applyCategoriesList(data.categories);
-      }
-      if (data.settings) {
-        this.applySettingsDoc(data.settings);
-      }
-
-      this.markCatalogSyncedNow();
-      return 'loaded';
+  private isFallbackCooldownActive(): boolean {
+    try {
+      const raw = sessionStorage.getItem('dulzara_sdk_fallback_at');
+      if (!raw) return false;
+      const ts = Number(raw);
+      return Number.isFinite(ts) && Date.now() - ts < 3 * 60 * 1000;
     } catch {
-      clearTimeout(timer);
-      return 'missing';
+      return false;
+    }
+  }
+
+  private markFallbackAttempted() {
+    try {
+      sessionStorage.setItem('dulzara_sdk_fallback_at', String(Date.now()));
+    } catch {
+      // Ignored
     }
   }
 
@@ -767,16 +786,24 @@ class StoreService {
     // If an authenticated admin session already attached live Firestore listeners, skip redundant public fetch
     if (this.productsUnsubscribe) return;
 
-    // 1. Prefer CDN-cached /api/catalog on production (scales to thousands of visitors without exhausting Firestore quota)
+    // 1. Prefer CDN-cached /api/catalog on production (scales to thousands of visitors with 0 Firestore reads per visitor)
     const cdnStatus = await this.fetchCatalogFromCdnApi();
     if (cdnStatus === 'loaded') return;
+
+    // If /api/catalog exists on Vercel but temporarily failed, only fall back to a one-shot SDK read
+    // when this browser has never synced live brands yet (e.g. Incognito) and cooldown is clear.
     if (cdnStatus === 'unavailable') {
-      this.hasLoadedBrands = true;
-      this.notifyBrandListeners();
-      return;
+      const hasPreviouslySynced =
+        this.cachedBrands.length > 0 && this.isLocalCatalogFresh(24 * 60 * 60 * 1000);
+      if (hasPreviouslySynced || this.isFallbackCooldownActive()) {
+        this.hasLoadedBrands = true;
+        this.notifyBrandListeners();
+        return;
+      }
+      this.markFallbackAttempted();
     }
 
-    // 2. Fallback to one-shot Firestore SDK reads (used only in local dev / preview where /api/catalog is absent).
+    // 2. One-shot Firestore SDK read (used in local dev / preview or first-time Incognito recovery).
     // Respect a 10-minute local freshness window when we already have synced brands & products in localStorage.
     const PUBLIC_SDK_TTL_MS = 10 * 60 * 1000;
     if (

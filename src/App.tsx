@@ -7,6 +7,8 @@ import {
   Sparkles,
   ShoppingBag,
   ChevronRight,
+  ChevronDown,
+  ArrowUp,
   Layers,
   Percent,
 } from 'lucide-react';
@@ -226,10 +228,33 @@ export default function App() {
     whatsappUrl: string;
   } | null>(null);
 
+  // Progressive catalog pagination (15 on 5-column desktop, 12 on 2/3-column mobile & tablet for balanced rows)
+  const getCatalogPageStep = () =>
+    typeof window !== 'undefined' && window.innerWidth >= 1024 ? 15 : 12;
+  const [catalogPageStep, setCatalogPageStep] = useState<number>(getCatalogPageStep);
+  const [visibleCatalogCount, setVisibleCatalogCount] = useState<number>(getCatalogPageStep);
+  const [revealedBatchStart, setRevealedBatchStart] = useState<number>(-1);
+
   // Admin View State
   const [adminUser, setAdminUser] = useState<AdminUser | null>(authService.getCurrentUser());
   const [isAdminLoginOpen, setIsAdminLoginOpen] = useState(false);
   const [isAdminPanelActive, setIsAdminPanelActive] = useState(false);
+
+  useEffect(() => {
+    const handleResize = () => {
+      const nextStep = getCatalogPageStep();
+      setCatalogPageStep((prevStep) => {
+        if (prevStep !== nextStep) {
+          setVisibleCatalogCount((prevCount) =>
+            prevCount <= prevStep ? nextStep : prevCount
+          );
+        }
+        return nextStep;
+      });
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   // Canonicalize legacy URLs on mount (/categoria/:slug -> /categorias/:slug, /producto/:slug -> /productos/:slug, etc.)
   useEffect(() => {
@@ -1090,6 +1115,39 @@ export default function App() {
     sortBy,
   ]);
 
+  // Reset progressive pagination cleanly whenever catalog filters or views change
+  useEffect(() => {
+    setVisibleCatalogCount(catalogPageStep);
+    setRevealedBatchStart(-1);
+  }, [
+    activeView,
+    activeCategory,
+    activeSubcategory,
+    isDiscountsActive,
+    selectedBrandFilter,
+    minPrice,
+    maxPrice,
+    searchQuery,
+    sortBy,
+    catalogPageStep,
+  ]);
+
+  const visibleProducts = useMemo(
+    () => sortedProducts.slice(0, visibleCatalogCount),
+    [sortedProducts, visibleCatalogCount]
+  );
+  const remainingProductsCount = Math.max(0, sortedProducts.length - visibleProducts.length);
+  const nextLoadBatchSize = Math.min(catalogPageStep, remainingProductsCount);
+  const catalogProgressPercent =
+    sortedProducts.length > 0
+      ? Math.min(100, Math.round((visibleProducts.length / sortedProducts.length) * 100))
+      : 100;
+
+  const handleLoadMoreProducts = () => {
+    setRevealedBatchStart(visibleProducts.length);
+    setVisibleCatalogCount((prev) => prev + catalogPageStep);
+  };
+
   const handleResetAllFilters = () => {
     setSelectedBrandFilter(null);
     setMinPrice('');
@@ -1556,24 +1614,137 @@ export default function App() {
                 key={`${activeView}-${isDiscountsActive ? 'discounts' : activeCategory || 'all'}-${activeSubcategory || 'all'}`}
                 className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-3.5 md:gap-4 animate-in fade-in slide-in-from-bottom-1 duration-300"
               >
-                {sortedProducts.map((product) => {
+                {visibleProducts.map((product, index) => {
                   const linkedBrand =
                     product.isRecognizedBrand && product.brandId
                       ? brandById.get(product.brandId)
                       : undefined;
+                  const isNewlyRevealed =
+                    revealedBatchStart >= 0 && index >= revealedBatchStart;
+                  const staggerDelayMs = isNewlyRevealed
+                    ? Math.min((index - revealedBatchStart) * 32, 320)
+                    : 0;
                   return (
-                    <ProductCard
+                    <div
                       key={product.id}
-                      product={product}
-                      brandName={linkedBrand?.name}
-                      onAddToCart={(p, shade) => handleAddToCart(p, 1, shade)}
-                      onOpenProduct={handleOpenProductPage}
-                      onQuickView={setQuickViewProduct}
-                      isItemInCart={inCartProductIds.has(product.id)}
-                    />
+                      className={isNewlyRevealed ? 'h-full animate-dulzara-batch-reveal' : 'h-full'}
+                      style={
+                        isNewlyRevealed
+                          ? { animationDelay: `${staggerDelayMs}ms` }
+                          : undefined
+                      }
+                    >
+                      <ProductCard
+                        product={product}
+                        brandName={linkedBrand?.name}
+                        onAddToCart={(p, shade) => handleAddToCart(p, 1, shade)}
+                        onOpenProduct={handleOpenProductPage}
+                        onQuickView={setQuickViewProduct}
+                        isItemInCart={inCartProductIds.has(product.id)}
+                      />
+                    </div>
                   );
                 })}
               </div>
+
+              {/* Boutique Progressive Pagination Footer */}
+              {remainingProductsCount > 0 ? (
+                <div className="mt-10 sm:mt-12 pt-2 flex flex-col items-center text-center">
+                  {/* Editorial hairline motif */}
+                  <div className="w-full max-w-sm flex items-center gap-3 mb-3.5">
+                    <span className="h-px flex-1 bg-gradient-to-r from-transparent via-[#E8BFCB]/75 to-[#E8BFCB]" />
+                    <span
+                      className="text-[11px] text-[#B9788B] font-serif leading-none select-none"
+                      aria-hidden="true"
+                    >
+                      ✦
+                    </span>
+                    <span className="h-px flex-1 bg-gradient-to-l from-transparent via-[#E8BFCB]/75 to-[#E8BFCB]" />
+                  </div>
+
+                  {/* Clean unboxed progress metadata */}
+                  <p className="text-xs sm:text-[13px] text-[#382A30]/75 font-medium tabular-nums">
+                    Mostrando <strong className="text-[#382A30] font-semibold">{visibleProducts.length}</strong> de{' '}
+                    <strong className="text-[#382A30] font-semibold">{sortedProducts.length}</strong> productos
+                    <span className="mx-1.5 text-[#B9788B]/70" aria-hidden="true">·</span>
+                    <span className="text-[#8F5769]">
+                      {remainingProductsCount === 1
+                        ? '1 tesoro más por descubrir'
+                        : `${remainingProductsCount} más por descubrir`}
+                    </span>
+                  </p>
+
+                  {/* Slim silky progress bar */}
+                  <div
+                    className="mt-2.5 mb-5 w-48 sm:w-60 h-1 rounded-full bg-[#F5E2E7] overflow-hidden"
+                    role="progressbar"
+                    aria-valuenow={visibleProducts.length}
+                    aria-valuemin={0}
+                    aria-valuemax={sortedProducts.length}
+                    aria-label="Progreso del catálogo explorado"
+                  >
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-[#E2A9BA] via-[#B9788B] to-[#98596C] transition-[width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                      style={{ width: `${catalogProgressPercent}%` }}
+                    />
+                  </div>
+
+                  {/* Signature Animated "Ver más productos" CTA */}
+                  <button
+                    type="button"
+                    onClick={handleLoadMoreProducts}
+                    className="group relative overflow-hidden inline-flex items-center justify-center gap-3 pl-6 pr-3 py-2.5 min-h-[46px] rounded-full bg-gradient-to-r from-[#B9788B] via-[#A66276] to-[#B9788B] text-white text-sm font-semibold tracking-[0.01em] shadow-[0_10px_26px_-8px_rgba(166,98,118,0.58)] hover:shadow-[0_16px_32px_-8px_rgba(166,98,118,0.72)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] transition-[transform,box-shadow] duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B9788B] cursor-pointer animate-dulzara-cta-halo"
+                  >
+                    {/* Silk light sheen sweep */}
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-y-0 -left-1/3 w-1/3 bg-gradient-to-r from-transparent via-white/30 to-transparent animate-dulzara-cta-sheen"
+                    />
+
+                    <span className="relative z-10 whitespace-nowrap">
+                      Ver más productos
+                    </span>
+
+                    <span className="relative z-10 text-xs font-medium text-white/85 tabular-nums whitespace-nowrap">
+                      +{nextLoadBatchSize}
+                    </span>
+
+                    <span
+                      aria-hidden="true"
+                      className="relative z-10 w-7 h-7 rounded-full bg-white/18 group-hover:bg-white/28 flex items-center justify-center transition-colors duration-200"
+                    >
+                      <ChevronDown className="w-4 h-4 text-white animate-dulzara-nudge transition-transform duration-200 group-hover:translate-y-0.5" />
+                    </span>
+                  </button>
+                </div>
+              ) : sortedProducts.length > catalogPageStep ? (
+                <div className="mt-9 sm:mt-11 pt-2 flex flex-col items-center text-center gap-2.5">
+                  <div className="w-full max-w-xs flex items-center gap-3">
+                    <span className="h-px flex-1 bg-gradient-to-r from-transparent via-[#E8BFCB]/70 to-[#E8BFCB]" />
+                    <span
+                      className="text-[11px] text-[#B9788B] font-serif leading-none select-none"
+                      aria-hidden="true"
+                    >
+                      ✦
+                    </span>
+                    <span className="h-px flex-1 bg-gradient-to-l from-transparent via-[#E8BFCB]/70 to-[#E8BFCB]" />
+                  </div>
+                  <p className="text-xs text-[#382A30]/65 font-medium tabular-nums">
+                    Has visto los {sortedProducts.length} productos de esta selección
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const el = document.getElementById('catalogo');
+                      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8F5769] hover:text-[#382A30] transition-colors py-1 px-2 cursor-pointer"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5" />
+                    <span>Volver al inicio del catálogo</span>
+                  </button>
+                </div>
+              ) : null}
             </div>
           )}
         </>
