@@ -10,10 +10,10 @@
  */
 
 const CLOUDINARY_CLOUD_NAME = String(
-  import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || ''
+  import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || 'zthp0ulb'
 ).trim();
 const CLOUDINARY_UPLOAD_PRESET = String(
-  import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || ''
+  import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || 'dulzara'
 ).trim();
 
 export function isCloudinaryConfigured(): boolean {
