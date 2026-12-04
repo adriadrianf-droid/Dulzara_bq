@@ -18,7 +18,7 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
 
-  const useCarousel = brands.length > 6;
+  const hasOverflow = canScrollLeft || canScrollRight;
 
   const updateScrollButtons = useCallback(() => {
     const el = scrollRef.current;
@@ -28,7 +28,6 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!useCarousel) return;
     updateScrollButtons();
     const el = scrollRef.current;
     if (!el) return;
@@ -38,7 +37,7 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
       el.removeEventListener('scroll', updateScrollButtons);
       window.removeEventListener('resize', updateScrollButtons);
     };
-  }, [useCarousel, brands.length, updateScrollButtons]);
+  }, [brands.length, updateScrollButtons]);
 
   if (brands.length === 0) return null;
 
@@ -89,7 +88,7 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
           </div>
 
           <div className="flex items-center gap-3 self-start sm:self-auto">
-            {useCarousel && (
+            {hasOverflow && (
               <div className="hidden md:flex items-center gap-1.5">
                 <button
                   type="button"
@@ -123,41 +122,21 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
           </div>
         </div>
 
-        {/* Sleek Boutique Tile Row or Smooth Horizontal Carousel */}
-        {useCarousel ? (
-          <div className="relative">
-            <div
-              ref={scrollRef}
-              className="flex items-stretch gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1"
-            >
-              {brands.map((brand) => (
-                <div
-                  key={brand.id}
-                  className="snap-start shrink-0 w-[138px] sm:w-[152px] lg:w-[164px]"
-                >
-                  <BrandLogoCard
-                    brand={brand}
-                    onSelect={onSelectBrand}
-                    variant="showcase"
-                    className="h-full"
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:items-stretch sm:gap-3 lg:gap-3.5">
-            {brands.map((brand) => (
-              <BrandLogoCard
-                key={brand.id}
-                brand={brand}
-                onSelect={onSelectBrand}
-                variant="showcase"
-                className="sm:w-[152px] md:w-[158px] lg:w-[164px]"
-              />
-            ))}
-          </div>
-        )}
+        {/* Single Horizontal Boutique Tile Row across Mobile, Tablet, and Desktop */}
+        <div
+          ref={scrollRef}
+          className="flex flex-nowrap items-stretch gap-2.5 sm:gap-3 lg:gap-3.5 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1"
+        >
+          {brands.map((brand) => (
+            <BrandLogoCard
+              key={brand.id}
+              brand={brand}
+              onSelect={onSelectBrand}
+              variant="showcase"
+              className="snap-start shrink-0 w-[132px] sm:w-[152px] md:w-[158px] lg:w-[164px]"
+            />
+          ))}
+        </div>
       </div>
     </section>
   );
