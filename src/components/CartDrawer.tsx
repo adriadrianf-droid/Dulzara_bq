@@ -59,18 +59,23 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         aria-hidden="true"
       />
 
-      <div className="fixed inset-y-0 right-0 max-w-full flex pl-10">
+      <div className="fixed inset-y-0 right-0 max-w-full flex pl-6 sm:pl-10">
         <div className="w-screen max-w-md h-full bg-white shadow-2xl flex flex-col border-l border-[#E8BFCB]/50 animate-in slide-in-from-right duration-300">
           
           {/* Header */}
-          <div className="p-5 border-b border-[#F7E5E9] bg-[#FFFDF9] flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-2">
-              <ShoppingBag className="w-5 h-5 text-[#B9788B]" />
-              <h2 className="text-base font-serif-brand font-semibold text-[#382A30]">
+          <div className="px-4 py-3.5 sm:p-5 border-b border-[#F7E5E9] bg-[#FFFDF9] flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShoppingBag className="w-4.5 h-4.5 sm:w-5 sm:h-5 text-[#B9788B] shrink-0" />
+              <h2 className="text-[15px] sm:text-base font-serif-brand font-semibold text-[#382A30] truncate">
                 Tu Bolsa de Compras
               </h2>
-              <span className="text-xs text-[#382A30]/60 tabular-nums">
-                ({totalUnits} {totalUnits === 1 ? 'artículo' : 'artículos'})
+              <span className="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-xl bg-gradient-to-r from-[#FDF2F5] to-[#F7E5E9] border border-[#E8BFCB] shadow-[0_1px_5px_-2px_rgba(185,120,139,0.32)] whitespace-nowrap shrink-0">
+                <span className="min-w-[18px] h-[18px] px-1 rounded-lg bg-[#B9788B] text-white text-[10.5px] font-sans font-bold leading-none inline-flex items-center justify-center tabular-nums">
+                  {totalUnits}
+                </span>
+                <span className="text-[11px] font-sans font-semibold tracking-[0.01em] leading-none text-[#6E404F]">
+                  {totalUnits === 1 ? 'artículo' : 'artículos'}
+                </span>
               </span>
             </div>
             <button
