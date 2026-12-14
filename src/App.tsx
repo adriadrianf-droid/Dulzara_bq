@@ -92,7 +92,26 @@ const PageLoaderFallback = () => (
   </div>
 );
 
+// Lightweight deterministic 32-bit hash for zero-cost per-visit storefront shuffling
+function getCatalogShuffleScore(productId: string, seed: number): number {
+  let h = (seed ^ 0x811c9dc5) >>> 0;
+  for (let i = 0; i < productId.length; i++) {
+    h ^= productId.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
 export default function App() {
+  // Fresh random seed per visit (in-memory only: 0 extra reads, 0 storage, stable during pagination)
+  const [catalogShuffleSeed] = useState<number>(
+    () => Math.floor(Math.random() * 0x7fffffff) + 1
+  );
+
   // Store Data state (initialized synchronously so deep links resolve on first paint)
   const [products, setProducts] = useState<Product[]>(() => storeService.getProducts());
   const [hasLoadedCatalog, setHasLoadedCatalog] = useState<boolean>(
@@ -1110,16 +1129,31 @@ export default function App() {
         return a.price - b.price;
       });
     }
-    // "Recomendados" naturally elevates featured products first without redundant filters/shelves
-    return [...filtered].sort(
-      (a, b) => (b.isFeatured ? 1 : 0) - (a.isFeatured ? 1 : 0)
-    );
+    // Preserve search relevance order when user is actively searching
+    if (searchQuery.trim()) {
+      return [...filtered].sort(
+        (a, b) => (b.isFeatured ? 1 : 0) - (a.isFeatured ? 1 : 0)
+      );
+    }
+
+    // Default storefront browsing: varied random order per visit (no newest-first clustering,
+    // 0 extra Firestore reads, 0 extra layout space, stable across "Ver más productos")
+    return [...filtered].sort((a, b) => {
+      const featuredDiff = (b.isFeatured ? 1 : 0) - (a.isFeatured ? 1 : 0);
+      if (featuredDiff !== 0) return featuredDiff;
+      return (
+        getCatalogShuffleScore(a.id, catalogShuffleSeed) -
+        getCatalogShuffleScore(b.id, catalogShuffleSeed)
+      );
+    });
   }, [
     preCategoryFilteredPool,
     isDiscountsActive,
     activeCategory,
     activeSubcategory,
     sortBy,
+    searchQuery,
+    catalogShuffleSeed,
   ]);
 
   // Reset progressive pagination cleanly whenever catalog filters or views change

@@ -108,8 +108,17 @@ export function normalizeStoreSettings(raw?: Partial<StoreSettings>): StoreSetti
       ? Math.max(0, raw.soledadShippingCost)
       : baseStandard;
 
+  const safeFreeThreshold =
+    typeof merged.freeShippingThreshold === 'number' &&
+    Number.isFinite(merged.freeShippingThreshold)
+      ? Math.max(0, merged.freeShippingThreshold)
+      : Number.isFinite(Number(merged.freeShippingThreshold))
+      ? Math.max(0, Number(merged.freeShippingThreshold))
+      : DEFAULT_SETTINGS.freeShippingThreshold;
+
   return {
     ...merged,
+    freeShippingThreshold: safeFreeThreshold,
     standardShippingCost: bqCost,
     barranquillaShippingCost: bqCost,
     soledadShippingCost: solCost,
@@ -419,12 +428,21 @@ class StoreService {
   private orderListeners: ((orders: Order[]) => void)[] = [];
   private settingsListeners: ((settings: StoreSettings) => void)[] = [];
   private lastAdminSyncAt = 0;
+  private lastOrdersSyncAt = 0;
   private adminSyncInflight: Promise<void> | null = null;
+  private ordersSyncInflight: Promise<void> | null = null;
+  private pendingOrderFlushInflight: Promise<void> | null = null;
   private isInitialized = false;
 
   constructor() {
     this.loadFromLocalStorage();
     this.initCatalogSync();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', () => {
+        void this.flushPendingOrders();
+      });
+      void this.flushPendingOrders();
+    }
   }
 
   private dedupeById<T extends { id: string }>(items: T[]): T[] {
@@ -904,6 +922,49 @@ class StoreService {
   }
 
   /**
+   * Lightweight orders-only refresh used when the admin panel is reopened within the 30-min
+   * catalog cache window so newly placed customer orders appear immediately without re-reading
+   * products, brands, categories, or inventory.
+   */
+  private async refreshAdminOrdersOnly(): Promise<void> {
+    if (!authService.getCurrentUser() || !auth.currentUser) return;
+
+    const ORDERS_DEBOUNCE_MS = 10 * 1000;
+    if (
+      this.lastOrdersSyncAt > 0 &&
+      Date.now() - this.lastOrdersSyncAt < ORDERS_DEBOUNCE_MS
+    ) {
+      return;
+    }
+
+    if (this.ordersSyncInflight) {
+      return this.ordersSyncInflight;
+    }
+
+    this.ordersSyncInflight = (async () => {
+      try {
+        const snapshot = await getDocs(collection(db, 'orders'));
+        const list: Order[] = [];
+        snapshot.forEach((docSnap) => {
+          list.push(docSnap.data() as Order);
+        });
+        const uniqueOrders = this.dedupeById(list).sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+        this.cachedOrders = uniqueOrders;
+        this.lastOrdersSyncAt = Date.now();
+        this.notifyOrderListeners();
+      } catch (err) {
+        console.warn('Admin orders quick-refresh notice:', err);
+      } finally {
+        this.ordersSyncInflight = null;
+      }
+    })();
+
+    return this.ordersSyncInflight;
+  }
+
+  /**
    * Lazy on-demand admin synchronization using one-shot `getDocs`/`getDoc` calls instead of
    * persistent `onSnapshot` listeners. Invoked ONLY when the Admin Panel is opened or when the
    * admin explicitly clicks "Sincronizar", eliminating background Real-time Update Units on
@@ -918,6 +979,8 @@ class StoreService {
       this.lastAdminSyncAt > 0 &&
       Date.now() - this.lastAdminSyncAt < ADMIN_SESSION_TTL_MS
     ) {
+      // Keep heavy catalog cached, but always refresh orders so new invoices appear immediately
+      await this.refreshAdminOrdersOnly();
       return;
     }
 
@@ -1016,6 +1079,7 @@ class StoreService {
             (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
           );
           this.cachedOrders = uniqueOrders;
+          this.lastOrdersSyncAt = Date.now();
           this.notifyOrderListeners();
           anySuccess = true;
         } else {
@@ -1036,6 +1100,7 @@ class StoreService {
 
   private clearAdminPrivateData() {
     this.lastAdminSyncAt = 0;
+    this.lastOrdersSyncAt = 0;
     this.cachedInventory = {};
     this.cachedOrders = [];
     this.notifyInventoryListeners();
@@ -2939,6 +3004,247 @@ class StoreService {
    * 2. Inventory is NOT decremented immediately upon opening WhatsApp, preventing stock lockouts from abandoned carts.
    * 3. Order is recorded in Firestore and local state with initial status 'pendiente'.
    */
+  private readPendingOrdersQueue(): Order[] {
+    try {
+      const raw = localStorage.getItem('dulzara_pending_orders_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as Order[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private writePendingOrdersQueue(orders: Order[]) {
+    try {
+      if (orders.length === 0) {
+        localStorage.removeItem('dulzara_pending_orders_v1');
+      } else {
+        localStorage.setItem('dulzara_pending_orders_v1', JSON.stringify(orders.slice(0, 20)));
+      }
+    } catch {
+      // Ignored
+    }
+  }
+
+  private queuePendingOrder(order: Order) {
+    const queue = this.readPendingOrdersQueue().filter((o) => o && o.id !== order.id);
+    queue.push(order);
+    this.writePendingOrdersQueue(queue);
+  }
+
+  private removePendingOrder(orderId: string) {
+    const queue = this.readPendingOrdersQueue();
+    if (queue.length === 0) return;
+    const next = queue.filter((o) => o && o.id !== orderId);
+    if (next.length !== queue.length) {
+      this.writePendingOrdersQueue(next);
+    }
+  }
+
+  /**
+   * Fetches fresh live Firestore documents for ONLY the specific products in the cart plus
+   * settings/store so checkout always validates against current prices and the currently
+   * configured free-shipping threshold (preventing stale CDN cache rejections in firestore.rules).
+   */
+  private async fetchLiveCheckoutSnapshot(
+    productIds: string[]
+  ): Promise<{ liveProducts: Map<string, Product>; liveSettings: StoreSettings }> {
+    const uniqueIds = Array.from(new Set(productIds.filter(Boolean)));
+    const liveProducts = new Map<string, Product>();
+    let liveSettings = this.getSettings();
+
+    const withTimeout = <T,>(promise: Promise<T>, ms: number): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timeout')), ms);
+        promise.then(
+          (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            clearTimeout(timer);
+            reject(err);
+          }
+        );
+      });
+
+    const [settingsRes, ...productResults] = await Promise.allSettled([
+      withTimeout(getDoc(doc(db, 'settings', 'store')), 4500),
+      ...uniqueIds.map((pid) => withTimeout(getDoc(doc(db, 'products', pid)), 4500)),
+    ]);
+
+    if (settingsRes.status === 'fulfilled' && settingsRes.value.exists()) {
+      const freshSettings = normalizeStoreSettings(
+        settingsRes.value.data() as Partial<StoreSettings>
+      );
+      liveSettings = freshSettings;
+      this.applySettingsDoc(freshSettings);
+    }
+
+    let updatedAnyCachedProduct = false;
+    productResults.forEach((res, idx) => {
+      if (res.status === 'fulfilled' && res.value.exists()) {
+        const raw = res.value.data() as Product;
+        const normalized = normalizeProductWithShades({
+          ...raw,
+          id: raw.id || res.value.id || uniqueIds[idx],
+        });
+        liveProducts.set(normalized.id, normalized);
+        updatedAnyCachedProduct = true;
+      }
+    });
+
+    if (updatedAnyCachedProduct && liveProducts.size > 0) {
+      this.cachedProducts = this.cachedProducts.map((p) => liveProducts.get(p.id) || p);
+      for (const [pid, prod] of liveProducts.entries()) {
+        if (!this.cachedProducts.some((p) => p.id === pid)) {
+          this.cachedProducts.unshift(prod);
+        }
+      }
+      this.saveProductsToLocalStorage();
+      this.notifyProductListeners();
+    }
+
+    return { liveProducts, liveSettings };
+  }
+
+  private async recalibrateOrderFromLivePrices(order: Order): Promise<Order> {
+    const { liveProducts, liveSettings } = await this.fetchLiveCheckoutSnapshot(
+      order.items.map((it) => it.productId)
+    );
+
+    let nextSubtotal = 0;
+    const nextItems = order.items.map((it) => {
+      const liveProd = liveProducts.get(it.productId);
+      const safePrice =
+        liveProd && Number.isFinite(liveProd.price) && liveProd.price > 0
+          ? liveProd.price
+          : it.price;
+      nextSubtotal += safePrice * it.quantity;
+      return {
+        ...it,
+        price: safePrice,
+      };
+    });
+
+    const cityShippingRate = Math.max(
+      0,
+      Number(getCityShippingCost(liveSettings, order.customer.city)) || 0
+    );
+    const safeThreshold = Math.max(0, Number(liveSettings.freeShippingThreshold) || 0);
+    const nextShippingCost = nextSubtotal >= safeThreshold ? 0 : cityShippingRate;
+    const nextTotal = nextSubtotal + nextShippingCost;
+
+    return sanitizeForFirestore({
+      ...order,
+      items: nextItems,
+      subtotal: nextSubtotal,
+      shippingCost: nextShippingCost,
+      total: nextTotal,
+      status: 'pendiente',
+      stockDeducted: false,
+      whatsappSent: false,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  private async persistOrderToFirestoreWithRetry(
+    initialOrder: Order
+  ): Promise<{ persistedOrder: Order; synced: boolean }> {
+    let currentOrder = initialOrder;
+    let refreshedPricesOnce = false;
+
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await setDoc(doc(db, 'orders', currentOrder.id), currentOrder);
+        this.removePendingOrder(currentOrder.id);
+        return { persistedOrder: currentOrder, synced: true };
+      } catch (error: unknown) {
+        const errCode = (error as { code?: string })?.code || '';
+        const errMessage = error instanceof Error ? error.message : String(error);
+        const isPermissionError =
+          errCode === 'permission-denied' ||
+          errMessage.toLowerCase().includes('permission');
+
+        if (isPermissionError && !refreshedPricesOnce) {
+          refreshedPricesOnce = true;
+          try {
+            currentOrder = await this.recalibrateOrderFromLivePrices(currentOrder);
+            continue;
+          } catch {
+            // Fall through to retry/logging
+          }
+        }
+
+        if (attempt < 3) {
+          await new Promise((resolve) => setTimeout(resolve, attempt * 600));
+        } else {
+          console.error('[Dulzara Order Sync Failed]', {
+            orderId: currentOrder.id,
+            code: errCode,
+            message: errMessage,
+            itemCount: currentOrder.items.length,
+            subtotal: currentOrder.subtotal,
+            shippingCost: currentOrder.shippingCost,
+            total: currentOrder.total,
+          });
+        }
+      }
+    }
+
+    this.queuePendingOrder(currentOrder);
+    return { persistedOrder: currentOrder, synced: false };
+  }
+
+  async flushPendingOrders(): Promise<void> {
+    const queued = this.readPendingOrdersQueue();
+    if (queued.length === 0) return;
+
+    if (this.pendingOrderFlushInflight) {
+      return this.pendingOrderFlushInflight;
+    }
+
+    this.pendingOrderFlushInflight = (async () => {
+      try {
+        for (const pending of queued) {
+          if (!pending || !pending.id || !Array.isArray(pending.items) || pending.items.length === 0) {
+            if (pending?.id) this.removePendingOrder(pending.id);
+            continue;
+          }
+          const { synced } = await this.persistOrderToFirestoreWithRetry({
+            ...pending,
+            status: 'pendiente',
+            stockDeducted: false,
+            whatsappSent: false,
+          });
+          if (synced) {
+            try {
+              await updateDoc(doc(db, 'orders', pending.id), {
+                whatsappSent: true,
+                updatedAt: new Date().toISOString(),
+              });
+            } catch {
+              // Order is already persisted in Firestore; markWhatsappSent update is optional
+            }
+          }
+        }
+      } finally {
+        this.pendingOrderFlushInflight = null;
+      }
+    })();
+
+    return this.pendingOrderFlushInflight;
+  }
+
+  /**
+   * Secure Order Creation:
+   * 1. Fetches live Firestore product prices & store shipping settings for the cart items so
+   *    CDN cache staleness never causes order validation mismatches or outdated shipping rules.
+   * 2. Validates stock, shades, quantities, and recalculates subtotal, shippingCost (0 when
+   *    subtotal >= configured freeShippingThreshold), and total cleanly.
+   * 3. Persists to Firestore with automatic retry + offline outbox fallback.
+   */
   async createOrder(
     customer: CustomerInfo,
     rawCartItems: { productId: string; quantity: number; selectedShade?: SelectedShade }[]
@@ -2972,6 +3278,11 @@ class StoreService {
       throw new Error('Por favor completa los datos de entrega requeridos.');
     }
 
+    // Pull live prices & live free-shipping threshold from Firestore for ONLY the cart's items
+    const { liveProducts, liveSettings } = await this.fetchLiveCheckoutSnapshot(
+      rawCartItems.map((i) => i.productId)
+    );
+
     const currentProducts = this.getProducts();
     const verifiedItems: Order['items'] = [];
     let calculatedSubtotal = 0;
@@ -2982,7 +3293,9 @@ class StoreService {
         throw new Error('La cantidad de cada producto debe ser un número entero entre 1 y 99.');
       }
 
-      const canonical = currentProducts.find((p) => p.id === item.productId);
+      const canonical =
+        liveProducts.get(item.productId) ||
+        currentProducts.find((p) => p.id === item.productId);
       if (!canonical || !isCatalogProductAvailable(canonical)) {
         throw new Error(`El producto "${canonical?.name || item.productId}" ya no está disponible.`);
       }
@@ -3032,15 +3345,23 @@ class StoreService {
       // resolved admin-side to 'la_cosmetics' vs 'nuestro_stock' so future product changes never alter order history)
       const fulfillmentType =
         canonical.catalogAvailability === 'available' ? 'catalog' : 'stock';
+      const safeVariantType =
+        canonical.variantType === 'aroma' || canonical.variantType === 'estilo'
+          ? canonical.variantType
+          : 'tono';
+      const safeItemName = String(canonical.name || '').trim().slice(0, 200);
+      const safeItemImage = String(shadeImageUrl || canonical.imageUrl || '')
+        .trim()
+        .slice(0, 300000);
 
       calculatedSubtotal += canonical.price * safeQty;
       verifiedItems.push({
         productId: canonical.id,
-        name: canonical.name,
-        price: canonical.price, // Uses authentic database price
+        name: safeItemName,
+        price: canonical.price, // Uses authentic live Firestore price
         quantity: safeQty,
-        imageUrl: shadeImageUrl,
-        variantType: canonical.variantType || 'tono',
+        imageUrl: safeItemImage,
+        variantType: safeVariantType,
         selectedShade: resolvedShade,
         fulfillmentType,
       });
@@ -3050,12 +3371,16 @@ class StoreService {
       throw new Error('No se pudo calcular un subtotal válido para el pedido.');
     }
 
-    const settings = this.getSettings();
-    const cityShippingRate = Math.max(0, Number(getCityShippingCost(settings, sanitizedCustomer.city)) || 0);
+    const cityShippingRate = Math.max(
+      0,
+      Number(getCityShippingCost(liveSettings, sanitizedCustomer.city)) || 0
+    );
+    const safeFreeShippingThreshold = Math.max(
+      0,
+      Number(liveSettings.freeShippingThreshold) || 0
+    );
     const shippingCost =
-      calculatedSubtotal >= settings.freeShippingThreshold
-        ? 0
-        : cityShippingRate;
+      calculatedSubtotal >= safeFreeShippingThreshold ? 0 : cityShippingRate;
     const finalTotal = calculatedSubtotal + shippingCost;
 
     // Generate high-entropy unpredictable order reference (unambiguous uppercase alphanumeric)
@@ -3098,22 +3423,18 @@ class StoreService {
       updatedAt: now,
     });
 
+    // Persist to Firestore with automatic retry + live-price self-healing + offline queue fallback
+    const { persistedOrder } = await this.persistOrderToFirestoreWithRetry(newOrder);
+
     // Immediate local persistence with fresh deduplicated array reference
     this.cachedOrders = this.dedupeById([
-      newOrder,
+      persistedOrder,
       ...this.cachedOrders.filter((o) => o.id !== orderId),
     ]);
     this.saveOrdersToLocalStorage();
     this.notifyOrderListeners();
 
-    // Persist to Firestore asynchronously
-    try {
-      await setDoc(doc(db, 'orders', orderId), newOrder);
-    } catch (error) {
-      console.warn('Could not sync order to Firestore immediately (saved locally):', error);
-    }
-
-    return { order: newOrder };
+    return { order: persistedOrder };
   }
 
   /**

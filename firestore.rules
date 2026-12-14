@@ -140,6 +140,7 @@ service cloud.firestore {
         (!('variantType' in item) || item.variantType in ['tono', 'aroma', 'estilo']) &&
         (!('selectedShade' in item) || item.selectedShade is map) &&
         (!('fulfillmentType' in item) || item.fulfillmentType in ['stock', 'catalog']) &&
+        exists(/databases/$(database)/documents/products/$(item.productId)) &&
         get(/databases/$(database)/documents/products/$(item.productId)).data.price == item.price;
     }
 
