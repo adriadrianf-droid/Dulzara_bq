@@ -578,6 +578,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                           <img
                             src={brand.logoUrl}
                             alt={brand.name}
+                            loading="lazy"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
                             className="w-5 h-5 object-contain shrink-0"
                           />
                           <span className="text-xs font-semibold text-[#382A30]">
@@ -619,6 +622,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                               <img
                                 src={item.imageUrl}
                                 alt={item.name}
+                                loading="lazy"
+                                decoding="async"
+                                referrerPolicy="no-referrer"
                                 className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                 onError={(e) => {
                                   (e.currentTarget as HTMLElement).style.display = 'none';

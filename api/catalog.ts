@@ -3,11 +3,12 @@ const FIRESTORE_DATABASE_ID =
   'ai-studio-dulzaratiendadem-a5afeb1e-af60-4534-9811-a82e4d0c9908';
 const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents`;
 
-const CATALOG_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours in-memory cache per warm serverless instance
+const CATALOG_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours in-memory cache per warm serverless instance
 
 const PRIVATE_PRODUCT_FIELDS = new Set([
   'supplierCost',
   'supplierStatus',
+  'supplierName',
   'source',
   'physicalStockBackup',
 ]);
@@ -107,38 +108,52 @@ async function fetchCollection(
   collectionName: string,
   maxLimit: number
 ): Promise<{ docs: FirestoreDocument[]; ok: boolean }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    // Firestore Enterprise requires POST :runQuery for public unauthenticated collection reads
-    // (GET /documents/{collection} returns 403 PERMISSION_DENIED even when allow list: if true).
-    const res = await fetch(`${FIRESTORE_BASE}:runQuery`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: collectionName }],
-          limit: maxLimit,
-        },
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!res.ok) return { docs: [], ok: false };
-    const rows = (await res.json()) as FirestoreRunQueryRow[];
-    const docs: FirestoreDocument[] = [];
-    if (Array.isArray(rows)) {
-      for (const row of rows) {
-        if (row && row.document) {
-          docs.push(row.document);
+  // Attempt once + 1 quick retry for cold-start/5xx blips (never retry 429/403 quota/permission errors)
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      // Firestore Enterprise requires POST :runQuery for public unauthenticated collection reads
+      // (GET /documents/{collection} returns 403 PERMISSION_DENIED even when allow list: if true).
+      const res = await fetch(`${FIRESTORE_BASE}:runQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: collectionName }],
+            limit: maxLimit,
+          },
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) {
+        if (attempt === 0 && res.status >= 500) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        return { docs: [], ok: false };
+      }
+      const rows = (await res.json()) as FirestoreRunQueryRow[];
+      const docs: FirestoreDocument[] = [];
+      if (Array.isArray(rows)) {
+        for (const row of rows) {
+          if (row && row.document) {
+            docs.push(row.document);
+          }
         }
       }
+      return { docs, ok: true };
+    } catch {
+      clearTimeout(timer);
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      return { docs: [], ok: false };
     }
-    return { docs, ok: true };
-  } catch {
-    clearTimeout(timer);
-    return { docs: [], ok: false };
   }
+  return { docs: [], ok: false };
 }
 
 async function fetchStoreSettings(): Promise<{
@@ -268,12 +283,12 @@ export default async function handler(
     return;
   }
 
-  // Edge CDN caches valid catalog responses for 2 hours + serves stale while revalidating for 24 hours,
-  // keeping daily Firestore Read Units minimal across all visitors, crawlers, and previews.
+  // Browser caches for 5 minutes + Edge CDN caches for 4 hours + serves stale while revalidating for 24 hours,
+  // keeping daily Firestore Read Units ultra-low (~6 refreshes/day total) across all visitors, crawlers, and previews.
   if (result.stale) {
-    res.setHeader('Cache-Control', 'public, s-maxage=120, stale-while-revalidate=600');
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=1800');
   } else {
-    res.setHeader('Cache-Control', 'public, s-maxage=7200, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=14400, stale-while-revalidate=86400');
   }
 
   res.status(200).send(

@@ -98,12 +98,12 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
           <span aria-hidden="true" className="select-none absolute top-3 left-6 text-[#B9788B]/30 text-lg font-serif pointer-events-none">✦</span>
           <span aria-hidden="true" className="select-none absolute top-4 right-11 text-[#B9788B]/30 text-xl font-serif pointer-events-none">✦</span>
 
-          {/* Logo circular centrado con fondo blanco puro */}
-          <div className="bg-white rounded-full h-14 w-14 sm:h-16 sm:w-16 shadow-sm mb-3 flex items-center justify-center overflow-hidden border border-[#E8BFCB]/60">
+          {/* Logo circular centrado y enmarcado sin recortes */}
+          <div className="bg-white rounded-full h-16 w-16 sm:h-20 sm:w-20 p-2 sm:p-2.5 shadow-[0_6px_18px_-6px_rgba(185,120,139,0.35)] ring-4 ring-white/70 mb-3 flex items-center justify-center border border-[#E8BFCB]/70 shrink-0">
             <img
-              src="/assets/aistudio/dulzara_logo_cropped.png"
+              src="/assets/aistudio/dulzara_logo_transparent.png"
               alt="Logo Dulzara"
-              className="w-full h-full object-contain scale-[1.15] translate-x-[2%] translate-y-[2%] pointer-events-none"
+              className="w-full h-full object-contain object-center pointer-events-none select-none"
             />
           </div>
 

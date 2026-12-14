@@ -170,6 +170,83 @@ let inflightSitemapFetch: Promise<{
   canCache: boolean;
 }> | null = null;
 
+interface SitemapPlainSnapshot {
+  brands: Array<Record<string, unknown>>;
+  categories: Array<Record<string, unknown>>;
+  products: Array<Record<string, unknown>>;
+}
+
+function encodePlainValue(val: unknown): FirestoreValue {
+  if (typeof val === 'string') return { stringValue: val };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => encodePlainValue(item)) } };
+  }
+  if (val && typeof val === 'object') {
+    const fields: Record<string, FirestoreValue> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined && v !== null) {
+        fields[k] = encodePlainValue(v);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return {};
+}
+
+function plainListToFirestoreDocs(
+  collectionName: string,
+  items: Array<Record<string, unknown>>
+): FirestoreDocument[] {
+  return items.map((item, idx) => {
+    const id = String(item.id || `${collectionName}-${idx}`).trim();
+    const fields: Record<string, FirestoreValue> = {};
+    for (const [k, v] of Object.entries(item)) {
+      if (v !== undefined && v !== null) {
+        fields[k] = encodePlainValue(v);
+      }
+    }
+    return {
+      name: `${FIRESTORE_BASE}/${collectionName}/${id}`,
+      fields,
+      updateTime: typeof item.updatedAt === 'string' ? item.updatedAt : undefined,
+    };
+  });
+}
+
+async function fetchFromCachedCatalogApi(): Promise<SitemapPlainSnapshot | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`${CANONICAL_ORIGIN}/api/catalog`, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      ok?: boolean;
+      products?: Array<Record<string, unknown>>;
+      brands?: Array<Record<string, unknown>>;
+      categories?: Array<Record<string, unknown>>;
+    };
+    if (!data || !data.ok || !Array.isArray(data.products) || data.products.length === 0) {
+      return null;
+    }
+    return {
+      brands: Array.isArray(data.brands) ? data.brands : [],
+      categories: Array.isArray(data.categories) ? data.categories : [],
+      products: data.products,
+    };
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
 async function getSitemapData() {
   const now = Date.now();
   if (cachedSitemapData && now - cachedSitemapData.fetchedAt < SITEMAP_CACHE_TTL_MS) {
@@ -187,6 +264,27 @@ async function getSitemapData() {
 
   inflightSitemapFetch = (async () => {
     try {
+      // 1. Prefer shared Edge-cached /api/catalog snapshot (0 extra Firestore Read Units!)
+      const edgeSnapshot = await fetchFromCachedCatalogApi();
+      if (edgeSnapshot) {
+        const brandDocs = plainListToFirestoreDocs('brands', edgeSnapshot.brands);
+        const categoryDocs = plainListToFirestoreDocs('categories', edgeSnapshot.categories);
+        const productDocs = plainListToFirestoreDocs('products', edgeSnapshot.products);
+        cachedSitemapData = {
+          brandDocs,
+          categoryDocs,
+          productDocs,
+          fetchedAt: Date.now(),
+        };
+        return {
+          brandDocs,
+          categoryDocs,
+          productDocs,
+          canCache: true,
+        };
+      }
+
+      // 2. Direct Firestore fallback only if /api/catalog is unreachable
       const [brandsRes, categoriesRes, productsRes] = await Promise.all([
         fetchCollection('brands', 200, ['name', 'slug', 'updatedAt', 'createdAt']),
         fetchCollection('categories', 200, ['name', 'slug', 'subcategories', 'updatedAt', 'createdAt']),

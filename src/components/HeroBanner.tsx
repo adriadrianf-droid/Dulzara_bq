@@ -32,8 +32,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     ? 'Ver catálogo de productos'
     : rawButtonText.replace(/\s*✦\s*$/, '').trim();
   const imageUrl =
-    settings?.heroImageUrl ||
-    'https://images.unsplash.com/photo-1522337360788-8b13dee7a37e?auto=format&fit=crop&w=1000&q=80';
+    settings?.heroImageUrl || '/assets/aistudio/dulzara_hero_current.jpg';
 
   // Render title with "ponemos la magia" styled naturally, cute & delicate
   const renderTitle = (title: string) => {

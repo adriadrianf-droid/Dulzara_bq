@@ -91,12 +91,13 @@
         "shippingCost": { "type": "number" },
         "total": { "type": "number" },
         "status": { "type": "string", "enum": ["pendiente", "confirmado", "preparando", "enviado", "entregado"] },
+        "stockDeducted": { "type": "boolean" },
         "statusNotes": { "type": "string", "maxLength": 1000 },
         "whatsappSent": { "type": "boolean" },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["id", "customer", "items", "subtotal", "shippingCost", "total", "status"]
+      "required": ["id", "customer", "items", "subtotal", "shippingCost", "total", "status", "stockDeducted"]
     },
     "Admin": {
       "title": "Admin",

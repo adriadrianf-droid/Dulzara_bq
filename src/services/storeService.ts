@@ -2,7 +2,9 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   query,
   setDoc,
@@ -506,9 +508,14 @@ class StoreService {
       this.cachedProducts = INITIAL_PRODUCTS.map((p) => normalizeProductWithShades(p));
     }
 
-    // 3. Orders — strictly admin-only; never loaded into public shopper sessions
+    // 3. Orders — strictly admin-only; never loaded or persisted as public shopper PII in localStorage
     this.cachedOrders = [];
     this.cachedInventory = {};
+    try {
+      localStorage.removeItem('dulzara_orders_v1');
+    } catch {
+      // Ignored
+    }
 
     // 4. Brands (only authentic brands saved from Admin Panel)
     try {
@@ -576,10 +583,11 @@ class StoreService {
   }
 
   private saveOrdersToLocalStorage() {
+    // Customer order PII is never stored in persistent localStorage; Firestore is the single source of truth.
     try {
-      localStorage.setItem('dulzara_orders_v1', JSON.stringify(this.cachedOrders));
-    } catch (e) {
-      console.warn('Could not save orders to localStorage:', e);
+      localStorage.removeItem('dulzara_orders_v1');
+    } catch {
+      // Ignored
     }
   }
 
@@ -827,24 +835,31 @@ class StoreService {
     // If admin data was already synced in this session, skip redundant public fetch
     if (this.lastAdminSyncAt > 0) return;
 
+    // 0. Short 5-minute client freshness guard so rapid reloads / tab opens reuse localStorage instantly
+    const CLIENT_FAST_REUSE_TTL_MS = 5 * 60 * 1000;
+    if (
+      this.isLocalCatalogFresh(CLIENT_FAST_REUSE_TTL_MS) &&
+      this.cachedProducts.length > 0 &&
+      this.cachedBrands.length > 0
+    ) {
+      this.hasLoadedBrands = true;
+      this.notifyBrandListeners();
+      return;
+    }
+
     // 1. Prefer CDN-cached /api/catalog (0 Firestore Read Units per visitor)
     const cdnStatus = await this.fetchCatalogFromCdnApi();
     if (cdnStatus === 'loaded') return;
 
-    // If /api/catalog exists on Vercel but temporarily failed, only fall back to a one-shot SDK read
-    // when this browser has never synced live brands yet (e.g. Incognito) and cooldown is clear.
+    // If /api/catalog exists on Vercel but returned 503/unavailable (e.g. Firestore quota or transient outage),
+    // NEVER unleash a public browser thundering herd against Firestore SDK. Stay in resilient local/snapshot mode.
     if (cdnStatus === 'unavailable') {
-      const hasPreviouslySynced =
-        this.cachedBrands.length > 0 && this.isLocalCatalogFresh(24 * 60 * 60 * 1000);
-      if (hasPreviouslySynced || this.isFallbackCooldownActive()) {
-        this.hasLoadedBrands = true;
-        this.notifyBrandListeners();
-        return;
-      }
-      this.markFallbackAttempted();
+      this.hasLoadedBrands = true;
+      this.notifyBrandListeners();
+      return;
     }
 
-    // 2. One-shot Firestore SDK fallback (local dev / first-time Incognito recovery).
+    // 2. Bounded one-shot Firestore SDK fallback ONLY when /api/catalog is missing (local dev / sandbox preview).
     // Respect a 60-minute local freshness window when we already have synced brands & products in localStorage.
     const PUBLIC_SDK_TTL_MS = 60 * 60 * 1000;
     if (
@@ -857,12 +872,19 @@ class StoreService {
       return;
     }
 
+    if (this.isFallbackCooldownActive()) {
+      this.hasLoadedBrands = true;
+      this.notifyBrandListeners();
+      return;
+    }
+    this.markFallbackAttempted();
+
     if (this.lastAdminSyncAt > 0) return;
 
     const [productsRes, brandsRes, categoriesRes, settingsRes] = await Promise.allSettled([
-      getDocs(collection(db, 'products')),
-      getDocs(collection(db, 'brands')),
-      getDocs(collection(db, 'categories')),
+      getDocs(query(collection(db, 'products'), limit(500))),
+      getDocs(query(collection(db, 'brands'), limit(200))),
+      getDocs(query(collection(db, 'categories'), limit(200))),
       getDoc(doc(db, 'settings', 'store')),
     ]);
 
@@ -922,6 +944,40 @@ class StoreService {
   }
 
   /**
+   * Reads a Firestore collection directly from the server (bypassing stale IndexedDB cache)
+   * and falls back to the standard SDK cache only when the browser is offline.
+   */
+  private async getCollectionServerFirst(collectionName: string, maxLimit = 500) {
+    const boundedQuery = query(collection(db, collectionName), limit(maxLimit));
+    try {
+      return await getDocsFromServer(boundedQuery);
+    } catch {
+      return await getDocs(boundedQuery);
+    }
+  }
+
+  /**
+   * Reads a Firestore document directly from the server (bypassing stale IndexedDB cache)
+   * and falls back to the standard SDK cache only when the browser is offline.
+   */
+  private async getDocServerFirst(collectionName: string, docId: string) {
+    const docRef = doc(db, collectionName, docId);
+    try {
+      return await getDocFromServer(docRef);
+    } catch {
+      return await getDoc(docRef);
+    }
+  }
+
+  private sortOrdersNewestFirst(list: Order[]): Order[] {
+    return this.dedupeById(list).sort((a, b) => {
+      const tA = a.createdAt ? new Date(a.createdAt).getTime() || 0 : 0;
+      const tB = b.createdAt ? new Date(b.createdAt).getTime() || 0 : 0;
+      return tB - tA;
+    });
+  }
+
+  /**
    * Lightweight orders-only refresh used when the admin panel is reopened within the 30-min
    * catalog cache window so newly placed customer orders appear immediately without re-reading
    * products, brands, categories, or inventory.
@@ -929,7 +985,7 @@ class StoreService {
   private async refreshAdminOrdersOnly(): Promise<void> {
     if (!authService.getCurrentUser() || !auth.currentUser) return;
 
-    const ORDERS_DEBOUNCE_MS = 10 * 1000;
+    const ORDERS_DEBOUNCE_MS = 3 * 1000;
     if (
       this.lastOrdersSyncAt > 0 &&
       Date.now() - this.lastOrdersSyncAt < ORDERS_DEBOUNCE_MS
@@ -943,14 +999,15 @@ class StoreService {
 
     this.ordersSyncInflight = (async () => {
       try {
-        const snapshot = await getDocs(collection(db, 'orders'));
+        await this.flushPendingOrders();
+        const snapshot = await this.getCollectionServerFirst('orders');
         const list: Order[] = [];
         snapshot.forEach((docSnap) => {
-          list.push(docSnap.data() as Order);
+          const data = docSnap.data() as Order;
+          list.push({ ...data, id: data.id || docSnap.id });
         });
-        const uniqueOrders = this.dedupeById(list).sort(
-          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-        );
+        const pendingLocal = this.readPendingOrdersQueue();
+        const uniqueOrders = this.sortOrdersNewestFirst([...pendingLocal, ...list]);
         this.cachedOrders = uniqueOrders;
         this.lastOrdersSyncAt = Date.now();
         this.notifyOrderListeners();
@@ -990,6 +1047,7 @@ class StoreService {
 
     this.adminSyncInflight = (async () => {
       try {
+        await this.flushPendingOrders();
         const [
           productsRes,
           brandsRes,
@@ -998,12 +1056,12 @@ class StoreService {
           inventoryRes,
           ordersRes,
         ] = await Promise.allSettled([
-          getDocs(collection(db, 'products')),
-          getDocs(collection(db, 'brands')),
-          getDocs(collection(db, 'categories')),
+          getDocs(query(collection(db, 'products'), limit(500))),
+          getDocs(query(collection(db, 'brands'), limit(200))),
+          getDocs(query(collection(db, 'categories'), limit(200))),
           getDoc(doc(db, 'settings', 'store')),
-          getDocs(collection(db, 'product_inventory')),
-          getDocs(collection(db, 'orders')),
+          getDocs(query(collection(db, 'product_inventory'), limit(500))),
+          this.getCollectionServerFirst('orders', 500),
         ]);
 
         let anySuccess = false;
@@ -1073,11 +1131,11 @@ class StoreService {
         if (ordersRes.status === 'fulfilled') {
           const list: Order[] = [];
           ordersRes.value.forEach((docSnap) => {
-            list.push(docSnap.data() as Order);
+            const data = docSnap.data() as Order;
+            list.push({ ...data, id: data.id || docSnap.id });
           });
-          const uniqueOrders = this.dedupeById(list).sort(
-            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-          );
+          const pendingLocal = this.readPendingOrdersQueue();
+          const uniqueOrders = this.sortOrdersNewestFirst([...pendingLocal, ...list]);
           this.cachedOrders = uniqueOrders;
           this.lastOrdersSyncAt = Date.now();
           this.notifyOrderListeners();
@@ -3070,8 +3128,8 @@ class StoreService {
       });
 
     const [settingsRes, ...productResults] = await Promise.allSettled([
-      withTimeout(getDoc(doc(db, 'settings', 'store')), 4500),
-      ...uniqueIds.map((pid) => withTimeout(getDoc(doc(db, 'products', pid)), 4500)),
+      withTimeout(this.getDocServerFirst('settings', 'store'), 4500),
+      ...uniqueIds.map((pid) => withTimeout(this.getDocServerFirst('products', pid), 4500)),
     ]);
 
     if (settingsRes.status === 'fulfilled' && settingsRes.value.exists()) {
@@ -3117,22 +3175,25 @@ class StoreService {
     let nextSubtotal = 0;
     const nextItems = order.items.map((it) => {
       const liveProd = liveProducts.get(it.productId);
-      const safePrice =
+      const rawPrice =
         liveProd && Number.isFinite(liveProd.price) && liveProd.price > 0
           ? liveProd.price
           : it.price;
-      nextSubtotal += safePrice * it.quantity;
+      const safePrice = Math.max(1, Math.round(Number(rawPrice)));
+      const safeQty = Math.max(1, Math.min(99, Math.floor(Number(it.quantity) || 1)));
+      nextSubtotal += safePrice * safeQty;
       return {
         ...it,
         price: safePrice,
+        quantity: safeQty,
       };
     });
 
     const cityShippingRate = Math.max(
       0,
-      Number(getCityShippingCost(liveSettings, order.customer.city)) || 0
+      Math.round(Number(getCityShippingCost(liveSettings, order.customer.city)) || 0)
     );
-    const safeThreshold = Math.max(0, Number(liveSettings.freeShippingThreshold) || 0);
+    const safeThreshold = Math.max(0, Math.round(Number(liveSettings.freeShippingThreshold) || 0));
     const nextShippingCost = nextSubtotal >= safeThreshold ? 0 : cityShippingRate;
     const nextTotal = nextSubtotal + nextShippingCost;
 
@@ -3151,18 +3212,41 @@ class StoreService {
 
   private async persistOrderToFirestoreWithRetry(
     initialOrder: Order
-  ): Promise<{ persistedOrder: Order; synced: boolean }> {
+  ): Promise<{ persistedOrder: Order; synced: boolean; errorCode?: string; errorMessage?: string }> {
     let currentOrder = initialOrder;
     let refreshedPricesOnce = false;
+    let lastErrorCode = '';
+    let lastErrorMessage = '';
+
+    const writeWithTimeout = (orderData: Order, ms: number): Promise<void> =>
+      new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const timeoutErr = new Error('Tiempo de espera agotado al registrar el pedido.');
+          (timeoutErr as { code?: string }).code = 'deadline-exceeded';
+          reject(timeoutErr);
+        }, ms);
+        setDoc(doc(db, 'orders', orderData.id), orderData).then(
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          (err) => {
+            clearTimeout(timer);
+            reject(err);
+          }
+        );
+      });
 
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
-        await setDoc(doc(db, 'orders', currentOrder.id), currentOrder);
+        await writeWithTimeout(currentOrder, 10000);
         this.removePendingOrder(currentOrder.id);
         return { persistedOrder: currentOrder, synced: true };
       } catch (error: unknown) {
         const errCode = (error as { code?: string })?.code || '';
         const errMessage = error instanceof Error ? error.message : String(error);
+        lastErrorCode = errCode;
+        lastErrorMessage = errMessage;
         const isPermissionError =
           errCode === 'permission-denied' ||
           errMessage.toLowerCase().includes('permission');
@@ -3194,7 +3278,12 @@ class StoreService {
     }
 
     this.queuePendingOrder(currentOrder);
-    return { persistedOrder: currentOrder, synced: false };
+    return {
+      persistedOrder: currentOrder,
+      synced: false,
+      errorCode: lastErrorCode,
+      errorMessage: lastErrorMessage,
+    };
   }
 
   async flushPendingOrders(): Promise<void> {
@@ -3303,7 +3392,7 @@ class StoreService {
         throw new Error(`El precio de "${canonical.name}" no es válido en este momento.`);
       }
 
-      let resolvedShade: SelectedShade | undefined = item.selectedShade;
+      let resolvedShade: SelectedShade | undefined;
       let shadeImageUrl = canonical.imageUrl;
 
       if (canonical.shades && canonical.shades.length > 0) {
@@ -3353,12 +3442,13 @@ class StoreService {
       const safeItemImage = String(shadeImageUrl || canonical.imageUrl || '')
         .trim()
         .slice(0, 300000);
+      const safeUnitPrice = Math.max(1, Math.round(Number(canonical.price)));
 
-      calculatedSubtotal += canonical.price * safeQty;
+      calculatedSubtotal += safeUnitPrice * safeQty;
       verifiedItems.push({
         productId: canonical.id,
         name: safeItemName,
-        price: canonical.price, // Uses authentic live Firestore price
+        price: safeUnitPrice, // Uses authentic live Firestore integer price
         quantity: safeQty,
         imageUrl: safeItemImage,
         variantType: safeVariantType,
@@ -3373,11 +3463,11 @@ class StoreService {
 
     const cityShippingRate = Math.max(
       0,
-      Number(getCityShippingCost(liveSettings, sanitizedCustomer.city)) || 0
+      Math.round(Number(getCityShippingCost(liveSettings, sanitizedCustomer.city)) || 0)
     );
     const safeFreeShippingThreshold = Math.max(
       0,
-      Number(liveSettings.freeShippingThreshold) || 0
+      Math.round(Number(liveSettings.freeShippingThreshold) || 0)
     );
     const shippingCost =
       calculatedSubtotal >= safeFreeShippingThreshold ? 0 : cityShippingRate;
@@ -3424,10 +3514,22 @@ class StoreService {
     });
 
     // Persist to Firestore with automatic retry + live-price self-healing + offline queue fallback
-    const { persistedOrder } = await this.persistOrderToFirestoreWithRetry(newOrder);
+    const { persistedOrder, synced, errorCode } =
+      await this.persistOrderToFirestoreWithRetry(newOrder);
 
-    // Immediate local persistence with fresh deduplicated array reference
-    this.cachedOrders = this.dedupeById([
+    if (
+      !synced &&
+      (errorCode === 'permission-denied' || errorCode === 'invalid-argument')
+    ) {
+      this.removePendingOrder(orderId);
+      throw new Error(
+        'No se pudo registrar el pedido en la base de datos. Intenta nuevamente en unos segundos.'
+      );
+    }
+
+    // Immediate local persistence with fresh deduplicated array reference & reset orders debounce
+    this.lastOrdersSyncAt = 0;
+    this.cachedOrders = this.sortOrdersNewestFirst([
       persistedOrder,
       ...this.cachedOrders.filter((o) => o.id !== orderId),
     ]);
@@ -3446,6 +3548,8 @@ class StoreService {
    * - Never deletes any product when stock reaches 0 (products with 0 stock stay in Admin and Firestore).
    */
   async updateOrderStatus(orderId: string, status: OrderStatus, notes?: string): Promise<Order> {
+    this.ensureAdminAuthorized();
+
     const existingOrder = this.cachedOrders.find((o) => o.id === orderId);
     if (!existingOrder) {
       throw new Error(`Pedido ${orderId} no encontrado.`);
@@ -3471,9 +3575,10 @@ class StoreService {
         : 0;
 
     const productsToPersist: Product[] = [];
+    let nextCachedProducts = this.cachedProducts;
 
     if (stockDeltaFactor !== 0) {
-      this.cachedProducts = this.cachedProducts.map((prod) => {
+      nextCachedProducts = this.cachedProducts.map((prod) => {
         // Only deduct/restore physical stock for products that are currently physical inventory
         // AND for order items whose snapshotted provenance at order time was 'nuestro_stock'.
         const currentInv = this.getProductInventory(prod.id);
@@ -3541,9 +3646,6 @@ class StoreService {
         productsToPersist.push(updatedProd);
         return updatedProd;
       });
-
-      this.saveProductsToLocalStorage();
-      this.notifyProductListeners();
     }
 
     const updatedOrder: Order = {
@@ -3554,14 +3656,7 @@ class StoreService {
       updatedAt: now,
     };
 
-    this.cachedOrders = this.cachedOrders.map((o) =>
-      o.id === orderId ? updatedOrder : o
-    );
-    this.saveOrdersToLocalStorage();
-    this.notifyOrderListeners();
-
-    // Persist both stock changes and order status atomically in a single Firestore batch
-    // so intermediate onSnapshot events never overwrite cachedProducts mid-loop
+    // Persist both stock changes and order status atomically in Firestore BEFORE updating local state
     try {
       const batch = writeBatch(db);
       for (const prod of productsToPersist) {
@@ -3589,8 +3684,22 @@ class StoreService {
 
       await batch.commit();
     } catch (firestoreErr) {
-      console.warn('Firestore batch update warning (applied and persisted in local state):', firestoreErr);
+      throw this.formatFirestoreAdminError(
+        firestoreErr,
+        'No se pudo actualizar el estado del pedido en Firebase.'
+      );
     }
+
+    if (stockDeltaFactor !== 0) {
+      this.cachedProducts = nextCachedProducts;
+      this.saveProductsToLocalStorage();
+      this.notifyProductListeners();
+    }
+
+    this.cachedOrders = this.cachedOrders.map((o) =>
+      o.id === orderId ? updatedOrder : o
+    );
+    this.notifyOrderListeners();
 
     return updatedOrder;
   }
@@ -3600,7 +3709,6 @@ class StoreService {
     this.cachedOrders = this.cachedOrders.map((o) =>
       o.id === orderId ? { ...o, whatsappSent: true, updatedAt: now } : o
     );
-    this.saveOrdersToLocalStorage();
     this.notifyOrderListeners();
 
     try {
@@ -3610,24 +3718,30 @@ class StoreService {
         updatedAt: now,
       });
     } catch {
-      // Ignored for UI responsiveness
+      // Ignored for UI responsiveness (public shoppers cannot update orders by design)
     }
   }
 
   async deleteOrder(orderId: string): Promise<boolean> {
-    this.cachedOrders = this.cachedOrders.filter((o) => o.id !== orderId);
-    this.saveOrdersToLocalStorage();
-    this.notifyOrderListeners();
+    this.ensureAdminAuthorized();
 
     try {
       await deleteDoc(doc(db, 'orders', orderId));
     } catch (error) {
-      console.warn('Could not delete order in Firestore immediately (removed locally):', error);
+      throw this.formatFirestoreAdminError(
+        error,
+        'No se pudo eliminar el pedido en Firebase.'
+      );
     }
+
+    this.removePendingOrder(orderId);
+    this.cachedOrders = this.cachedOrders.filter((o) => o.id !== orderId);
+    this.notifyOrderListeners();
     return true;
   }
 
   async resetCatalogToDefault(): Promise<void> {
+    this.ensureAdminAuthorized();
     this.cachedProducts = INITIAL_PRODUCTS.map((p) => normalizeProductWithShades(p));
     this.saveProductsToLocalStorage();
     this.notifyProductListeners();

@@ -3,6 +3,10 @@ import { ArrowRight, Search, Sparkles, ChevronRight } from 'lucide-react';
 import { Brand, Product } from '../types/store';
 import { matchesSearchQuery } from '../utils/formatters';
 import { BrandLogoCard } from './BrandLogoCard';
+import {
+  CatalogPaginationFooter,
+  useProgressivePagination,
+} from './CatalogPaginationFooter';
 
 interface BrandsViewProps {
   brands: Brand[];
@@ -30,6 +34,15 @@ export const BrandsView: React.FC<BrandsViewProps> = ({
     );
   }, [brands, brandFilter]);
 
+  const brandsPagination = useProgressivePagination(
+    filteredBrands.length,
+    `brands|${brandFilter.trim().toLowerCase()}`
+  );
+  const visibleBrands = useMemo(
+    () => filteredBrands.slice(0, brandsPagination.visibleCount),
+    [filteredBrands, brandsPagination.visibleCount]
+  );
+
   const handleLinkClick = (
     e: React.MouseEvent<HTMLAnchorElement>,
     callback: () => void
@@ -42,7 +55,10 @@ export const BrandsView: React.FC<BrandsViewProps> = ({
   };
 
   return (
-    <section className="py-6 sm:py-10 lg:py-12 max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-6 sm:space-y-8">
+    <section
+      id="directorio-marcas"
+      className="py-6 sm:py-10 lg:py-12 max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-6 sm:space-y-8 scroll-mt-20"
+    >
       {/* Editorial Breadcrumb */}
       <nav
         aria-label="Ruta de navegación"
@@ -142,15 +158,32 @@ export const BrandsView: React.FC<BrandsViewProps> = ({
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4 lg:gap-5 animate-in fade-in duration-300">
-          {filteredBrands.map((brand) => (
-            <BrandLogoCard
-              key={brand.id}
-              brand={brand}
-              onSelect={onSelectBrand}
-              variant="directory"
-            />
-          ))}
+        <div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4 lg:gap-5 animate-in fade-in duration-300">
+            {visibleBrands.map((brand) => (
+              <BrandLogoCard
+                key={brand.id}
+                brand={brand}
+                onSelect={onSelectBrand}
+                variant="directory"
+              />
+            ))}
+          </div>
+
+          <CatalogPaginationFooter
+            visibleCount={visibleBrands.length}
+            totalCount={filteredBrands.length}
+            pageStep={brandsPagination.pageStep}
+            remainingCount={brandsPagination.remainingCount}
+            nextBatchSize={brandsPagination.nextBatchSize}
+            progressPercent={brandsPagination.progressPercent}
+            onLoadMore={brandsPagination.loadMore}
+            scrollTopElementId="directorio-marcas"
+            scrollTopLabel="Volver al inicio de marcas"
+            itemNounPlural="marcas"
+            itemNounSingular="marca"
+            ctaLabel="Ver más marcas"
+          />
         </div>
       )}
     </section>

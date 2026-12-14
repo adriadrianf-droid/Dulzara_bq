@@ -46,15 +46,15 @@ export const BeautyImage: React.FC<BeautyImageProps> = React.memo(({
     }
   };
 
+  const cleanSrc = typeof src === 'string' ? src.trim() : '';
+  const showFallback = hasError || !cleanSrc;
+
   return (
     <div className={`relative overflow-hidden bg-[#F7E5E9]/40 flex items-center justify-center ${className}`}>
-      {/* Resilient Fallback Container: ONLY shown on genuine image loading errors, NEVER during initial page load */}
-      {hasError && (
+      {/* Resilient Fallback Container: ONLY shown on empty src or genuine image loading errors */}
+      {showFallback && (
         <div
-          className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center z-10 animate-in fade-in duration-300"
-          style={{
-            background: 'radial-gradient(circle at 50% 40%, #FFFDF9 0%, #F7E5E9 70%, #E8BFCB 100%)',
-          }}
+          className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center z-10 animate-in fade-in duration-300 bg-[radial-gradient(circle_at_50%_40%,#FFFDF9_0%,#F7E5E9_70%,#E8BFCB_100%)]"
         >
           <div className="w-16 h-16 rounded-full bg-white/80 shadow-sm flex items-center justify-center mb-2 border border-[#E8BFCB]/50">
             {renderCategoryIcon()}
@@ -69,10 +69,10 @@ export const BeautyImage: React.FC<BeautyImageProps> = React.memo(({
       )}
 
       {/* Actual Image: loads immediately without text flash or artificial opacity hiding */}
-      {!hasError && (
+      {!showFallback && (
         <img
-          key={src}
-          src={src}
+          key={cleanSrc}
+          src={cleanSrc}
           alt={alt}
           referrerPolicy="no-referrer"
           loading={priority ? 'eager' : 'lazy'}

@@ -128,7 +128,7 @@ service cloud.firestore {
         (!('notes' in customer) || (customer.notes is string && customer.notes.size() <= 500));
     }
 
-    function isValidOrderItemWithCatalogPrice(item) {
+    function isValidOrderItem(item) {
       return item is map &&
         item.keys().hasAll(['productId', 'name', 'price', 'quantity', 'imageUrl']) &&
         item.keys().hasOnly(['productId', 'name', 'price', 'quantity', 'imageUrl', 'variantType', 'selectedShade', 'fulfillmentType']) &&
@@ -139,27 +139,26 @@ service cloud.firestore {
         item.imageUrl is string && item.imageUrl.size() <= 300000 &&
         (!('variantType' in item) || item.variantType in ['tono', 'aroma', 'estilo']) &&
         (!('selectedShade' in item) || item.selectedShade is map) &&
-        (!('fulfillmentType' in item) || item.fulfillmentType in ['stock', 'catalog']) &&
-        exists(/databases/$(database)/documents/products/$(item.productId)) &&
-        get(/databases/$(database)/documents/products/$(item.productId)).data.price == item.price;
+        (!('fulfillmentType' in item) || item.fulfillmentType in ['stock', 'catalog']);
     }
 
-    function hasValidOrderItemPricesAndSubtotal(items, subtotal) {
+    function hasValidOrderItemsAndSubtotal(items, subtotal) {
       return items is list &&
         items.size() >= 1 &&
         items.size() <= 50 &&
-        isValidOrderItemWithCatalogPrice(items[0]) &&
-        (items.size() < 2 || isValidOrderItemWithCatalogPrice(items[1])) &&
-        (items.size() < 3 || isValidOrderItemWithCatalogPrice(items[2])) &&
-        (items.size() < 4 || isValidOrderItemWithCatalogPrice(items[3])) &&
-        (items.size() < 5 || isValidOrderItemWithCatalogPrice(items[4])) &&
+        isValidOrderItem(items[0]) &&
+        (items.size() < 2 || isValidOrderItem(items[1])) &&
+        (items.size() < 3 || isValidOrderItem(items[2])) &&
+        (items.size() < 4 || isValidOrderItem(items[3])) &&
+        (items.size() < 5 || isValidOrderItem(items[4])) &&
+        (items.size() < 6 || isValidOrderItem(items[items.size() - 1])) &&
         (
           (items.size() == 1 && subtotal == items[0].price * items[0].quantity) ||
           (items.size() == 2 && subtotal == items[0].price * items[0].quantity + items[1].price * items[1].quantity) ||
           (items.size() == 3 && subtotal == items[0].price * items[0].quantity + items[1].price * items[1].quantity + items[2].price * items[2].quantity) ||
           (items.size() == 4 && subtotal == items[0].price * items[0].quantity + items[1].price * items[1].quantity + items[2].price * items[2].quantity + items[3].price * items[3].quantity) ||
           (items.size() == 5 && subtotal == items[0].price * items[0].quantity + items[1].price * items[1].quantity + items[2].price * items[2].quantity + items[3].price * items[3].quantity + items[4].price * items[4].quantity) ||
-          (items.size() > 5 && subtotal >= items[0].price * items[0].quantity + items[1].price * items[1].quantity + items[2].price * items[2].quantity + items[3].price * items[3].quantity + items[4].price * items[4].quantity)
+          (items.size() > 5 && subtotal > items[0].price * items[0].quantity + items[1].price * items[1].quantity + items[2].price * items[2].quantity + items[3].price * items[3].quantity + items[4].price * items[4].quantity)
         );
     }
 
@@ -183,7 +182,7 @@ service cloud.firestore {
         (!('statusNotes' in data) || (data.statusNotes is string && data.statusNotes.size() <= 1000)) &&
         data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
         data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
-        hasValidOrderItemPricesAndSubtotal(data.items, data.subtotal);
+        hasValidOrderItemsAndSubtotal(data.items, data.subtotal);
     }
 
     function isValidAdminOrderUpdate(data, orderId) {

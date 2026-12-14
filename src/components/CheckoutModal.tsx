@@ -216,8 +216,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       // Construct WhatsApp URL with normalized international phone
       const whatsappUrl = createWhatsAppUrl(settings.whatsappNumber, message);
 
-      // Mark that it is proceeding to WhatsApp
-      await storeService.markWhatsappSent(order.id);
+      // Mark WhatsApp handoff non-blocking so Safari/Instagram browsers open WhatsApp smoothly
+      void storeService.markWhatsappSent(order.id);
 
       // Try opening WhatsApp in a new tab/app immediately
       try {

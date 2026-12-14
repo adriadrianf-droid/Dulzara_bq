@@ -27,6 +27,10 @@ import {
 } from '../utils/formatters';
 import { ProductCard } from './ProductCard';
 import { CatalogFilterBar } from './CatalogFilterBar';
+import {
+  CatalogPaginationFooter,
+  useProgressivePagination,
+} from './CatalogPaginationFooter';
 
 interface BrandDetailViewProps {
   brand: Brand | null;
@@ -357,6 +361,27 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
     sortBy,
   ]);
 
+  const brandPaginationResetKey = [
+    brand?.id || '',
+    localSearch.trim().toLowerCase(),
+    selectedCategory || '',
+    selectedSubcategory || '',
+    minPrice,
+    maxPrice,
+    isDiscountsActive ? '1' : '0',
+    sortBy,
+  ].join('|');
+
+  const brandPagination = useProgressivePagination(
+    filteredProducts.length,
+    brandPaginationResetKey
+  );
+
+  const visibleBrandProducts = useMemo(
+    () => filteredProducts.slice(0, brandPagination.visibleCount),
+    [filteredProducts, brandPagination.visibleCount]
+  );
+
   const resetAllBrandFilters = () => {
     setLocalSearch('');
     setSelectedCategory(null);
@@ -520,6 +545,8 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
             <img
               src={brand.logoUrl}
               alt={`Logotipo oficial de ${brand.name}`}
+              decoding="async"
+              referrerPolicy="no-referrer"
               className="max-w-full max-h-full object-contain"
             />
           </div>
@@ -643,6 +670,9 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
                                 <img
                                   src={item.imageUrl}
                                   alt={item.name}
+                                  loading="lazy"
+                                  decoding="async"
+                                  referrerPolicy="no-referrer"
                                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                   onError={(e) => {
                                     (e.currentTarget as HTMLElement).style.display = 'none';
@@ -856,21 +886,52 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
           </button>
         </div>
       ) : (
-        <div
-          id="grid-productos-marca"
-          className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-3.5 md:gap-4 lg:gap-4 animate-in fade-in slide-in-from-bottom-1 duration-300"
-        >
-          {filteredProducts.map((product) => (
-            <ProductCard
-              key={product.id}
-              product={product}
-              brandName={brand.name}
-              onAddToCart={onAddToCart}
-              onQuickView={onQuickView}
-              onOpenProduct={onOpenProduct}
-              isItemInCart={inCartProductIds.has(product.id)}
-            />
-          ))}
+        <div className="pb-2">
+          <div
+            id="grid-productos-marca"
+            className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-3.5 md:gap-4 lg:gap-4 scroll-mt-24 animate-in fade-in slide-in-from-bottom-1 duration-300"
+          >
+            {visibleBrandProducts.map((product, index) => {
+              const isNewlyRevealed =
+                brandPagination.revealedBatchStart >= 0 &&
+                index >= brandPagination.revealedBatchStart;
+              const staggerDelayMs = isNewlyRevealed
+                ? Math.min((index - brandPagination.revealedBatchStart) * 32, 320)
+                : 0;
+              return (
+                <div
+                  key={product.id}
+                  className={isNewlyRevealed ? 'h-full animate-dulzara-batch-reveal' : 'h-full'}
+                  style={
+                    isNewlyRevealed
+                      ? { animationDelay: `${staggerDelayMs}ms` }
+                      : undefined
+                  }
+                >
+                  <ProductCard
+                    product={product}
+                    brandName={brand.name}
+                    onAddToCart={onAddToCart}
+                    onQuickView={onQuickView}
+                    onOpenProduct={onOpenProduct}
+                    isItemInCart={inCartProductIds.has(product.id)}
+                  />
+                </div>
+              );
+            })}
+          </div>
+
+          <CatalogPaginationFooter
+            visibleCount={visibleBrandProducts.length}
+            totalCount={filteredProducts.length}
+            pageStep={brandPagination.pageStep}
+            remainingCount={brandPagination.remainingCount}
+            nextBatchSize={brandPagination.nextBatchSize}
+            progressPercent={brandPagination.progressPercent}
+            onLoadMore={brandPagination.loadMore}
+            scrollTopElementId="grid-productos-marca"
+            scrollTopLabel={`Volver al inicio de ${brand.name}`}
+          />
         </div>
       )}
     </section>

@@ -570,6 +570,9 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                 <img
                   src={brand.logoUrl}
                   alt={brand.name}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
                   className="w-4 h-4 object-contain shrink-0"
                 />
               )}
