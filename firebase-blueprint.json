@@ -95,7 +95,8 @@
         "statusNotes": { "type": "string", "maxLength": 1000 },
         "whatsappSent": { "type": "boolean" },
         "createdAt": { "type": "string", "maxLength": 64 },
-        "updatedAt": { "type": "string", "maxLength": 64 }
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "customer", "items", "subtotal", "shippingCost", "total", "status", "stockDeducted"]
     },
@@ -132,7 +133,9 @@
         "heroSubtitle": { "type": "string", "maxLength": 600 },
         "heroBadgeText": { "type": "string", "maxLength": 160 },
         "heroImageUrl": { "type": "string", "maxLength": 300000 },
-        "heroButtonText": { "type": "string", "maxLength": 100 }
+        "heroButtonText": { "type": "string", "maxLength": 100 },
+        "catalogUpdatedAt": { "type": "string", "maxLength": 64 },
+        "catalogVersion": { "type": "number" }
       },
       "required": ["brandName", "whatsappNumber", "freeShippingThreshold", "standardShippingCost"]
     }

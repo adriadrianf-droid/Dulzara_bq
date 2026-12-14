@@ -179,6 +179,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
           src={activeImageUrl}
           alt={selectedShade ? `${product.name} - ${selectedShade.name}` : product.name}
           category={product.category}
+          sizePreset="card"
           className="w-full h-full object-cover object-center group-hover:scale-[1.03] transition-transform duration-300"
         />
 

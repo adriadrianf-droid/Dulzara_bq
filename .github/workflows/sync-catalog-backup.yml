@@ -1,0 +1,110 @@
+name: Sync Catalog Emergency Backup
+
+on:
+  schedule:
+    # Runs every 6 hours to keep public/catalog-backup.json fresh with zero extra cost
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch and validate public catalog backup
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Update public/catalog-backup.json if valid and changed
+        run: |
+          node -e '
+          const fs = require("fs");
+          const crypto = require("crypto");
+          const PRIVATE = new Set(["supplierCost","supplierStatus","supplierName","source","physicalStockBackup"]);
+          function cleanRecord(rec) {
+            const out = {};
+            for (const [k, v] of Object.entries(rec || {})) {
+              if (PRIVATE.has(k)) continue;
+              if (typeof v === "string" && v.trim().startsWith("data:image/")) continue;
+              out[k] = v;
+            }
+            if (Array.isArray(out.galleryImages)) {
+              out.galleryImages = out.galleryImages.filter((u) => typeof u === "string" && !u.trim().startsWith("data:image/"));
+            }
+            if (Array.isArray(out.shades)) {
+              out.shades = out.shades.map((s) => {
+                if (!s || typeof s !== "object") return s;
+                const copy = { ...s };
+                if (typeof copy.imageUrl === "string" && copy.imageUrl.trim().startsWith("data:image/")) delete copy.imageUrl;
+                return copy;
+              });
+            }
+            return out;
+          }
+          (async () => {
+            const res = await fetch("https://dulzara.vercel.app/api/catalog", {
+              headers: { Accept: "application/json" }
+            });
+            if (!res.ok) {
+              console.log("Skipping backup: /api/catalog returned HTTP", res.status);
+              process.exit(0);
+            }
+            const data = await res.json();
+            if (!data || !data.ok || !Array.isArray(data.products) || data.products.length === 0) {
+              console.log("Skipping backup: invalid or empty catalog response");
+              process.exit(0);
+            }
+            const products = data.products.map(cleanRecord).filter((p) => p.id && p.name && typeof p.price === "number");
+            const brands = (Array.isArray(data.brands) ? data.brands : []).map(cleanRecord);
+            const categories = (Array.isArray(data.categories) ? data.categories : []).map(cleanRecord);
+            const settings = data.settings ? cleanRecord(data.settings) : null;
+            if (products.length === 0) process.exit(0);
+
+            const targetPath = "public/catalog-backup.json";
+            let prev = null;
+            if (fs.existsSync(targetPath)) {
+              try { prev = JSON.parse(fs.readFileSync(targetPath, "utf8")); } catch {}
+            }
+            if (prev && Array.isArray(prev.products) && prev.products.length >= 20 && products.length < Math.floor(prev.products.length * 0.4)) {
+              console.error("Safety abort: catalog shrank drastically from", prev.products.length, "to", products.length);
+              process.exit(0);
+            }
+
+            const core = { products, brands, categories, settings };
+            const checksum = crypto.createHash("sha256").update(JSON.stringify(core)).digest("hex");
+            if (prev && prev.checksum === checksum) {
+              console.log("Catalog unchanged (checksum match). No commit needed.");
+              process.exit(0);
+            }
+
+            const backup = {
+              schemaVersion: 2,
+              version: Date.now(),
+              generatedAt: new Date().toISOString(),
+              source: "github-actions-sync",
+              checksum,
+              counts: { products: products.length, brands: brands.length, categories: categories.length },
+              ...core,
+            };
+            fs.writeFileSync(targetPath, JSON.stringify(backup), "utf8");
+            console.log("Updated public/catalog-backup.json with", products.length, "products");
+          })();
+          '
+
+      - name: Commit updated backup if changed
+        run: |
+          if [ -n "$(git status --porcelain public/catalog-backup.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add public/catalog-backup.json
+            git commit -m "chore(catalog): automated emergency backup sync"
+            git push
+          else
+            echo "No changes to commit."
+          fi

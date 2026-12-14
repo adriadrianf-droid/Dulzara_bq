@@ -157,6 +157,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         src={itemImageUrl}
                         alt={item.product.name}
                         category={item.product.category}
+                        sizePreset="thumb"
                         className="w-full h-full object-cover"
                       />
                     </div>

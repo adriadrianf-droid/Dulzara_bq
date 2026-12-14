@@ -9,11 +9,13 @@
  * - VITE_CLOUDINARY_UPLOAD_PRESET
  */
 
+const VITE_ENV = (import.meta as { env?: Record<string, string | undefined> }).env || {};
+
 const CLOUDINARY_CLOUD_NAME = String(
-  import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || 'zthp0ulb'
+  VITE_ENV.VITE_CLOUDINARY_CLOUD_NAME || 'zthp0ulb'
 ).trim();
 const CLOUDINARY_UPLOAD_PRESET = String(
-  import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || 'dulzara'
+  VITE_ENV.VITE_CLOUDINARY_UPLOAD_PRESET || 'dulzara'
 ).trim();
 
 export function isCloudinaryConfigured(): boolean {
@@ -34,6 +36,103 @@ export function getCloudinaryConfigSummary(): {
 
 export function isBase64DataUrl(value: string | undefined | null): boolean {
   return typeof value === 'string' && value.trim().startsWith('data:image/');
+}
+
+export type CloudinaryImagePreset = 'thumb' | 'card' | 'detail' | 'hero';
+
+const CLOUDINARY_PRESET_CONFIG: Record<
+  CloudinaryImagePreset,
+  { widths: number[]; defaultWidth: number; quality: string; sizes: string }
+> = {
+  thumb: {
+    widths: [160, 320],
+    defaultWidth: 240,
+    quality: 'q_auto:eco',
+    sizes: '(max-width: 640px) 80px, 120px',
+  },
+  card: {
+    widths: [320, 480, 640],
+    defaultWidth: 480,
+    quality: 'q_auto:eco',
+    sizes: '(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 240px',
+  },
+  detail: {
+    widths: [480, 800, 1200],
+    defaultWidth: 800,
+    quality: 'q_auto:good',
+    sizes: '(max-width: 768px) 100vw, 600px',
+  },
+  hero: {
+    widths: [640, 1024, 1440],
+    defaultWidth: 1024,
+    quality: 'q_auto:good',
+    sizes: '(max-width: 768px) 100vw, 45vw',
+  },
+};
+
+function isCloudinaryTransformSegment(segment: string): boolean {
+  if (!segment || /^v\d+$/.test(segment)) return false;
+  return /^(f_|q_|w_|h_|c_|g_|dpr_|e_|b_|ar_|t_)/.test(segment) || segment.includes(',');
+}
+
+function buildCloudinaryVariantUrl(
+  prefix: string,
+  assetPath: string,
+  width: number,
+  quality: string
+): string {
+  return `${prefix}/image/upload/f_auto,${quality},c_limit,w_${width}/${assetPath}`;
+}
+
+/**
+ * Generates responsive `src`, `srcSet`, and `sizes` for Cloudinary images using
+ * automatic format (`f_auto`), eco/good adaptive quality, and exact viewport widths.
+ * Non-Cloudinary URLs are returned untouched.
+ */
+export function getResponsiveCloudinaryImage(
+  url: string | undefined | null,
+  preset: CloudinaryImagePreset = 'card'
+): { src: string; srcSet?: string; sizes?: string } {
+  const trimmed = String(url || '').trim();
+  if (!trimmed) return { src: '' };
+
+  const normalized = trimmed.startsWith('http://res.cloudinary.com/')
+    ? `https://${trimmed.slice('http://'.length)}`
+    : trimmed;
+
+  const marker = '/image/upload/';
+  const markerIdx = normalized.indexOf(marker);
+  if (
+    markerIdx === -1 ||
+    !normalized.startsWith('https://res.cloudinary.com/')
+  ) {
+    return { src: normalized };
+  }
+
+  const prefix = normalized.slice(0, markerIdx);
+  const rest = normalized.slice(markerIdx + marker.length);
+  const segments = rest.split('/').filter(Boolean);
+  if (segments.length === 0) return { src: normalized };
+
+  // Strip a leading transformation segment if present so transforms are never duplicated
+  const assetSegments = isCloudinaryTransformSegment(segments[0])
+    ? segments.slice(1)
+    : segments;
+  if (assetSegments.length === 0) return { src: normalized };
+
+  const assetPath = assetSegments.join('/');
+  const cfg = CLOUDINARY_PRESET_CONFIG[preset] || CLOUDINARY_PRESET_CONFIG.card;
+
+  const src = buildCloudinaryVariantUrl(prefix, assetPath, cfg.defaultWidth, cfg.quality);
+  const srcSet = cfg.widths
+    .map((w) => `${buildCloudinaryVariantUrl(prefix, assetPath, w, cfg.quality)} ${w}w`)
+    .join(', ');
+
+  return {
+    src,
+    srcSet,
+    sizes: cfg.sizes,
+  };
 }
 
 function optimizeCloudinaryDeliveryUrl(secureUrl: string): string {

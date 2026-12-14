@@ -1,8 +1,8 @@
-const CANONICAL_ORIGIN = 'https://dulzara.vercel.app';
-const FIRESTORE_PROJECT_ID = 'turing-valor-007pf';
-const FIRESTORE_DATABASE_ID =
-  'ai-studio-dulzaratiendadem-a5afeb1e-af60-4534-9811-a82e4d0c9908';
-const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents`;
+import {
+  CANONICAL_ORIGIN,
+  loadServerCatalog,
+  loadStaticOrExternalBackup,
+} from './_lib/catalogCore';
 const DEFAULT_OG_IMAGE = `${CANONICAL_ORIGIN}/favicon-512x512.png`;
 
 const HOME_TITLE = 'Dulzara | Maquillaje, belleza y cuidado personal en Barranquilla';
@@ -220,46 +220,7 @@ function getSchemaAvailabilityUrl(product: ProductRecord): string {
 }
 
 
-async function fetchCollection(
-  collectionName: string,
-  maxLimit: number,
-  fieldPaths?: string[]
-): Promise<{ docs: FirestoreDocument[]; ok: boolean }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const structuredQuery: Record<string, unknown> = {
-      from: [{ collectionId: collectionName }],
-      limit: maxLimit,
-    };
-    if (fieldPaths && fieldPaths.length > 0) {
-      structuredQuery.select = {
-        fields: fieldPaths.map((fieldPath) => ({ fieldPath })),
-      };
-    }
-    const res = await fetch(`${FIRESTORE_BASE}:runQuery`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ structuredQuery }),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!res.ok) return { docs: [], ok: false };
-    const rows = (await res.json()) as FirestoreRunQueryRow[];
-    const docs: FirestoreDocument[] = [];
-    if (Array.isArray(rows)) {
-      for (const row of rows) {
-        if (row && row.document) {
-          docs.push(row.document);
-        }
-      }
-    }
-    return { docs, ok: true };
-  } catch {
-    clearTimeout(timer);
-    return { docs: [], ok: false };
-  }
-}
+// Direct unpaginated Firestore queries removed: SEO pages strictly share /api/catalog and catalogCore backups.
 
 const SEO_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours in-memory cache per warm instance
 
@@ -466,37 +427,13 @@ async function getSeoData(): Promise<{
         };
       }
 
-      // 2. Direct Firestore fallback with strict field projection (skips heavy Base64 gallery/category images)
-      const [brandsResult, categoriesResult, productsResult] = await Promise.all([
-        fetchCollection('brands', 200, ['name', 'slug', 'description', 'logoUrl']),
-        fetchCollection('categories', 200, ['name', 'slug', 'description', 'order', 'subcategories']),
-        fetchCollection('products', 500, [
-          'name',
-          'slug',
-          'category',
-          'subcategory',
-          'price',
-          'originalPrice',
-          'stock',
-          'catalogAvailability',
-          'shortDescription',
-          'description',
-          'isFeatured',
-          'isRecognizedBrand',
-          'brandId',
-          'benefits',
-          'howToUse',
-          'ingredients',
-          'shades',
-          'createdAt',
-        ]),
-      ]);
-
-      if (brandsResult.ok && categoriesResult.ok && productsResult.ok) {
+      // 2. Persistent static/external backup fallback FIRST (0 Firestore reads if /api/catalog failed due to quota!)
+      const backup = await loadStaticOrExternalBackup();
+      if (backup && backup.products.length > 0) {
         const snapshot: SeoDataSnapshot = {
-          brands: mapBrands(brandsResult.docs),
-          categories: mapCategories(categoriesResult.docs),
-          products: mapProducts(productsResult.docs),
+          brands: mapPlainBrands(backup.brands),
+          categories: mapPlainCategories(backup.categories),
+          products: mapPlainProducts(backup.products),
           fetchedAt: Date.now(),
         };
         cachedSeoSnapshot = snapshot;
@@ -510,7 +447,27 @@ async function getSeoData(): Promise<{
         };
       }
 
-      // If Firestore returns 429 or transient error, serve last good in-memory snapshot instead of empty HTML
+      // 3. Last resort: shared paginated catalogCore loader (no 500-doc truncation)
+      const coreCatalog = await loadServerCatalog();
+      if (coreCatalog && coreCatalog.products.length > 0) {
+        const snapshot: SeoDataSnapshot = {
+          brands: mapPlainBrands(coreCatalog.brands),
+          categories: mapPlainCategories(coreCatalog.categories),
+          products: mapPlainProducts(coreCatalog.products),
+          fetchedAt: Date.now(),
+        };
+        cachedSeoSnapshot = snapshot;
+        return {
+          brands: snapshot.brands,
+          categories: snapshot.categories,
+          products: snapshot.products,
+          brandsOk: true,
+          productsOk: true,
+          canCache: !coreCatalog.stale,
+        };
+      }
+
+      // Preserve last good in-memory snapshot instead of empty HTML
       if (cachedSeoSnapshot) {
         return {
           brands: cachedSeoSnapshot.brands,
@@ -523,11 +480,11 @@ async function getSeoData(): Promise<{
       }
 
       return {
-        brands: mapBrands(brandsResult.docs),
-        categories: mapCategories(categoriesResult.docs),
-        products: mapProducts(productsResult.docs),
-        brandsOk: brandsResult.ok,
-        productsOk: productsResult.ok,
+        brands: [],
+        categories: [],
+        products: [],
+        brandsOk: false,
+        productsOk: false,
         canCache: false,
       };
     } finally {

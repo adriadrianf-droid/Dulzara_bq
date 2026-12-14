@@ -215,6 +215,7 @@ export const ProductGallery: React.FC<ProductGalleryProps> = ({
               }
               category={product.category}
               priority={priority}
+              sizePreset="detail"
               className="w-full h-full object-cover animate-dulzara-fade"
             />
 

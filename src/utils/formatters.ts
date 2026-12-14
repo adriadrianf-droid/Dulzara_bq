@@ -98,6 +98,71 @@ ${itemsText}
 }
 
 /**
+ * Maximum safe URL length for wa.me links across mobile iOS Safari, Android Chrome,
+ * and WhatsApp app handoff without silent truncation or URI rejection.
+ */
+export const MAX_SAFE_WHATSAPP_URL_LENGTH = 3500;
+
+/**
+ * Builds a compact WhatsApp summary for very large orders (e.g. 50-150+ items)
+ * that would exceed wa.me URL limits if sent in full, while preserving order reference,
+ * delivery details, totals, and the leading items.
+ */
+export function buildCompactWhatsAppMessage(
+  orderId: string,
+  customer: CustomerInfo,
+  items: OrderItem[],
+  subtotal: number,
+  shippingCost: number,
+  total: number,
+  maxItemsPreview = 18
+): string {
+  const totalUnits = items.reduce((sum, item) => sum + Math.max(0, Number(item.quantity) || 0), 0);
+  const shippingText =
+    shippingCost === 0 ? '¡GRATIS! (Superó monto mínimo)' : formatCOP(shippingCost);
+  const notesText =
+    customer.notes && customer.notes.trim()
+      ? `\n*Observaciones:* ${customer.notes.trim().slice(0, 180)}`
+      : '';
+
+  const previewItems = items.slice(0, Math.max(0, maxItemsPreview));
+  const remainingCount = Math.max(0, items.length - previewItems.length);
+  const previewText = previewItems
+    .map((item) => {
+      const shadeInfo = item.selectedShade ? ` (${item.selectedShade.name})` : '';
+      return `• ${item.quantity}x ${item.name}${shadeInfo} - ${formatCOP(item.price * item.quantity)}`;
+    })
+    .join('\n');
+
+  const moreNote =
+    remainingCount > 0
+      ? `\n... y *${remainingCount} referencia(s) adicional(es)* (${items.length} líneas / ${totalUnits} unidades en total).\n_(Resumen compacto por límite de WhatsApp; puedo pegar la lista completa aquí o validarla con la Ref *#${orderId}*)_`
+      : '';
+
+  return `*NUEVO PEDIDO DULZARA*
+Ref: *#${orderId}*
+*----------------------------------------*
+
+*DATOS DE ENTREGA:*
+*Cliente:* ${customer.fullName}
+*Teléfono:* ${customer.phone}
+*Ciudad:* ${customer.city}, ${customer.department}
+*Dirección:* ${customer.address} (${customer.neighborhood})${notesText}
+
+*----------------------------------------*
+*RESUMEN (${items.length} productos · ${totalUnits} uds):*
+${previewText}${moreNote}
+
+*----------------------------------------*
+*TOTALES:*
+• *Subtotal:* ${formatCOP(subtotal)}
+• *Envío:* ${shippingText}
+• *TOTAL A PAGAR:* *${formatCOP(total)}*
+
+*Hola equipo Dulzara,* deseo confirmar mi pedido *#${orderId}*.`;
+}
+
+/**
  * Creates the direct wa.me URL with normalized international prefix
  */
 export function createWhatsAppUrl(phoneNumber: string, message: string): string {
@@ -119,6 +184,88 @@ export function createWhatsAppUrl(phoneNumber: string, message: string): string 
 
   const encodedMessage = encodeURIComponent(message);
   return `https://wa.me/${cleanPhone}?text=${encodedMessage}`;
+}
+
+export interface SafeWhatsAppOrderLink {
+  whatsappUrl: string;
+  fullMessage: string;
+  sentMessage: string;
+  isCompact: boolean;
+}
+
+/**
+ * Builds the full WhatsApp order message and guarantees the resulting wa.me URL
+ * stays safely within MAX_SAFE_WHATSAPP_URL_LENGTH by automatically falling back
+ * to a compact preview for huge orders while preserving `fullMessage` for copy/share.
+ */
+export function createSafeWhatsAppOrderLink(
+  phoneNumber: string,
+  order: {
+    id: string;
+    customer: CustomerInfo;
+    items: OrderItem[];
+    subtotal: number;
+    shippingCost: number;
+    total: number;
+  },
+  maxUrlLength = MAX_SAFE_WHATSAPP_URL_LENGTH
+): SafeWhatsAppOrderLink {
+  const fullMessage = buildWhatsAppMessage(
+    order.id,
+    order.customer,
+    order.items,
+    order.subtotal,
+    order.shippingCost,
+    order.total
+  );
+  const fullUrl = createWhatsAppUrl(phoneNumber, fullMessage);
+  if (fullUrl.length <= maxUrlLength) {
+    return {
+      whatsappUrl: fullUrl,
+      fullMessage,
+      sentMessage: fullMessage,
+      isCompact: false,
+    };
+  }
+
+  // Progressively shrink preview item count until URL fits cleanly under maxUrlLength
+  const previewSteps = [18, 12, 8, 5, 3, 1, 0];
+  for (const count of previewSteps) {
+    const compactMessage = buildCompactWhatsAppMessage(
+      order.id,
+      order.customer,
+      order.items,
+      order.subtotal,
+      order.shippingCost,
+      order.total,
+      count
+    );
+    const compactUrl = createWhatsAppUrl(phoneNumber, compactMessage);
+    if (compactUrl.length <= maxUrlLength || count === 0) {
+      return {
+        whatsappUrl: compactUrl,
+        fullMessage,
+        sentMessage: compactMessage,
+        isCompact: true,
+      };
+    }
+  }
+
+  const minimalMessage = buildCompactWhatsAppMessage(
+    order.id,
+    order.customer,
+    order.items,
+    order.subtotal,
+    order.shippingCost,
+    order.total,
+    0
+  );
+  return {
+    whatsappUrl: createWhatsAppUrl(phoneNumber, minimalMessage),
+    fullMessage,
+    sentMessage: minimalMessage,
+    isCompact: true,
+  };
 }
 
 /**

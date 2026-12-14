@@ -38,6 +38,7 @@ import {
   ChevronRight,
   RefreshCw,
   CloudUpload,
+  EyeOff,
 } from 'lucide-react';
 import {
   Product,
@@ -65,7 +66,14 @@ import {
   isCatalogShadeAvailable,
   resolveOrderItemSource,
 } from '../utils/availability';
-import { storeService, DEFAULT_HERO_SETTINGS, computeProductStock, normalizeStoreSettings } from '../services/storeService';
+import {
+  storeService,
+  DEFAULT_HERO_SETTINGS,
+  computeProductStock,
+  normalizeStoreSettings,
+  AdminTabKey,
+  OrdersSyncMeta,
+} from '../services/storeService';
 import { AdminUser } from '../services/authService';
 import { BeautyImage } from './BeautyImage';
 import { SwatchCircle } from './SwatchCircle';
@@ -127,9 +135,15 @@ interface AdminPanelProps {
   brands: Brand[];
   categories?: CategoryItem[];
   orders: Order[];
+  hasLoadedOrders?: boolean;
+  ordersSyncMeta?: OrdersSyncMeta;
   inventoryMap: Record<string, ProductInventoryRecord>;
   settings: StoreSettings;
   onRefreshData: () => void;
+  onSyncTab?: (tab: AdminTabKey) => Promise<void>;
+  onLoadOrdersOnly?: () => Promise<void>;
+  onFullResyncOrders?: () => Promise<void>;
+  onHideOrders?: () => void;
   onSyncFromCloud?: () => Promise<void>;
 }
 
@@ -141,15 +155,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   brands,
   categories = [],
   orders,
+  hasLoadedOrders = false,
+  ordersSyncMeta,
   inventoryMap = {},
   settings,
   onRefreshData,
+  onSyncTab,
+  onLoadOrdersOnly,
+  onFullResyncOrders,
+  onHideOrders,
   onSyncFromCloud,
 }) => {
-  const [activeTab, setActiveTab] = useState<'pedidos' | 'productos' | 'categorias' | 'marcas' | 'configuracion'>('pedidos');
+  const [activeTab, setActiveTab] = useState<AdminTabKey>('pedidos');
   const [brandCreateTrigger, setBrandCreateTrigger] = useState(0);
   const [categoryCreateTrigger, setCategoryCreateTrigger] = useState(0);
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
+  const [isLoadingOrdersOnly, setIsLoadingOrdersOnly] = useState(false);
+  const [isFullResyncingOrders, setIsFullResyncingOrders] = useState(false);
+  const lastSyncClickAtRef = React.useRef<number>(0);
   const [isMigratingCloud, setIsMigratingCloud] = useState(false);
   const [migrationProgress, setMigrationProgress] = useState<{
     current: number;
@@ -1443,14 +1466,109 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     };
   }, [products, categories, brands, settings.heroImageUrl]);
 
+  const formatLastSyncClock = (timestamp: number | undefined): string => {
+    if (!timestamp || timestamp <= 0) return '';
+    try {
+      return new Intl.DateTimeFormat('es-CO', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: true,
+      }).format(new Date(timestamp));
+    } catch {
+      return new Date(timestamp).toLocaleTimeString();
+    }
+  };
+
+  const handleLoadOrdersOnly = async () => {
+    if ((!onLoadOrdersOnly && !onSyncTab) || isLoadingOrdersOnly || isSyncingCloud || isFullResyncingOrders) {
+      return;
+    }
+    const now = Date.now();
+    if (hasLoadedOrders && now - lastSyncClickAtRef.current < 3000) {
+      showFeedback('Espera unos segundos antes de volver a consultar facturas.');
+      return;
+    }
+    lastSyncClickAtRef.current = now;
+    setIsLoadingOrdersOnly(true);
+    try {
+      if (onLoadOrdersOnly) {
+        await onLoadOrdersOnly();
+      } else if (onSyncTab) {
+        await onSyncTab('pedidos');
+      }
+      const meta = storeService.getOrdersSyncMeta();
+      if (meta.lastMode === 'incremental') {
+        showFeedback(
+          meta.lastDeltaCount > 0
+            ? `Facturas actualizadas (+${meta.lastDeltaCount} cambios recientes, ${meta.totalLoaded} en total).`
+            : `Facturas al día (${meta.totalLoaded} cargadas, sin cambios nuevos).`
+        );
+      } else {
+        showFeedback(`Historial completo cargado (${meta.totalLoaded} facturas).`);
+      }
+    } catch {
+      showFeedback('No se pudieron cargar las facturas en este momento.');
+    } finally {
+      setIsLoadingOrdersOnly(false);
+    }
+  };
+
+  const handleFullResyncOrders = async () => {
+    if (!onFullResyncOrders || isLoadingOrdersOnly || isSyncingCloud || isFullResyncingOrders) {
+      return;
+    }
+    lastSyncClickAtRef.current = Date.now();
+    setIsFullResyncingOrders(true);
+    try {
+      await onFullResyncOrders();
+      const meta = storeService.getOrdersSyncMeta();
+      showFeedback(`Resincronización completa finalizada (${meta.totalLoaded} facturas).`);
+    } catch {
+      showFeedback('No se pudo completar la resincronización de facturas.');
+    } finally {
+      setIsFullResyncingOrders(false);
+    }
+  };
+
+  const handleHideOrders = () => {
+    setSelectedOrder(null);
+    if (onHideOrders) {
+      onHideOrders();
+    }
+    showFeedback('Facturas ocultadas. Modo ahorro de lecturas activo.');
+  };
+
   const handleManualCloudSync = async () => {
-    if (!onSyncFromCloud || isSyncingCloud) return;
+    if (isSyncingCloud || isLoadingOrdersOnly || isFullResyncingOrders) return;
+    if (activeTab === 'pedidos') {
+      await handleLoadOrdersOnly();
+      return;
+    }
+    const now = Date.now();
+    if (now - lastSyncClickAtRef.current < 2500) {
+      showFeedback('Actualización reciente en curso. Espera un instante.');
+      return;
+    }
+    lastSyncClickAtRef.current = now;
+
+    if (!onSyncTab && !onSyncFromCloud) return;
     setIsSyncingCloud(true);
     try {
-      await onSyncFromCloud();
-      showFeedback('Datos actualizados desde Firebase.');
+      if (onSyncTab) {
+        await onSyncTab(activeTab);
+      } else if (onSyncFromCloud) {
+        await onSyncFromCloud();
+      }
+      const labels: Record<Exclude<AdminTabKey, 'pedidos'>, string> = {
+        productos: 'Productos e inventario actualizados desde Firebase (0 lecturas de facturas).',
+        categorias: 'Categorías actualizadas desde Firebase (0 lecturas de facturas).',
+        marcas: 'Marcas actualizadas desde Firebase (0 lecturas de facturas).',
+        configuracion: 'Configuración comercial actualizada desde Firebase (0 lecturas de facturas).',
+      };
+      showFeedback(labels[activeTab]);
     } catch {
-      showFeedback('No se pudo sincronizar en este momento.');
+      showFeedback('No se pudo sincronizar esta pestaña en este momento.');
     } finally {
       setIsSyncingCloud(false);
     }
@@ -1560,17 +1678,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 sm:gap-3">
-            {onSyncFromCloud && (
+            {(onSyncTab || onSyncFromCloud || onLoadOrdersOnly) && (
               <button
                 type="button"
                 onClick={handleManualCloudSync}
-                disabled={isSyncingCloud}
+                disabled={isSyncingCloud || isLoadingOrdersOnly || isFullResyncingOrders}
                 className="px-2.5 py-2 text-xs font-medium text-[#382A30] hover:text-[#B9788B] hover:bg-[#F7E5E9]/60 rounded-xl transition-colors flex items-center gap-1.5 border border-[#E8BFCB]/80 disabled:opacity-60 cursor-pointer"
-                title="Sincronizar pedidos y catálogo desde Firebase"
+                title={
+                  activeTab === 'pedidos'
+                    ? hasLoadedOrders
+                      ? 'Consultar solo facturas nuevas o modificadas (incremental)'
+                      : 'Cargar el historial completo de facturas'
+                    : 'Actualizar solo la pestaña activa (0 lecturas de facturas)'
+                }
               >
-                <RefreshCw className={`w-3.5 h-3.5 text-[#B9788B] ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-[#B9788B] ${
+                    isSyncingCloud || isLoadingOrdersOnly || isFullResyncingOrders
+                      ? 'animate-spin'
+                      : ''
+                  }`}
+                />
                 <span className="hidden md:inline">
-                  {isSyncingCloud ? 'Sincronizando...' : 'Actualizar'}
+                  {isSyncingCloud || isLoadingOrdersOnly || isFullResyncingOrders
+                    ? 'Actualizando...'
+                    : activeTab === 'pedidos' && !hasLoadedOrders
+                    ? 'Cargar facturas'
+                    : 'Actualizar'}
                 </span>
               </button>
             )}
@@ -1605,10 +1739,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <TrendingUp className="w-4 h-4 text-emerald-600" />
             </div>
             <div className="text-2xl font-bold text-[#382A30] tabular-nums">
-              {formatCOP(confirmedSalesRevenue)}
+              {hasLoadedOrders ? formatCOP(confirmedSalesRevenue) : '—'}
             </div>
             <div className="text-[11px] text-[#382A30]/60 mt-1">
-              {confirmedOrders.length} pedidos confirmados/enviados
+              {hasLoadedOrders
+                ? `${confirmedOrders.length} pedidos confirmados/enviados`
+                : 'Pulsa "Actualizar" para cargar facturas'}
             </div>
           </div>
 
@@ -1618,10 +1754,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <Clock className="w-4 h-4 text-amber-600" />
             </div>
             <div className="text-2xl font-bold text-amber-700 tabular-nums">
-              {pendingOrdersCount}
+              {hasLoadedOrders ? pendingOrdersCount : '—'}
             </div>
             <div className="text-[11px] text-[#382A30]/60 mt-1">
-              {orders.length} pedidos registrados en total
+              {hasLoadedOrders
+                ? `${orders.length} pedidos registrados en total`
+                : 'Modo ahorro de lecturas activo'}
             </div>
           </div>
 
@@ -1665,7 +1803,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               }`}
             >
               <ShoppingBag className="w-4 h-4 text-[#B9788B]" />
-              <span>Pedidos Recibidos ({orders.length})</span>
+              <span>
+                {hasLoadedOrders ? `Pedidos Recibidos (${orders.length})` : 'Pedidos Recibidos'}
+              </span>
             </button>
             <button
               onClick={() => setActiveTab('productos')}
@@ -1813,9 +1953,96 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             </div>
 
+            {/* Orders Sync Toolbar (visible only when invoices have been loaded) */}
+            {hasLoadedOrders && (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 bg-[#FFFDF9] rounded-2xl border border-[#E8BFCB]/50 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-[#382A30]/75">
+                  <span className="font-medium text-[#382A30]">
+                    {orders.length} {orders.length === 1 ? 'factura cargada' : 'facturas cargadas'}
+                  </span>
+                  {ordersSyncMeta?.lastSyncAt ? (
+                    <span className="text-[11px] text-[#382A30]/60">
+                      · Última actualización: {formatLastSyncClock(ordersSyncMeta.lastSyncAt)}
+                    </span>
+                  ) : null}
+                  {ordersSyncMeta?.lastMode && ordersSyncMeta.lastMode !== 'none' ? (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#F7E5E9] text-[#B9788B] font-medium">
+                      {ordersSyncMeta.lastMode === 'incremental'
+                        ? 'Actualización incremental'
+                        : 'Historial completo'}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {onFullResyncOrders && (
+                    <button
+                      type="button"
+                      onClick={handleFullResyncOrders}
+                      disabled={isFullResyncingOrders || isLoadingOrdersOnly || isSyncingCloud}
+                      className="px-2.5 py-1.5 text-[11px] font-medium text-[#382A30] hover:text-[#B9788B] hover:bg-[#F7E5E9]/60 rounded-xl border border-[#E8BFCB]/70 transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                      title="Volver a descargar todo el historial paginado desde Firebase"
+                    >
+                      <RotateCcw
+                        className={`w-3 h-3 text-[#B9788B] ${
+                          isFullResyncingOrders ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <span>
+                        {isFullResyncingOrders ? 'Resincronizando...' : 'Resincronizar todo'}
+                      </span>
+                    </button>
+                  )}
+                  {onHideOrders && (
+                    <button
+                      type="button"
+                      onClick={handleHideOrders}
+                      disabled={isFullResyncingOrders || isLoadingOrdersOnly}
+                      className="px-2.5 py-1.5 text-[11px] font-medium text-[#382A30]/75 hover:text-[#382A30] hover:bg-[#F7E5E9]/60 rounded-xl border border-[#E8BFCB]/70 transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                      title="Ocultar facturas de memoria y volver al modo de 0 lecturas"
+                    >
+                      <EyeOff className="w-3 h-3" />
+                      <span>Ocultar facturas</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Orders Table */}
             <div className="bg-white rounded-2xl border border-[#E8BFCB]/60 overflow-hidden shadow-xs">
-              {filteredOrders.length === 0 ? (
+              {!hasLoadedOrders ? (
+                <div className="p-10 sm:p-12 text-center space-y-4">
+                  <div className="w-12 h-12 mx-auto rounded-full bg-[#F7E5E9]/70 border border-[#E8BFCB] flex items-center justify-center">
+                    <ShoppingBag className="w-5 h-5 text-[#B9788B]" />
+                  </div>
+                  <div className="space-y-1 max-w-md mx-auto">
+                    <h3 className="text-sm font-semibold text-[#382A30]">
+                      Facturas en modo ahorro de lecturas
+                    </h3>
+                    <p className="text-xs text-[#382A30]/65 leading-relaxed">
+                      Para ahorrar lecturas de Firebase cuando solo entras a editar productos o ajustes, las facturas se cargan únicamente cuando tú lo decidas.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleLoadOrdersOnly}
+                    disabled={isLoadingOrdersOnly || isSyncingCloud}
+                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 py-2 rounded-full bg-[#B9788B] hover:bg-[#a66679] text-white text-xs font-semibold transition-colors shadow-xs disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        isLoadingOrdersOnly || isSyncingCloud ? 'animate-spin' : ''
+                      }`}
+                    />
+                    <span>
+                      {isLoadingOrdersOnly || isSyncingCloud
+                        ? 'Cargando facturas...'
+                        : 'Cargar facturas ahora'}
+                    </span>
+                  </button>
+                </div>
+              ) : filteredOrders.length === 0 ? (
                 <div className="p-12 text-center text-xs text-[#382A30]/60 space-y-2">
                   <p>No se encontraron pedidos con los filtros seleccionados.</p>
                 </div>

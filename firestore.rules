@@ -34,10 +34,12 @@ service cloud.firestore {
         ];
     }
 
+    // Short-circuit verified superadmin emails BEFORE hitting /admins/{uid}
+    // Eliminates 1 extra Firestore rule read on every admin operation without weakening access control.
     function isAdmin() {
       return isSignedIn() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        isVerifiedAdminEmail()
+        isVerifiedAdminEmail() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
@@ -132,11 +134,12 @@ service cloud.firestore {
       return item is map &&
         item.keys().hasAll(['productId', 'name', 'price', 'quantity', 'imageUrl']) &&
         item.keys().hasOnly(['productId', 'name', 'price', 'quantity', 'imageUrl', 'variantType', 'selectedShade', 'fulfillmentType']) &&
-        item.productId is string && isValidId(item.productId) &&
+        item.productId is string && item.productId.size() >= 1 && item.productId.size() <= 128 &&
         item.name is string && item.name.size() >= 1 && item.name.size() <= 200 &&
         item.price is number && item.price > 0 && item.price <= 100000000 &&
-        item.quantity is int && item.quantity >= 1 && item.quantity <= 99 &&
-        item.imageUrl is string && item.imageUrl.size() <= 300000 &&
+        item.quantity is int && item.quantity >= 1 && item.quantity <= 10000 &&
+        // Reject Base64 images in orders to protect Firestore storage & Enterprise WU/RU billing
+        item.imageUrl is string && item.imageUrl.size() <= 1000 && !item.imageUrl.matches('^data:.*') &&
         (!('variantType' in item) || item.variantType in ['tono', 'aroma', 'estilo']) &&
         (!('selectedShade' in item) || item.selectedShade is map) &&
         (!('fulfillmentType' in item) || item.fulfillmentType in ['stock', 'catalog']);
@@ -145,20 +148,13 @@ service cloud.firestore {
     function hasValidOrderItemsAndSubtotal(items, subtotal) {
       return items is list &&
         items.size() >= 1 &&
-        items.size() <= 50 &&
+        items.size() <= 500 &&
         isValidOrderItem(items[0]) &&
-        (items.size() < 2 || isValidOrderItem(items[1])) &&
-        (items.size() < 3 || isValidOrderItem(items[2])) &&
-        (items.size() < 4 || isValidOrderItem(items[3])) &&
-        (items.size() < 5 || isValidOrderItem(items[4])) &&
-        (items.size() < 6 || isValidOrderItem(items[items.size() - 1])) &&
+        (items.size() == 1 || isValidOrderItem(items[items.size() - 1])) &&
         (
           (items.size() == 1 && subtotal == items[0].price * items[0].quantity) ||
           (items.size() == 2 && subtotal == items[0].price * items[0].quantity + items[1].price * items[1].quantity) ||
-          (items.size() == 3 && subtotal == items[0].price * items[0].quantity + items[1].price * items[1].quantity + items[2].price * items[2].quantity) ||
-          (items.size() == 4 && subtotal == items[0].price * items[0].quantity + items[1].price * items[1].quantity + items[2].price * items[2].quantity + items[3].price * items[3].quantity) ||
-          (items.size() == 5 && subtotal == items[0].price * items[0].quantity + items[1].price * items[1].quantity + items[2].price * items[2].quantity + items[3].price * items[3].quantity + items[4].price * items[4].quantity) ||
-          (items.size() > 5 && subtotal > items[0].price * items[0].quantity + items[1].price * items[1].quantity + items[2].price * items[2].quantity + items[3].price * items[3].quantity + items[4].price * items[4].quantity)
+          (items.size() > 2 && subtotal > items[0].price * items[0].quantity + items[items.size() - 1].price * items[items.size() - 1].quantity)
         );
     }
 
@@ -169,30 +165,42 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'customer', 'items', 'subtotal', 'shippingCost',
-          'total', 'status', 'stockDeducted', 'statusNotes', 'whatsappSent', 'createdAt', 'updatedAt'
+          'total', 'status', 'stockDeducted', 'statusNotes', 'whatsappSent', 'createdAt', 'updatedAt', 'serverUpdatedAt'
         ]) &&
         data.id == orderId &&
         isValidOrderCustomer(data.customer) &&
-        data.subtotal is number && data.subtotal > 0 && data.subtotal <= 100000000 &&
-        data.shippingCost is number && data.shippingCost >= 0 && data.shippingCost <= 1000000 &&
-        data.total is number && data.total == data.subtotal + data.shippingCost && data.total > 0 && data.total <= 100000000 &&
+        data.subtotal is number && data.subtotal > 0 && data.subtotal <= 1000000000 &&
+        data.shippingCost is number && data.shippingCost >= 0 && data.shippingCost <= 10000000 &&
+        data.total is number && data.total == data.subtotal + data.shippingCost && data.total > 0 && data.total <= 1000000000 &&
         data.status == 'pendiente' &&
         data.stockDeducted == false &&
         data.whatsappSent == false &&
         (!('statusNotes' in data) || (data.statusNotes is string && data.statusNotes.size() <= 1000)) &&
         data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
         data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
+        (!('serverUpdatedAt' in data) || data.serverUpdatedAt == request.time) &&
         hasValidOrderItemsAndSubtotal(data.items, data.subtotal);
     }
 
     function isValidAdminOrderUpdate(data, orderId) {
       return data.id == orderId &&
+        data.id == existing().id &&
+        data.createdAt == existing().createdAt &&
+        data.subtotal == existing().subtotal &&
+        data.shippingCost == existing().shippingCost &&
+        data.total == existing().total &&
+        data.customer == existing().customer &&
+        data.items == existing().items &&
         data.status in ['pendiente', 'confirmado', 'preparando', 'enviado', 'entregado'] &&
-        data.total is number && data.total > 0 && data.total <= 100000000 &&
+        data.total is number && data.total > 0 && data.total <= 1000000000 &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'stockDeducted', 'statusNotes', 'whatsappSent', 'updatedAt', 'serverUpdatedAt'
+        ]) &&
         (!('stockDeducted' in data) || data.stockDeducted is bool) &&
         (!('whatsappSent' in data) || data.whatsappSent is bool) &&
         (!('statusNotes' in data) || (data.statusNotes is string && data.statusNotes.size() <= 1000)) &&
-        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+        (!('serverUpdatedAt' in data) || data.serverUpdatedAt == request.time);
     }
 
     function isValidStoreSettings(data) {
@@ -200,7 +208,8 @@ service cloud.firestore {
           'brandName', 'whatsappNumber', 'freeShippingThreshold', 'standardShippingCost',
           'barranquillaShippingCost', 'soledadShippingCost', 'instagramHandle', 'contactEmail',
           'cityOrigin', 'immediateDeliveryEta', 'onDemandDeliveryEta', 'mixedOrderDeliveryNote',
-          'heroKicker', 'heroTitle', 'heroSubtitle', 'heroBadgeText', 'heroImageUrl', 'heroButtonText'
+          'heroKicker', 'heroTitle', 'heroSubtitle', 'heroBadgeText', 'heroImageUrl', 'heroButtonText',
+          'catalogUpdatedAt', 'catalogVersion'
         ]) &&
         (!('brandName' in data) || (data.brandName is string && data.brandName.size() <= 100)) &&
         (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 30)) &&
@@ -219,7 +228,9 @@ service cloud.firestore {
         (!('heroSubtitle' in data) || (data.heroSubtitle is string && data.heroSubtitle.size() <= 600)) &&
         (!('heroBadgeText' in data) || (data.heroBadgeText is string && data.heroBadgeText.size() <= 160)) &&
         (!('heroImageUrl' in data) || (data.heroImageUrl is string && data.heroImageUrl.size() <= 300000)) &&
-        (!('heroButtonText' in data) || (data.heroButtonText is string && data.heroButtonText.size() <= 100));
+        (!('heroButtonText' in data) || (data.heroButtonText is string && data.heroButtonText.size() <= 100)) &&
+        (!('catalogUpdatedAt' in data) || (data.catalogUpdatedAt is string && data.catalogUpdatedAt.size() <= 64)) &&
+        (!('catalogVersion' in data) || (data.catalogVersion is number && data.catalogVersion >= 0));
     }
 
     // 1. Catálogo de Productos (Público — nunca almacena procedencia, proveedor ni costos internos)
@@ -272,19 +283,12 @@ service cloud.firestore {
     }
 
     // 3. Pedidos de Clientes
-    // Creación pública estrictamente validada contra precios del catálogo; lectura, gestión y eliminación solo administradores
+    // Creación validada por /api/orders (catálogo del servidor) y blindada por esquema en reglas;
+    // lectura, actualización y eliminación EXCLUSIVAMENTE administradores (se eliminó update público de whatsappSent).
     match /orders/{orderId} {
       allow get, list: if isAdmin();
       allow create: if isValidId(orderId) && isValidNewOrder(incoming(), orderId);
-      allow update: if isValidId(orderId) && (
-        (isAdmin() && isValidAdminOrderUpdate(incoming(), orderId)) || (
-          existing().status == 'pendiente' &&
-          existing().whatsappSent == false &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['whatsappSent', 'updatedAt']) &&
-          incoming().whatsappSent == true &&
-          incoming().updatedAt is string && incoming().updatedAt.size() >= 1 && incoming().updatedAt.size() <= 64
-        )
-      );
+      allow update: if isAdmin() && isValidId(orderId) && isValidAdminOrderUpdate(incoming(), orderId);
       allow delete: if isAdmin() && isValidId(orderId);
     }
 
@@ -303,7 +307,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 5. Parámetros de la Tienda (WhatsApp, tarifas, tiempos estimados de entrega, Instagram, Ciudad)
+    // 5. Parámetros de la Tienda (WhatsApp, tarifas, tiempos estimados de entrega, Instagram, Ciudad, versión de catálogo)
     match /settings/{settingId} {
       allow get, list: if true;
       allow create, update: if isAdmin() && isValidId(settingId) && isValidStoreSettings(incoming());

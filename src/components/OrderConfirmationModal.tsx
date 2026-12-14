@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { MessageCircle, Copy, Check, ArrowRight, Package, X } from 'lucide-react';
+import { MessageCircle, Copy, Check, ArrowRight, Package, X, Share2, RotateCcw } from 'lucide-react';
 import { Order } from '../types/store';
 import {
   formatCOP,
@@ -12,16 +12,27 @@ import { SwatchCircle } from './SwatchCircle';
 interface OrderConfirmationModalProps {
   order: Order | null;
   whatsappUrl: string;
+  fullMessage?: string;
+  isCompact?: boolean;
+  onRestoreCart?: () => void;
   onClose: () => void;
 }
 
 export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
   order,
   whatsappUrl,
+  fullMessage,
+  isCompact = false,
+  onRestoreCart,
   onClose,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [restored, setRestored] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setRestored(false);
+  }, [order?.id]);
 
   useEffect(() => {
     return () => {
@@ -44,8 +55,9 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
 
   if (!order) return null;
 
-  const handleCopyMessage = async () => {
-    const text = buildWhatsAppMessage(
+  const getFullOrderText = () =>
+    fullMessage ||
+    buildWhatsAppMessage(
       order.id,
       order.customer,
       order.items,
@@ -53,6 +65,9 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
       order.shippingCost,
       order.total
     );
+
+  const handleCopyMessage = async () => {
+    const text = getFullOrderText();
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
@@ -76,6 +91,23 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
       }, 2500);
     } catch {
       // Clipboard blocked in restricted browser contexts; user still has direct WhatsApp link
+    }
+  };
+
+  const canWebShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+  const handleShareMessage = async () => {
+    if (!canWebShare) {
+      await handleCopyMessage();
+      return;
+    }
+    try {
+      await navigator.share({
+        title: `Pedido Dulzara #${order.id}`,
+        text: getFullOrderText(),
+      });
+    } catch {
+      // Cancelled by user or unsupported context
     }
   };
 
@@ -127,13 +159,18 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
                 Confirmación por WhatsApp
               </span>
               <span className="text-[10px] uppercase font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-md">
-                Paso Requerido
+                Ref #{order.id}
               </span>
             </div>
             <p className="text-xs text-emerald-800">
               Toca el botón verde a continuación para abrir WhatsApp y enviar tu mensaje con el resumen ya redactado:
             </p>
-            <div className="flex flex-col sm:flex-row gap-2.5 pt-1.5">
+            {isCompact && (
+              <p className="text-[11px] text-emerald-900/90 bg-white/80 border border-emerald-200 rounded-xl px-3 py-2">
+                Como tu pedido tiene muchos productos, el enlace directo lleva un resumen compacto para evitar recortes en WhatsApp. Puedes usar <strong>Copiar detalle completo</strong> si deseas pegar toda la lista en el chat.
+              </p>
+            )}
+            <div className="flex flex-col sm:flex-row gap-2 pt-1.5">
               <a
                 href={whatsappUrl}
                 target="_blank"
@@ -146,11 +183,22 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
               <button
                 type="button"
                 onClick={handleCopyMessage}
-                className="py-3 px-4 bg-white border border-emerald-300 text-emerald-900 text-xs font-semibold rounded-full hover:bg-emerald-50 transition-colors flex items-center justify-center gap-1.5 shrink-0"
+                className="py-3 px-4 bg-white border border-emerald-300 text-emerald-900 text-xs font-semibold rounded-full hover:bg-emerald-50 transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
               >
                 {copied ? <Check className="w-4 h-4 text-emerald-700" /> : <Copy className="w-4 h-4 text-emerald-700" />}
-                <span>{copied ? '¡Copiado!' : 'Copiar Mensaje'}</span>
+                <span>{copied ? '¡Copiado!' : isCompact ? 'Copiar detalle completo' : 'Copiar Mensaje'}</span>
               </button>
+              {isCompact && canWebShare && (
+                <button
+                  type="button"
+                  onClick={handleShareMessage}
+                  className="py-3 px-3.5 bg-white border border-emerald-300 text-emerald-900 text-xs font-semibold rounded-full hover:bg-emerald-50 transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                  aria-label="Compartir pedido completo"
+                >
+                  <Share2 className="w-4 h-4 text-emerald-700" />
+                  <span className="sm:hidden">Compartir</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -188,7 +236,7 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
           <div className="space-y-2">
             <h4 className="font-semibold text-[#382A30] text-[11px] uppercase tracking-wider flex items-center gap-1.5">
               <Package className="w-3.5 h-3.5 text-[#B9788B]" />
-              Resumen de compra:
+              Resumen de compra ({order.items.length}):
             </h4>
             <div className="divide-y divide-[#F7E5E9] border border-[#F7E5E9] rounded-xl overflow-hidden bg-[#FFFDF9]">
               {order.items.map((it) => (
@@ -244,7 +292,7 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-[#F7E5E9] bg-[#FFFDF9] shrink-0">
+        <div className="p-4 border-t border-[#F7E5E9] bg-[#FFFDF9] shrink-0 space-y-2">
           <button
             type="button"
             onClick={onClose}
@@ -253,6 +301,24 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
             <span>Volver a la tienda</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
+          {onRestoreCart && (
+            <button
+              type="button"
+              disabled={restored}
+              onClick={() => {
+                onRestoreCart();
+                setRestored(true);
+              }}
+              className="w-full py-2 px-3 text-[11px] font-medium text-[#B9788B] hover:text-[#96596B] transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>
+                {restored
+                  ? 'Productos restaurados en tu bolsa'
+                  : '¿Necesitas editar tu pedido? Restaurar productos en mi bolsa'}
+              </span>
+            </button>
+          )}
         </div>
 
       </div>

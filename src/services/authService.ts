@@ -1,13 +1,4 @@
-import {
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  sendEmailVerification,
-  signOut,
-  onAuthStateChanged,
-  User,
-} from 'firebase/auth';
-import { auth, db } from '../lib/firebase';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import type { User } from 'firebase/auth';
 
 export interface AdminUser {
   uid: string;
@@ -25,6 +16,8 @@ export const AUTHORIZED_ADMIN_EMAILS = [
   'dulzara.bq@gmail.com',
   'rosalessanjuancristian@gmail.com',
 ];
+
+const ADMIN_SESSION_HINT_KEY = 'dulzara_admin_session_hint';
 
 function isSuperAdminEmail(email: string): boolean {
   const lower = email.toLowerCase();
@@ -49,29 +42,96 @@ function buildAdminUser(
   };
 }
 
+function readAdminSessionHint(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(ADMIN_SESSION_HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeAdminSessionHint(active: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (active) {
+      window.localStorage.setItem(ADMIN_SESSION_HINT_KEY, '1');
+    } else {
+      window.localStorage.removeItem(ADMIN_SESSION_HINT_KEY);
+    }
+  } catch {
+    // Blocked storage — admin session still works in memory
+  }
+}
+
+interface FirebaseAuthDeps {
+  auth: import('firebase/auth').Auth;
+  db: import('firebase/firestore').Firestore;
+  authMod: typeof import('firebase/auth');
+  firestoreMod: typeof import('firebase/firestore');
+}
+
 class AuthService {
   private currentUser: AdminUser | null = null;
+  private rawFirebaseUser: User | null = null;
   private listeners: ((user: AdminUser | null) => void)[] = [];
+  private depsPromise: Promise<FirebaseAuthDeps> | null = null;
+  private listenerAttached = false;
 
   constructor() {
-    onAuthStateChanged(auth, async (user: User | null) => {
-      if (user && user.email) {
-        const isAdmin = await this.checkIsAdmin(user);
-        if (isAdmin) {
-          this.currentUser = buildAdminUser(
-            user.uid,
-            user.email,
-            user.displayName,
-            isSuperAdminEmail(user.email)
-          );
+    // Public shoppers NEVER download the Firebase Auth/Firestore SDK (~648 kB).
+    // Only returning admins (marked via a non-sensitive boolean hint) auto-hydrate Firebase Auth on page load.
+    if (readAdminSessionHint()) {
+      void this.ensureAuthListener();
+    }
+  }
+
+  private async loadFirebaseDeps(): Promise<FirebaseAuthDeps> {
+    if (!this.depsPromise) {
+      this.depsPromise = Promise.all([
+        import('../lib/firebase'),
+        import('firebase/auth'),
+        import('firebase/firestore'),
+      ]).then(([firebaseLib, authMod, firestoreMod]) => ({
+        auth: firebaseLib.auth,
+        db: firebaseLib.db,
+        authMod,
+        firestoreMod,
+      }));
+    }
+    return this.depsPromise;
+  }
+
+  async ensureAuthListener(): Promise<void> {
+    if (this.listenerAttached) return;
+    this.listenerAttached = true;
+
+    try {
+      const { auth, authMod } = await this.loadFirebaseDeps();
+      authMod.onAuthStateChanged(auth, async (user: User | null) => {
+        this.rawFirebaseUser = user;
+        if (user && user.email) {
+          const isAdmin = await this.checkIsAdmin(user);
+          if (isAdmin) {
+            this.currentUser = buildAdminUser(
+              user.uid,
+              user.email,
+              user.displayName,
+              isSuperAdminEmail(user.email)
+            );
+            writeAdminSessionHint(true);
+          } else {
+            this.currentUser = null;
+          }
         } else {
           this.currentUser = null;
+          writeAdminSessionHint(false);
         }
-      } else {
-        this.currentUser = null;
-      }
-      this.notifyListeners();
-    });
+        this.notifyListeners();
+      });
+    } catch {
+      this.listenerAttached = false;
+    }
   }
 
   private notifyListeners() {
@@ -89,10 +149,23 @@ class AuthService {
   }
 
   getCurrentUser(): AdminUser | null {
-    if (!auth.currentUser) {
+    if (!this.rawFirebaseUser) {
       return null;
     }
     return this.currentUser;
+  }
+
+  getRawFirebaseUser(): User | null {
+    return this.rawFirebaseUser;
+  }
+
+  async getIdToken(forceRefresh = false): Promise<string | null> {
+    if (!this.rawFirebaseUser) return null;
+    try {
+      return await this.rawFirebaseUser.getIdToken(forceRefresh);
+    } catch {
+      return null;
+    }
   }
 
   async checkIsAdmin(user: User): Promise<boolean> {
@@ -101,7 +174,8 @@ class AuthService {
       return true;
     }
     try {
-      const adminDoc = await getDoc(doc(db, 'admins', user.uid));
+      const { db, firestoreMod } = await this.loadFirebaseDeps();
+      const adminDoc = await firestoreMod.getDoc(firestoreMod.doc(db, 'admins', user.uid));
       return adminDoc.exists();
     } catch {
       return false;
@@ -112,8 +186,9 @@ class AuthService {
     if (!isSuper || !user.email || !user.emailVerified) return;
     const now = new Date().toISOString();
     try {
-      await setDoc(
-        doc(db, 'admins', user.uid),
+      const { db, firestoreMod } = await this.loadFirebaseDeps();
+      await firestoreMod.setDoc(
+        firestoreMod.doc(db, 'admins', user.uid),
         {
           email: user.email,
           role: 'superadmin',
@@ -129,8 +204,7 @@ class AuthService {
 
   /**
    * Email and Password Sign In strictly backed by Firebase Authentication.
-   * Supports one-time Firebase email verification so email/password admin accounts
-   * receive full verified Firestore write permissions without bypassing security rules.
+   * Dynamically loads Firebase SDK only when an admin actually signs in.
    */
   async loginWithEmail(email: string, pass: string): Promise<EmailLoginResult> {
     const cleanEmail = email.trim();
@@ -138,10 +212,13 @@ class AuthService {
       throw new Error('Ingresa tu correo electrónico y contraseña.');
     }
 
+    await this.ensureAuthListener();
+    const { auth, authMod } = await this.loadFirebaseDeps();
+
     try {
       let userCredential;
       try {
-        userCredential = await signInWithEmailAndPassword(auth, cleanEmail, pass);
+        userCredential = await authMod.signInWithEmailAndPassword(auth, cleanEmail, pass);
       } catch (signInErr: unknown) {
         const signInCode = (signInErr as { code?: string })?.code;
         const canAutoRegister =
@@ -152,7 +229,7 @@ class AuthService {
 
         if (canAutoRegister) {
           try {
-            userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
+            userCredential = await authMod.createUserWithEmailAndPassword(auth, cleanEmail, pass);
           } catch (createErr: unknown) {
             const createCode = (createErr as { code?: string })?.code;
             if (createCode === 'auth/email-already-in-use') {
@@ -169,9 +246,11 @@ class AuthService {
       }
 
       const user = userCredential.user;
+      this.rawFirebaseUser = user;
 
       if (!user.email) {
-        await signOut(auth);
+        await authMod.signOut(auth);
+        this.rawFirebaseUser = null;
         throw new Error('La cuenta no contiene un correo válido.');
       }
 
@@ -181,6 +260,7 @@ class AuthService {
         await this.ensureAdminDocument(user, isSuper);
         const adminUser = buildAdminUser(user.uid, user.email, user.displayName, isSuper);
         this.currentUser = adminUser;
+        writeAdminSessionHint(true);
         this.notifyListeners();
         return { status: 'authenticated', user: adminUser };
       }
@@ -188,10 +268,9 @@ class AuthService {
       if (isSuperAdminEmail(user.email) && !user.emailVerified) {
         let verificationEmailSent = false;
         try {
-          await sendEmailVerification(user);
+          await authMod.sendEmailVerification(user);
           verificationEmailSent = true;
         } catch {
-          // If Firebase rate-limits repeated emails, still show the verification step cleanly
           verificationEmailSent = false;
         }
         return {
@@ -201,7 +280,8 @@ class AuthService {
         };
       }
 
-      await signOut(auth);
+      await authMod.signOut(auth);
+      this.rawFirebaseUser = null;
       throw new Error('Este correo no tiene permisos de administrador en Dulzara.');
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
@@ -243,12 +323,13 @@ class AuthService {
    * Re-sends the Firebase email verification link to the currently signed-in admin account.
    */
   async resendVerificationEmail(): Promise<void> {
+    const { auth, authMod } = await this.loadFirebaseDeps();
     const user = auth.currentUser;
     if (!user) {
       throw new Error('Vuelve a ingresar tu correo y contraseña para enviar el enlace.');
     }
     try {
-      await sendEmailVerification(user);
+      await authMod.sendEmailVerification(user);
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
       if (code === 'auth/too-many-requests') {
@@ -265,6 +346,7 @@ class AuthService {
    * the verification link, immediately unlocking Firestore admin permissions.
    */
   async confirmEmailVerification(): Promise<AdminUser> {
+    const { auth } = await this.loadFirebaseDeps();
     const user = auth.currentUser;
     if (!user || !user.email) {
       throw new Error('La sesión expiró. Ingresa nuevamente tu correo y contraseña.');
@@ -272,6 +354,7 @@ class AuthService {
 
     await user.reload();
     await user.getIdToken(true);
+    this.rawFirebaseUser = user;
 
     const isAdmin = await this.checkIsAdmin(user);
     if (!isAdmin) {
@@ -284,17 +367,23 @@ class AuthService {
     await this.ensureAdminDocument(user, isSuper);
     const adminUser = buildAdminUser(user.uid, user.email, user.displayName, isSuper);
     this.currentUser = adminUser;
+    writeAdminSessionHint(true);
     this.notifyListeners();
     return adminUser;
   }
 
   async logout(): Promise<void> {
     try {
-      await signOut(auth);
+      if (this.depsPromise) {
+        const { auth, authMod } = await this.loadFirebaseDeps();
+        await authMod.signOut(auth);
+      }
     } catch {
       // Ignored
     }
+    this.rawFirebaseUser = null;
     this.currentUser = null;
+    writeAdminSessionHint(false);
     this.notifyListeners();
   }
 }

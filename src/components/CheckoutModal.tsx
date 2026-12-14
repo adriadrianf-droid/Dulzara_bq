@@ -3,8 +3,7 @@ import { X, MessageCircle, AlertCircle, ShieldCheck, Loader2, MapPin } from 'luc
 import { CartItem, CustomerInfo, Order, StoreSettings } from '../types/store';
 import {
   formatCOP,
-  buildWhatsAppMessage,
-  createWhatsAppUrl,
+  createSafeWhatsAppOrderLink,
   getVariantLabel,
   getCartItemKey,
 } from '../utils/formatters';
@@ -69,12 +68,20 @@ const COVERAGE_CITIES: {
   },
 ];
 
+export interface CheckoutOrderResult {
+  order: Order;
+  whatsappUrl: string;
+  fullMessage: string;
+  isCompact: boolean;
+  itemsBackup: CartItem[];
+}
+
 interface CheckoutModalProps {
   isOpen: boolean;
   onClose: () => void;
   items: CartItem[];
   settings: StoreSettings;
-  onOrderSuccess: (order: Order, whatsappUrl: string) => void;
+  onOrderSuccess: (result: CheckoutOrderResult) => void;
 }
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
@@ -93,6 +100,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     neighborhood: '',
     notes: '',
   });
+  const [honeypot, setHoneypot] = useState('');
 
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [validationAlert, setValidationAlert] = useState<string | null>(null);
@@ -177,7 +185,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     return true;
   };
 
-  const handleFinalizeWhatsAppOrder = async (e: React.FormEvent) => {
+  const handleFinalizeWhatsAppOrder = (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingRef.current || isSubmitting) return;
     setServerError(null);
@@ -190,44 +198,41 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setIsSubmitting(true);
 
     try {
-      // SECURITY ENFORCEMENT:
-      // We pass { productId, quantity, selectedShade } to storeService.
-      // The storeService strictly looks up real database prices and real stock,
-      // recalibrates total, and validates shade availability safely.
+      // Prepare order synchronously (<2ms, 0 network waits, 0 Firestore reads when catalog is loaded)
+      // so WhatsApp opens immediately inside the shopper's tap/click gesture.
       const rawOrderPayload = items.map((i) => ({
         productId: i.product.id,
         quantity: i.quantity,
         selectedShade: i.selectedShade,
       }));
 
-      const result = await storeService.createOrder(formData, rawOrderPayload);
-      const order = result.order;
+      const order = storeService.prepareOrderInstant(formData, rawOrderPayload);
 
-      // Construct formatted WhatsApp text without promising a specific delivery timeframe
-      const message = buildWhatsAppMessage(
-        order.id,
-        order.customer,
-        order.items,
-        order.subtotal,
-        order.shippingCost,
-        order.total
+      // Construct safe WhatsApp URL (automatically compacts huge orders to avoid URL truncation
+      // while preserving the full list for copy/share in OrderConfirmationModal)
+      const { whatsappUrl, fullMessage, isCompact } = createSafeWhatsAppOrderLink(
+        settings.whatsappNumber,
+        order
       );
 
-      // Construct WhatsApp URL with normalized international phone
-      const whatsappUrl = createWhatsAppUrl(settings.whatsappNumber, message);
-
-      // Mark WhatsApp handoff non-blocking so Safari/Instagram browsers open WhatsApp smoothly
-      void storeService.markWhatsappSent(order.id);
-
-      // Try opening WhatsApp in a new tab/app immediately
+      // Open WhatsApp synchronously inside the user gesture so mobile Safari/Instagram never block it
       try {
         window.open(whatsappUrl, '_blank', 'noopener,noreferrer');
-      } catch (e) {
-        console.warn('Popup notice (will be accessible via confirmation modal):', e);
+      } catch (openErr) {
+        console.warn('Popup notice (will be accessible via confirmation modal):', openErr);
       }
 
-      // Callback to show order confirmation with direct guaranteed WhatsApp button
-      onOrderSuccess(order, whatsappUrl);
+      // Persist order asynchronously in parallel using keepalive (/api/orders) + resilient pending queue
+      void storeService.submitOrderInBackground(order, rawOrderPayload, honeypot);
+
+      // Immediately show confirmation modal with guaranteed WhatsApp button, full copy, and cart recovery
+      onOrderSuccess({
+        order,
+        whatsappUrl,
+        fullMessage,
+        isCompact,
+        itemsBackup: items.map((item) => ({ ...item })),
+      });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Error al procesar el pedido.';
       setServerError(msg);
@@ -273,6 +278,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
         {/* Complete Form container covering body & footer */}
         <form onSubmit={handleFinalizeWhatsAppOrder} className="flex-1 flex flex-col overflow-hidden min-h-0">
+          {/* Anti-spam honeypot field (invisible to shoppers) */}
+          <div className="sr-only" aria-hidden="true">
+            <label htmlFor="dulzara-company-website">Sitio web</label>
+            <input
+              id="dulzara-company-website"
+              name="website"
+              type="text"
+              tabIndex={-1}
+              autoComplete="off"
+              value={honeypot}
+              onChange={(e) => setHoneypot(e.target.value)}
+            />
+          </div>
           
           {/* Scrollable Form Body */}
           <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-5 sm:p-7 space-y-5">

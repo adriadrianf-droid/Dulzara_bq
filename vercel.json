@@ -37,6 +37,19 @@
       ]
     },
     {
+      "source": "/catalog-backup.json",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400"
+        },
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
       "source": "/api/(.*)",
       "headers": [
         {
@@ -190,7 +203,7 @@
       "destination": "/index.html"
     },
     {
-      "source": "/((?!api/|assets/|favicon|apple-touch-icon|robots\\.txt|sitemap\\.xml|site\\.webmanifest).*)",
+      "source": "/((?!api/|assets/|catalog-backup\\.json|favicon|apple-touch-icon|robots\\.txt|sitemap\\.xml|site\\.webmanifest).*)",
       "destination": "/index.html"
     }
   ]

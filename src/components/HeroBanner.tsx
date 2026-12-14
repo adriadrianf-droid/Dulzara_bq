@@ -218,6 +218,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                   src={imageUrl}
                   alt="Dulzara Belleza y Cuidado Personal"
                   priority={true}
+                  sizePreset="hero"
                   className="w-full h-48 sm:h-72 md:h-[320px] lg:h-[390px] xl:h-[410px] object-cover object-center transition-transform duration-700 ease-out group-hover:scale-102"
                 />
 

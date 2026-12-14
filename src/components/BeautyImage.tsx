@@ -1,5 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Sparkles, Heart, Droplets, Eye, Package } from 'lucide-react';
+import {
+  getResponsiveCloudinaryImage,
+  type CloudinaryImagePreset,
+} from '../utils/imageStorage';
 
 interface BeautyImageProps {
   src: string;
@@ -7,6 +11,7 @@ interface BeautyImageProps {
   className?: string;
   category?: string;
   priority?: boolean;
+  sizePreset?: CloudinaryImagePreset;
 }
 
 export const BeautyImage: React.FC<BeautyImageProps> = React.memo(({
@@ -15,6 +20,7 @@ export const BeautyImage: React.FC<BeautyImageProps> = React.memo(({
   className = '',
   category,
   priority = false,
+  sizePreset = 'card',
 }) => {
   const [hasError, setHasError] = useState(false);
 
@@ -47,7 +53,11 @@ export const BeautyImage: React.FC<BeautyImageProps> = React.memo(({
   };
 
   const cleanSrc = typeof src === 'string' ? src.trim() : '';
-  const showFallback = hasError || !cleanSrc;
+  const responsive = useMemo(
+    () => getResponsiveCloudinaryImage(cleanSrc, sizePreset),
+    [cleanSrc, sizePreset]
+  );
+  const showFallback = hasError || !responsive.src;
 
   return (
     <div className={`relative overflow-hidden bg-[#F7E5E9]/40 flex items-center justify-center ${className}`}>
@@ -71,8 +81,10 @@ export const BeautyImage: React.FC<BeautyImageProps> = React.memo(({
       {/* Actual Image: loads immediately without text flash or artificial opacity hiding */}
       {!showFallback && (
         <img
-          key={cleanSrc}
-          src={cleanSrc}
+          key={responsive.src}
+          src={responsive.src}
+          srcSet={responsive.srcSet}
+          sizes={responsive.sizes}
           alt={alt}
           referrerPolicy="no-referrer"
           loading={priority ? 'eager' : 'lazy'}

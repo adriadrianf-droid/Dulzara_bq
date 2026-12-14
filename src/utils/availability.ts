@@ -8,8 +8,8 @@ import {
   SupplierAvailabilityStatus,
 } from '../types/store';
 
-/** Maximum quantity per line item when an item is available without counted physical stock */
-export const MAX_NON_PHYSICAL_ORDER_QTY = 10;
+/** Generous per-line quantity allowance when an item is available without counted physical stock */
+export const MAX_NON_PHYSICAL_ORDER_QTY = 999;
 
 /**
  * Returns whether a specific shade/variant is purchasable on the public storefront.

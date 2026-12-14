@@ -61,13 +61,24 @@ import {
   CatalogPaginationFooter,
   useProgressivePagination,
 } from './components/CatalogPaginationFooter';
-import { ProductDetailModal } from './components/ProductDetailModal';
-import { CartDrawer } from './components/CartDrawer';
-import { CheckoutModal } from './components/CheckoutModal';
-import { OrderConfirmationModal } from './components/OrderConfirmationModal';
 import { Footer } from './components/Footer';
+import type { CheckoutOrderResult } from './components/CheckoutModal';
 
-// Lazy load standalone route views & admin modules to keep initial mobile JS bundle lean
+// Lazy load modals, standalone route views & admin modules to keep initial mobile JS bundle lean
+const ProductDetailModal = lazy(() =>
+  import('./components/ProductDetailModal').then((m) => ({ default: m.ProductDetailModal }))
+);
+const CartDrawer = lazy(() =>
+  import('./components/CartDrawer').then((m) => ({ default: m.CartDrawer }))
+);
+const CheckoutModal = lazy(() =>
+  import('./components/CheckoutModal').then((m) => ({ default: m.CheckoutModal }))
+);
+const OrderConfirmationModal = lazy(() =>
+  import('./components/OrderConfirmationModal').then((m) => ({
+    default: m.OrderConfirmationModal,
+  }))
+);
 const BrandsView = lazy(() =>
   import('./components/BrandsView').then((m) => ({ default: m.BrandsView }))
 );
@@ -125,6 +136,7 @@ export default function App() {
     storeService.getHasLoadedBrands()
   );
   const [orders, setOrders] = useState<Order[]>([]);
+  const [ordersSyncMeta, setOrdersSyncMeta] = useState(() => storeService.getOrdersSyncMeta());
   const [inventoryMap, setInventoryMap] = useState<Record<string, ProductInventoryRecord>>(() =>
     storeService.getInventoryMap()
   );
@@ -244,10 +256,7 @@ export default function App() {
   } | null>(null);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
-  const [completedOrder, setCompletedOrder] = useState<{
-    order: Order;
-    whatsappUrl: string;
-  } | null>(null);
+  const [completedOrder, setCompletedOrder] = useState<CheckoutOrderResult | null>(null);
 
   // Admin View State
   const [adminUser, setAdminUser] = useState<AdminUser | null>(authService.getCurrentUser());
@@ -612,6 +621,7 @@ export default function App() {
 
     const unsubscribeOrders = storeService.onOrdersChange((updated) => {
       setOrders(updated);
+      setOrdersSyncMeta(storeService.getOrdersSyncMeta());
     });
 
     const unsubscribeInventory = storeService.onInventoryChange((updatedInventory) => {
@@ -818,6 +828,7 @@ export default function App() {
     setCategories(storeService.getCategories());
     setHasLoadedBrands(storeService.getHasLoadedBrands());
     setOrders(storeService.getOrders());
+    setOrdersSyncMeta(storeService.getOrdersSyncMeta());
     setInventoryMap(storeService.getInventoryMap());
     setSettings(storeService.getSettings());
   };
@@ -1186,11 +1197,19 @@ export default function App() {
     }
   };
 
-  const handleOrderSuccess = (order: Order, whatsappUrl: string) => {
+  const handleOrderSuccess = (result: CheckoutOrderResult) => {
     handleClearCart();
     setIsCheckoutOpen(false);
-    setCompletedOrder({ order, whatsappUrl });
+    setCompletedOrder(result);
     loadData();
+  };
+
+  const handleRestoreCompletedCart = () => {
+    if (!completedOrder?.itemsBackup?.length) return;
+    setCartItems(completedOrder.itemsBackup);
+    setCompletedOrder(null);
+    setIsCartOpen(true);
+    showToast('Productos restaurados en tu bolsa ✦');
   };
 
   // Search submission navigates to /catalogo?q=... so search results live on the dedicated catalog view
@@ -1236,11 +1255,25 @@ export default function App() {
           brands={brands}
           categories={categories}
           orders={orders}
+          hasLoadedOrders={ordersSyncMeta.hasLoaded}
+          ordersSyncMeta={ordersSyncMeta}
           inventoryMap={inventoryMap}
           settings={settings}
           onRefreshData={loadData}
-          onSyncFromCloud={async () => {
-            await storeService.syncAdminData(true);
+          onSyncTab={async (tab) => {
+            await storeService.syncAdminTab(tab);
+            loadData();
+          }}
+          onLoadOrdersOnly={async () => {
+            await storeService.loadAdminOrders({ forceRefresh: true });
+            loadData();
+          }}
+          onFullResyncOrders={async () => {
+            await storeService.loadAdminOrders({ forceRefresh: true, fullResync: true });
+            loadData();
+          }}
+          onHideOrders={() => {
+            storeService.hideAdminOrders();
             loadData();
           }}
         />
@@ -1975,39 +2008,60 @@ export default function App() {
       />
 
       {/* Optional Desktop Quick-View Modal (does not overwrite standalone URLs) */}
-      <ProductDetailModal
-        product={quickViewProduct}
-        brand={quickViewProductBrand}
-        onNavigateBrand={handleNavigateBrand}
-        onOpenFullPage={handleOpenProductPage}
-        onClose={() => setQuickViewProduct(null)}
-        onAddToCart={handleAddToCart}
-        whatsappNumber={settings.whatsappNumber}
-      />
+      {quickViewProduct && (
+        <Suspense fallback={null}>
+          <ProductDetailModal
+            product={quickViewProduct}
+            brand={quickViewProductBrand}
+            onNavigateBrand={handleNavigateBrand}
+            onOpenFullPage={handleOpenProductPage}
+            onClose={() => setQuickViewProduct(null)}
+            onAddToCart={handleAddToCart}
+            whatsappNumber={settings.whatsappNumber}
+          />
+        </Suspense>
+      )}
 
-      <CartDrawer
-        isOpen={isCartOpen}
-        onClose={() => setIsCartOpen(false)}
-        items={cartItems}
-        onUpdateQuantity={handleUpdateQuantity}
-        onRemoveItem={handleRemoveFromCart}
-        onProceedToCheckout={() => setIsCheckoutOpen(true)}
-        freeShippingThreshold={settings.freeShippingThreshold}
-      />
+      {isCartOpen && (
+        <Suspense fallback={null}>
+          <CartDrawer
+            isOpen={isCartOpen}
+            onClose={() => setIsCartOpen(false)}
+            items={cartItems}
+            onUpdateQuantity={handleUpdateQuantity}
+            onRemoveItem={handleRemoveFromCart}
+            onProceedToCheckout={() => setIsCheckoutOpen(true)}
+            freeShippingThreshold={settings.freeShippingThreshold}
+          />
+        </Suspense>
+      )}
 
-      <CheckoutModal
-        isOpen={isCheckoutOpen}
-        onClose={() => setIsCheckoutOpen(false)}
-        items={cartItems}
-        settings={settings}
-        onOrderSuccess={handleOrderSuccess}
-      />
+      {isCheckoutOpen && (
+        <Suspense fallback={null}>
+          <CheckoutModal
+            isOpen={isCheckoutOpen}
+            onClose={() => setIsCheckoutOpen(false)}
+            items={cartItems}
+            settings={settings}
+            onOrderSuccess={handleOrderSuccess}
+          />
+        </Suspense>
+      )}
 
-      <OrderConfirmationModal
-        order={completedOrder ? completedOrder.order : null}
-        whatsappUrl={completedOrder ? completedOrder.whatsappUrl : ''}
-        onClose={() => setCompletedOrder(null)}
-      />
+      {completedOrder && (
+        <Suspense fallback={null}>
+          <OrderConfirmationModal
+            order={completedOrder.order}
+            whatsappUrl={completedOrder.whatsappUrl}
+            fullMessage={completedOrder.fullMessage}
+            isCompact={completedOrder.isCompact}
+            onRestoreCart={
+              completedOrder.itemsBackup.length > 0 ? handleRestoreCompletedCart : undefined
+            }
+            onClose={() => setCompletedOrder(null)}
+          />
+        </Suspense>
+      )}
 
       {isAdminLoginOpen && (
         <Suspense fallback={null}>
