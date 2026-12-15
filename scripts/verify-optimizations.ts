@@ -3736,6 +3736,249 @@ async function run() {
     }
   );
 
+  // =========================================================================
+  // TEST 33: Exact canonical checksum agreement between /api/catalog and sync-catalog-backup.yml
+  // =========================================================================
+  await test(
+    '33. Coincidencia exacta de checksum canónico entre api/catalog y sync-catalog-backup.yml (reordenamiento de claves, galería vacía, Base64, sentinel y fallo visible ante alteración)',
+    async () => {
+      const http = await import('node:http');
+      const { spawn } = await import('node:child_process');
+      const os = await import('node:os');
+
+      resetAll();
+      resetServerCatalogCacheForTesting();
+      const origFetch = globalThis.fetch;
+      const origDateNow = Date.now;
+
+      const yml = fs.readFileSync(
+        path.resolve(process.cwd(), '.github/workflows/sync-catalog-backup.yml'),
+        'utf8'
+      );
+      const match = yml.match(/node -e '([\s\S]*?)\n          '/);
+      assert.ok(match && match[1], 'Debe extraer el script inline de sync-catalog-backup.yml');
+      const workflowScript = match[1];
+
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dulzara-checksum-t33-'));
+      fs.mkdirSync(path.join(tmpDir, 'public'), { recursive: true });
+      const initialBackup = JSON.stringify({
+        schemaVersion: 2,
+        version: 1700000000000,
+        generatedAt: '2023-11-14T22:13:20.000Z',
+        source: 'firestore',
+        checksum: '0'.repeat(64),
+        counts: { products: 1, brands: 0, categories: 0 },
+        products: [{ id: 'old-prod', name: 'Viejo', price: 10000 }],
+        brands: [],
+        categories: [],
+        settings: null,
+      });
+      const backupFile = path.join(tmpDir, 'public', 'catalog-backup.json');
+      fs.writeFileSync(backupFile, initialBackup, 'utf8');
+
+      let settingsCallCount = 0;
+      let virtualNow = 1798000000000;
+      const fixedCatalogVersion = virtualNow + 5000;
+      const fixedCatalogIso = new Date(fixedCatalogVersion).toISOString();
+      Date.now = () => virtualNow;
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/settings/store')) {
+          settingsCallCount += 1;
+          // Return settings keys in DIFFERENT order on call 1 vs call 2 (reproducing Firestore REST behavior!)
+          const fields =
+            settingsCallCount === 1
+              ? {
+                  brandName: { stringValue: 'DULZARA' },
+                  catalogVersion: { integerValue: String(fixedCatalogVersion) },
+                  catalogUpdatedAt: { stringValue: fixedCatalogIso },
+                  freeShippingThreshold: { integerValue: '80000' },
+                }
+              : {
+                  freeShippingThreshold: { integerValue: '80000' },
+                  catalogUpdatedAt: { stringValue: fixedCatalogIso },
+                  brandName: { stringValue: 'DULZARA' },
+                  catalogVersion: { integerValue: String(fixedCatalogVersion) },
+                  heroBadgeText: { stringValue: 'Actualizado sin cambiar versionStamp' },
+                };
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              name: 'projects/p/databases/d/documents/settings/store',
+              updateTime: '2026-12-15T18:00:00Z',
+              fields,
+            }),
+          } as unknown as Response;
+        }
+        if (url.includes(':runQuery')) {
+          const body = JSON.parse(String(init?.body || '{}')) as {
+            structuredQuery?: { from?: Array<{ collectionId?: string }> };
+          };
+          const col = body.structuredQuery?.from?.[0]?.collectionId;
+          if (col === 'products') {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => [
+                {
+                  document: {
+                    name: 'projects/p/databases/d/documents/products/prod-cs-1',
+                    fields: {
+                      name: { stringValue: 'Rubor Canónico' },
+                      id: { stringValue: 'prod-cs-1' },
+                      price: { integerValue: '32000' },
+                      stock: { integerValue: '4' },
+                      // Edge cases that previously broke checksum agreement:
+                      // 1) Empty galleryImages array
+                      // 2) Base64 image on product & shade
+                      galleryImages: { arrayValue: { values: [] } },
+                      imageUrl: { stringValue: 'data:image/png;base64,AAAA' },
+                      shades: {
+                        arrayValue: {
+                          values: [
+                            {
+                              mapValue: {
+                                fields: {
+                                  id: { stringValue: 'sh-1' },
+                                  name: { stringValue: 'Rosa' },
+                                  imageUrl: { stringValue: 'data:image/jpeg;base64,BBBB' },
+                                  stock: { integerValue: '4' },
+                                },
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  },
+                },
+              ],
+            } as unknown as Response;
+          }
+          if (col === 'brands') {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => [
+                {
+                  document: {
+                    name: 'projects/p/databases/d/documents/brands/br-1',
+                    fields: { id: { stringValue: 'br-1' }, name: { stringValue: 'Ani-K' } },
+                  },
+                },
+              ],
+            } as unknown as Response;
+          }
+          return { ok: true, status: 200, json: async () => [] } as unknown as Response;
+        }
+        throw new Error(`Unexpected URL in Test 33: ${url}`);
+      }) as typeof fetch;
+
+      let servedBody = '';
+      const server = http.createServer((_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(servedBody);
+      });
+
+      const runWorkflow = (port: number) =>
+        new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+          const patched = workflowScript.replace(
+            'https://dulzara.vercel.app/api/catalog',
+            `http://127.0.0.1:${port}/api/catalog`
+          );
+          const child = spawn(process.execPath, ['-e', patched], { cwd: tmpDir });
+          let stdout = '';
+          let stderr = '';
+          child.stdout.on('data', (d) => (stdout += String(d)));
+          child.stderr.on('data', (d) => (stderr += String(d)));
+          child.on('close', (status) => resolve({ status, stdout, stderr }));
+        });
+
+      try {
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+        const port = (server.address() as { port: number }).port;
+
+        // 33a: Fresh Firestore catalog response from real api/catalog handler
+        const res1 = createMockApiRes();
+        await catalogHandler({ method: 'GET', headers: {} }, res1.res);
+        assert.equal(res1.getStatus(), 200);
+        const payload1 = res1.getBody();
+        assert.equal(payload1.ok, true);
+        assert.equal(payload1.source, 'firestore');
+        servedBody = JSON.stringify(payload1);
+
+        const wf1 = await runWorkflow(port);
+        assert.equal(
+          wf1.status,
+          0,
+          `sync-catalog-backup debe aprobar respuesta válida (stderr: ${wf1.stderr}, stdout: ${wf1.stdout})`
+        );
+        const saved1 = JSON.parse(fs.readFileSync(backupFile, 'utf8'));
+        assert.equal(saved1.checksum, payload1.checksum);
+        assert.equal(saved1.products.length, 1);
+        assert.equal(saved1.products[0].galleryImages, undefined, 'galleryImages vacío debe omitirse canónicamente');
+        assert.equal(saved1.products[0].imageUrl, undefined, 'Base64 debe eliminarse en respaldo');
+
+        // 33b: Re-run after 5-minute sentinel refresh with scrambled Firestore settings key order & updated setting
+        virtualNow += 6 * 60 * 1000;
+        const res2 = createMockApiRes();
+        await catalogHandler({ method: 'GET', headers: {} }, res2.res);
+        assert.equal(res2.getStatus(), 200);
+        const payload2 = res2.getBody();
+        assert.equal(payload2.source, 'memory-cache');
+        assert.notEqual(
+          payload2.checksum,
+          payload1.checksum,
+          'Cuando cambia settings en sentinel refresh, el checksum devuelto DEBE actualizarse'
+        );
+        servedBody = JSON.stringify(payload2);
+
+        const wf2 = await runWorkflow(port);
+        assert.equal(
+          wf2.status,
+          0,
+          `Tras sentinel refresh con claves reordenadas el checksum debe coincidir (stderr: ${wf2.stderr})`
+        );
+        const savedAfterSentinel = fs.readFileSync(backupFile, 'utf8');
+        assert.equal(JSON.parse(savedAfterSentinel).checksum, payload2.checksum);
+
+        // 33c: Tampered payload MUST trigger ::error::Safety abort: checksum mismatch, exit 1, and preserve backup byte-for-byte
+        const tampered = JSON.parse(JSON.stringify(payload2)) as Record<string, unknown>;
+        (tampered.products as Array<Record<string, unknown>>)[0].price = 32001;
+        servedBody = JSON.stringify(tampered);
+
+        const wfTampered = await runWorkflow(port);
+        assert.equal(wfTampered.status, 1, 'Payload alterado DEBE salir con código 1 en GitHub Actions');
+        assert.ok(
+          wfTampered.stderr.includes('::error::Safety abort: checksum mismatch'),
+          `Debe emitir anotación ::error:: de checksum mismatch, recibido: ${wfTampered.stderr}`
+        );
+        assert.equal(
+          fs.readFileSync(backupFile, 'utf8'),
+          savedAfterSentinel,
+          'Ante checksum mismatch el respaldo previo debe conservarse intacto byte por byte'
+        );
+
+        // 33d: Valid stale:true fallback MUST exit 0 and preserve backup byte-for-byte
+        servedBody = JSON.stringify({ ...payload2, stale: true, source: 'static-backup' });
+        const wfStale = await runWorkflow(port);
+        assert.equal(wfStale.status, 0, 'Fallback stale:true debe salir con código 0');
+        assert.equal(
+          fs.readFileSync(backupFile, 'utf8'),
+          savedAfterSentinel,
+          'Fallback stale:true no debe sobrescribir el respaldo válido'
+        );
+      } finally {
+        Date.now = origDateNow;
+        globalThis.fetch = origFetch;
+        server.close();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  );
+
   // Print summary
   const passed = results.filter((r) => r.pass).length;
   const failed = results.filter((r) => !r.pass);

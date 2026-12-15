@@ -91,13 +91,89 @@ export function sanitizePublicRecord(
   return out;
 }
 
-export function computeCatalogChecksum(core: {
+export function canonicalizeJsonValue(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined ? null : canonicalizeJsonValue(item)));
+  }
+  const obj = value as Record<string, unknown>;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(obj).sort()) {
+    const entry = obj[key];
+    if (entry !== undefined) {
+      sorted[key] = canonicalizeJsonValue(entry);
+    }
+  }
+  return sorted;
+}
+
+export function canonicalJsonStringify(value: unknown): string {
+  return JSON.stringify(canonicalizeJsonValue(value));
+}
+
+export interface NormalizedCatalogCore {
   products: Record<string, unknown>[];
   brands: Record<string, unknown>[];
   categories: Record<string, unknown>[];
   settings: Record<string, unknown> | null;
-}): string {
-  return crypto.createHash('sha256').update(JSON.stringify(core)).digest('hex');
+}
+
+export function normalizeCatalogBackupCore(raw: {
+  products?: unknown;
+  brands?: unknown;
+  categories?: unknown;
+  settings?: unknown;
+}): NormalizedCatalogCore {
+  const cleanProducts = Array.isArray(raw.products)
+    ? raw.products
+        .filter((p): p is Record<string, unknown> => {
+          if (!p || typeof p !== 'object') return false;
+          const item = p as Record<string, unknown>;
+          return (
+            typeof item.id === 'string' &&
+            item.id.trim().length > 0 &&
+            typeof item.name === 'string' &&
+            item.name.trim().length > 0 &&
+            typeof item.price === 'number' &&
+            Number.isFinite(item.price) &&
+            item.price >= 0
+          );
+        })
+        .map((p) => sanitizePublicRecord(p, { stripPrivate: true, stripBase64: true }))
+    : [];
+
+  const cleanBrands = Array.isArray(raw.brands)
+    ? raw.brands
+        .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+        .map((b) => sanitizePublicRecord(b, { stripPrivate: true, stripBase64: true }))
+    : [];
+
+  const cleanCategories = Array.isArray(raw.categories)
+    ? raw.categories
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+        .map((c) => sanitizePublicRecord(c, { stripPrivate: true, stripBase64: true }))
+    : [];
+
+  const cleanSettings =
+    raw.settings && typeof raw.settings === 'object'
+      ? sanitizePublicRecord(raw.settings as Record<string, unknown>, {
+          stripPrivate: true,
+          stripBase64: true,
+        })
+      : null;
+
+  return {
+    products: cleanProducts,
+    brands: cleanBrands,
+    categories: cleanCategories,
+    settings: cleanSettings,
+  };
+}
+
+export function computeCatalogChecksum(core: NormalizedCatalogCore): string {
+  return crypto.createHash('sha256').update(canonicalJsonStringify(core)).digest('hex');
 }
 
 /**
@@ -152,45 +228,16 @@ export function evaluateCatalogBackupCandidate(
     return { accepted: false, reason: 'empty_products' };
   }
 
-  const cleanProducts = raw.products
-    .filter((p): p is Record<string, unknown> => {
-      if (!p || typeof p !== 'object') return false;
-      const item = p as Record<string, unknown>;
-      return (
-        typeof item.id === 'string' &&
-        item.id.trim().length > 0 &&
-        typeof item.name === 'string' &&
-        item.name.trim().length > 0 &&
-        typeof item.price === 'number' &&
-        Number.isFinite(item.price) &&
-        item.price >= 0
-      );
-    })
-    .map((p) => sanitizePublicRecord(p, { stripPrivate: true, stripBase64: true }));
+  const core = normalizeCatalogBackupCore(raw);
+  const {
+    products: cleanProducts,
+    brands: cleanBrands,
+    categories: cleanCategories,
+  } = core;
 
   if (cleanProducts.length === 0) {
     return { accepted: false, reason: 'empty_products' };
   }
-
-  const cleanBrands = Array.isArray(raw.brands)
-    ? raw.brands
-        .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
-        .map((b) => sanitizePublicRecord(b, { stripPrivate: true, stripBase64: true }))
-    : [];
-
-  const cleanCategories = Array.isArray(raw.categories)
-    ? raw.categories
-        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
-        .map((c) => sanitizePublicRecord(c, { stripPrivate: true, stripBase64: true }))
-    : [];
-
-  const cleanSettings =
-    raw.settings && typeof raw.settings === 'object'
-      ? sanitizePublicRecord(raw.settings as Record<string, unknown>, {
-          stripPrivate: true,
-          stripBase64: true,
-        })
-      : null;
 
   // NEVER fabricate Date.now() when preserving/validating a backup version!
   const parsedGeneratedAtMs =
@@ -238,33 +285,34 @@ export function evaluateCatalogBackupCandidate(
     }
   }
 
-  const core = {
-    products: cleanProducts,
-    brands: cleanBrands,
-    categories: cleanCategories,
-    settings: cleanSettings,
-  };
   const computedChecksum = computeCatalogChecksum(core);
 
   if (typeof raw.checksum === 'string' && raw.checksum.trim().length > 0) {
-    const providedChecksum = raw.checksum.trim();
-    if (!/^[a-f0-9]{64}$/i.test(providedChecksum)) {
+    const providedChecksum = raw.checksum.trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(providedChecksum)) {
       return { accepted: false, reason: 'checksum_mismatch' };
     }
-    const rawCore = {
-      products: raw.products,
-      brands: Array.isArray(raw.brands) ? raw.brands : [],
-      categories: Array.isArray(raw.categories) ? raw.categories : [],
-      settings: raw.settings ?? null,
+    const rawCore: NormalizedCatalogCore = {
+      products: raw.products as Record<string, unknown>[],
+      brands: Array.isArray(raw.brands) ? (raw.brands as Record<string, unknown>[]) : [],
+      categories: Array.isArray(raw.categories)
+        ? (raw.categories as Record<string, unknown>[])
+        : [],
+      settings:
+        raw.settings && typeof raw.settings === 'object'
+          ? (raw.settings as Record<string, unknown>)
+          : null,
     };
-    const rawChecksum = crypto
-      .createHash('sha256')
-      .update(JSON.stringify(rawCore))
-      .digest('hex');
-    if (
-      rawChecksum.toLowerCase() !== providedChecksum.toLowerCase() &&
-      computedChecksum.toLowerCase() !== providedChecksum.toLowerCase()
-    ) {
+    const canonicalRawChecksum = computeCatalogChecksum(rawCore);
+    const validHashes = new Set([
+      computedChecksum,
+      canonicalRawChecksum,
+      // Backwards compatibility for pre-existing backup envelopes hashed with exact JSON.stringify
+      // prior to canonical key-order unification (still requires an exact 256-bit SHA-256 match).
+      crypto.createHash('sha256').update(JSON.stringify(core)).digest('hex'),
+      crypto.createHash('sha256').update(JSON.stringify(rawCore)).digest('hex'),
+    ]);
+    if (!validHashes.has(providedChecksum)) {
       return { accepted: false, reason: 'checksum_mismatch' };
     }
   }

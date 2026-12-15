@@ -28,26 +28,78 @@ jobs:
           const crypto = require("crypto");
           const PRIVATE = new Set(["supplierCost","supplierStatus","supplierName","source","physicalStockBackup"]);
           const ALLOWED_PRIMARY_SOURCES = new Set(["firestore", "memory-cache"]);
-          function cleanRecord(rec) {
+          const FALLBACK_SOURCES = new Set(["static-backup", "external-backup", "emergency-backup", "local-cache"]);
+
+          function sanitizePublicRecord(record) {
             const out = {};
-            for (const [k, v] of Object.entries(rec || {})) {
-              if (PRIVATE.has(k)) continue;
-              if (typeof v === "string" && v.trim().startsWith("data:image/")) continue;
-              out[k] = v;
-            }
-            if (Array.isArray(out.galleryImages)) {
-              out.galleryImages = out.galleryImages.filter((u) => typeof u === "string" && !u.trim().startsWith("data:image/"));
-            }
-            if (Array.isArray(out.shades)) {
-              out.shades = out.shades.map((s) => {
-                if (!s || typeof s !== "object") return s;
-                const copy = { ...s };
-                if (typeof copy.imageUrl === "string" && copy.imageUrl.trim().startsWith("data:image/")) delete copy.imageUrl;
-                return copy;
-              });
+            for (const [key, val] of Object.entries(record || {})) {
+              if (PRIVATE.has(key)) continue;
+              if (typeof val === "string" && val.trim().startsWith("data:image/")) continue;
+              if (key === "galleryImages" && Array.isArray(val)) {
+                const cleanGallery = val.filter(
+                  (img) => typeof img === "string" && img.trim().length > 0 && !img.trim().startsWith("data:image/")
+                );
+                if (cleanGallery.length > 0) out.galleryImages = cleanGallery;
+                continue;
+              }
+              if (key === "shades" && Array.isArray(val)) {
+                out.shades = val.map((entry) => {
+                  if (!entry || typeof entry !== "object") return entry;
+                  const copy = { ...entry };
+                  if (typeof copy.imageUrl === "string" && copy.imageUrl.trim().startsWith("data:image/")) {
+                    delete copy.imageUrl;
+                  }
+                  return copy;
+                });
+                continue;
+              }
+              if (val !== undefined) out[key] = val;
             }
             return out;
           }
+
+          function canonicalizeJsonValue(value) {
+            if (value === null || typeof value !== "object") return value;
+            if (Array.isArray(value)) {
+              return value.map((item) => (item === undefined ? null : canonicalizeJsonValue(item)));
+            }
+            const sorted = {};
+            for (const key of Object.keys(value).sort()) {
+              const entry = value[key];
+              if (entry !== undefined) sorted[key] = canonicalizeJsonValue(entry);
+            }
+            return sorted;
+          }
+
+          function computeCatalogChecksum(core) {
+            return crypto.createHash("sha256").update(JSON.stringify(canonicalizeJsonValue(core))).digest("hex");
+          }
+
+          function normalizeCatalogBackupCore(raw) {
+            const products = Array.isArray(raw.products)
+              ? raw.products
+                  .filter((p) => {
+                    if (!p || typeof p !== "object") return false;
+                    return (
+                      typeof p.id === "string" && p.id.trim().length > 0 &&
+                      typeof p.name === "string" && p.name.trim().length > 0 &&
+                      typeof p.price === "number" && Number.isFinite(p.price) && p.price >= 0
+                    );
+                  })
+                  .map(sanitizePublicRecord)
+              : [];
+            const brands = Array.isArray(raw.brands)
+              ? raw.brands.filter((b) => Boolean(b && typeof b === "object")).map(sanitizePublicRecord)
+              : [];
+            const categories = Array.isArray(raw.categories)
+              ? raw.categories.filter((c) => Boolean(c && typeof c === "object")).map(sanitizePublicRecord)
+              : [];
+            const settings = raw.settings && typeof raw.settings === "object"
+              ? sanitizePublicRecord(raw.settings)
+              : null;
+            return { products, brands, categories, settings };
+          }
+
           (async () => {
             let res;
             try {
@@ -68,8 +120,8 @@ jobs:
               process.exit(1);
             }
             if (!res.ok) {
-              console.log("Skipping backup: /api/catalog returned non-5xx HTTP", res.status, "(existing backup preserved)");
-              process.exit(0);
+              console.error(`::error::/api/catalog returned unexpected HTTP ${res.status}. Existing public/catalog-backup.json preserved.`);
+              process.exit(1);
             }
             let data;
             try {
@@ -78,34 +130,62 @@ jobs:
               console.error("::error::/api/catalog returned HTTP 200 with invalid JSON (existing public/catalog-backup.json preserved):", err && err.message ? err.message : String(err));
               process.exit(1);
             }
-            if (!data || data.ok !== true || !Array.isArray(data.products) || data.products.length === 0) {
-              console.log("Skipping backup: invalid or empty catalog response (existing backup preserved)");
-              process.exit(0);
+            if (!data || typeof data !== "object") {
+              console.error("::error::Safety abort: corrupt non-object response from /api/catalog (existing public/catalog-backup.json preserved)");
+              process.exit(1);
             }
-            // NEVER overwrite persistent backup with stale or emergency-fallback data
+            // NEVER overwrite persistent backup with stale or emergency-fallback data (expected outage fallback -> exit 0)
             if (data.stale === true) {
-              console.log("Skipping backup: response is marked stale=true");
+              console.log("Skipping backup: response is marked stale=true (existing backup preserved)");
               process.exit(0);
             }
             const source = typeof data.source === "string" ? data.source.trim().toLowerCase() : "";
-            if (!ALLOWED_PRIMARY_SOURCES.has(source)) {
-              console.log("Skipping backup: non-primary source:", source || "unknown");
+            if (FALLBACK_SOURCES.has(source)) {
+              console.log("Skipping backup: valid fallback source:", source, "(existing backup preserved)");
               process.exit(0);
+            }
+            if (!ALLOWED_PRIMARY_SOURCES.has(source)) {
+              console.error("::error::Safety abort: unexpected non-primary source on fresh response:", source || "unknown", "(existing public/catalog-backup.json preserved)");
+              process.exit(1);
+            }
+            if (data.ok !== true || !Array.isArray(data.products) || data.products.length === 0) {
+              console.error("::error::Safety abort: corrupt or empty fresh catalog response (existing public/catalog-backup.json preserved)");
+              process.exit(1);
             }
             // NEVER fabricate Date.now() to make old data appear newer
             const incomingVersion = Number(data.version);
             const incomingGeneratedAt = typeof data.generatedAt === "string" ? data.generatedAt.trim() : "";
             const incomingGeneratedMs = incomingGeneratedAt ? Date.parse(incomingGeneratedAt) : NaN;
             if (!Number.isFinite(incomingVersion) || incomingVersion <= 0 || !incomingGeneratedAt || !Number.isFinite(incomingGeneratedMs)) {
-              console.log("Skipping backup: missing authentic version or generatedAt");
-              process.exit(0);
+              console.error("::error::Safety abort: missing authentic version or generatedAt on fresh response (existing public/catalog-backup.json preserved)");
+              process.exit(1);
             }
 
-            const products = data.products.map(cleanRecord).filter((p) => p.id && p.name && typeof p.price === "number");
-            const brands = (Array.isArray(data.brands) ? data.brands : []).map(cleanRecord);
-            const categories = (Array.isArray(data.categories) ? data.categories : []).map(cleanRecord);
-            const settings = data.settings ? cleanRecord(data.settings) : null;
-            if (products.length === 0) process.exit(0);
+            const core = normalizeCatalogBackupCore(data);
+            const { products, brands, categories } = core;
+            if (products.length === 0) {
+              console.error("::error::Safety abort: fresh catalog contained zero valid products after sanitization (existing public/catalog-backup.json preserved)");
+              process.exit(1);
+            }
+
+            const expectedChecksum = typeof data.checksum === "string" ? data.checksum.trim().toLowerCase() : "";
+            if (!/^[a-f0-9]{64}$/.test(expectedChecksum)) {
+              console.error("::error::Safety abort: missing or malformed checksum on fresh response (existing public/catalog-backup.json preserved)");
+              process.exit(1);
+            }
+
+            const checksum = computeCatalogChecksum(core);
+            const rawCore = {
+              products: data.products,
+              brands: Array.isArray(data.brands) ? data.brands : [],
+              categories: Array.isArray(data.categories) ? data.categories : [],
+              settings: data.settings && typeof data.settings === "object" ? data.settings : null,
+            };
+            const rawChecksum = computeCatalogChecksum(rawCore);
+            if (checksum !== expectedChecksum && rawChecksum !== expectedChecksum) {
+              console.error(`::error::Safety abort: checksum mismatch (expected ${expectedChecksum}, computed ${checksum}). Existing public/catalog-backup.json preserved.`);
+              process.exit(1);
+            }
 
             const targetPath = "public/catalog-backup.json";
             let prev = null;
@@ -123,30 +203,13 @@ jobs:
                 process.exit(0);
               }
               if (Array.isArray(prev.products) && prev.products.length >= 20 && products.length < Math.floor(prev.products.length * 0.4)) {
-                console.error("Safety abort: catalog shrank drastically from", prev.products.length, "to", products.length);
+                console.error(`::error::Safety abort: catalog shrank drastically from ${prev.products.length} to ${products.length}. Existing public/catalog-backup.json preserved.`);
+                process.exit(1);
+              }
+              if (prev.checksum === checksum) {
+                console.log("Catalog unchanged (checksum match). No commit needed.");
                 process.exit(0);
               }
-            }
-
-            const core = { products, brands, categories, settings };
-            const checksum = crypto.createHash("sha256").update(JSON.stringify(core)).digest("hex");
-            if (typeof data.checksum === "string" && /^[a-f0-9]{64}$/i.test(data.checksum.trim())) {
-              const rawCore = {
-                products: data.products,
-                brands: Array.isArray(data.brands) ? data.brands : [],
-                categories: Array.isArray(data.categories) ? data.categories : [],
-                settings: data.settings ?? null,
-              };
-              const rawChecksum = crypto.createHash("sha256").update(JSON.stringify(rawCore)).digest("hex");
-              if (rawChecksum !== data.checksum.trim().toLowerCase() && checksum !== data.checksum.trim().toLowerCase()) {
-                console.error("Safety abort: checksum mismatch");
-                process.exit(0);
-              }
-            }
-
-            if (prev && prev.checksum === checksum) {
-              console.log("Catalog unchanged (checksum match). No commit needed.");
-              process.exit(0);
             }
 
             const backup = {

@@ -7,6 +7,8 @@ import {
   PRIVATE_PRODUCT_FIELDS,
   type CatalogBackupEnvelope,
   sanitizePublicRecord,
+  canonicalJsonStringify,
+  normalizeCatalogBackupCore,
   computeCatalogChecksum,
   evaluateCatalogBackupCandidate,
 } from './backupValidation.js';
@@ -17,6 +19,8 @@ const PROJECT_ROOT_FROM_MODULE = path.resolve(MODULE_DIR, '..', '..');
 export {
   PRIVATE_PRODUCT_FIELDS,
   sanitizePublicRecord,
+  canonicalJsonStringify,
+  normalizeCatalogBackupCore,
   computeCatalogChecksum,
   evaluateCatalogBackupCandidate,
 };
@@ -731,10 +735,22 @@ export async function loadServerCatalog(options?: {
           cachedCatalog.source === 'firestore' || cachedCatalog.source === 'memory-cache'
             ? 'memory-cache'
             : cachedCatalog.source;
+        const nextSettings = settingsCheck.doc
+          ? sanitizePublicRecord(settingsCheck.doc, { stripPrivate: true, stripBase64: false })
+          : cachedCatalog.settings;
+        const refreshedChecksum = computeCatalogChecksum(
+          normalizeCatalogBackupCore({
+            products: cachedCatalog.products,
+            brands: cachedCatalog.brands,
+            categories: cachedCatalog.categories,
+            settings: nextSettings,
+          })
+        );
         cachedCatalog = {
           ...cachedCatalog,
           checkedAt: Date.now(),
-          settings: settingsCheck.doc ?? cachedCatalog.settings,
+          settings: nextSettings,
+          checksum: refreshedChecksum,
         };
         return { ...cachedCatalog, source: effectiveSource };
       }
@@ -763,11 +779,23 @@ export async function loadServerCatalog(options?: {
 
           if (settingsCheck.catalogVersionMs <= backupVersionMs) {
             clearFirestoreFailureState();
+            const mergedSettings = settingsCheck.doc
+              ? sanitizePublicRecord(settingsCheck.doc, { stripPrivate: true, stripBase64: false })
+              : backup.settings;
+            const hydratedChecksum = computeCatalogChecksum(
+              normalizeCatalogBackupCore({
+                products: backup.products,
+                brands: backup.brands,
+                categories: backup.categories,
+                settings: mergedSettings,
+              })
+            );
             const hydrated: CatalogSnapshotPayload = {
               ...backup,
               checkedAt: Date.now(),
               settingsVersion: settingsCheck.versionStamp,
-              settings: settingsCheck.doc ?? backup.settings,
+              settings: mergedSettings,
+              checksum: hydratedChecksum,
               // Not stale because settings/store confirmed no newer catalog version exists,
               // yet keep source = 'static-backup'/'external-backup' for full transparency!
               stale: false,
@@ -808,6 +836,8 @@ export async function loadServerCatalog(options?: {
           );
           const decodedSettings = settingsCheck.ok
             ? settingsCheck.doc
+              ? sanitizePublicRecord(settingsCheck.doc, { stripPrivate: true, stripBase64: false })
+              : null
             : cachedCatalog?.settings ?? null;
 
           const refreshedNow = Date.now();
