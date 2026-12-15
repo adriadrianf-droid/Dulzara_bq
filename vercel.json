@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/*.ts": {
+      "includeFiles": "{api/_lib/**,firebase-applet-config.json,public/catalog-backup.json}"
+    }
+  },
   "redirects": [
     {
       "source": "/categoria/:slug",

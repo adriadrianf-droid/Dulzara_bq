@@ -1,14 +1,18 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   PRIVATE_PRODUCT_FIELDS,
-  CatalogBackupEnvelope,
+  type CatalogBackupEnvelope,
   sanitizePublicRecord,
   computeCatalogChecksum,
   evaluateCatalogBackupCandidate,
-} from './backupValidation';
+} from './backupValidation.js';
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT_FROM_MODULE = path.resolve(MODULE_DIR, '..', '..');
 
 export {
   PRIVATE_PRODUCT_FIELDS,
@@ -415,10 +419,14 @@ export async function loadStaticOrExternalBackup(
   }
 
   // 2. Local bundled static backup file (public/catalog-backup.json) if present in runtime filesystem
-  const candidatePaths = [
-    path.resolve(process.cwd(), 'public', 'catalog-backup.json'),
-    path.resolve(process.cwd(), 'dist', 'catalog-backup.json'),
-  ];
+  const candidatePaths = Array.from(
+    new Set([
+      path.resolve(process.cwd(), 'public', 'catalog-backup.json'),
+      path.resolve(PROJECT_ROOT_FROM_MODULE, 'public', 'catalog-backup.json'),
+      path.resolve(process.cwd(), 'dist', 'catalog-backup.json'),
+      path.resolve(PROJECT_ROOT_FROM_MODULE, 'dist', 'catalog-backup.json'),
+    ])
+  );
   for (const filePath of candidatePaths) {
     try {
       if (fs.existsSync(filePath)) {
@@ -922,14 +930,25 @@ export async function verifyAdminFirebaseToken(
 
   let webApiKey = String(process.env.FIREBASE_WEB_API_KEY || '').trim();
   if (!webApiKey) {
-    try {
-      const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-      if (fs.existsSync(cfgPath)) {
-        const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: string };
-        webApiKey = String(cfg.apiKey || '').trim();
+    const cfgCandidates = Array.from(
+      new Set([
+        path.resolve(process.cwd(), 'firebase-applet-config.json'),
+        path.resolve(PROJECT_ROOT_FROM_MODULE, 'firebase-applet-config.json'),
+      ])
+    );
+    for (const cfgPath of cfgCandidates) {
+      try {
+        if (fs.existsSync(cfgPath)) {
+          const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: string };
+          const found = String(cfg.apiKey || '').trim();
+          if (found) {
+            webApiKey = found;
+            break;
+          }
+        }
+      } catch {
+        // Try next candidate
       }
-    } catch {
-      // Ignored
     }
   }
   if (!webApiKey) {

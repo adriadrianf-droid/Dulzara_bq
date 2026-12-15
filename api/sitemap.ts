@@ -4,7 +4,7 @@ import {
   getWarmCatalogSnapshot,
   loadServerCatalog,
   loadStaticOrExternalBackup,
-} from './_lib/catalogCore';
+} from './_lib/catalogCore.js';
 
 interface ApiRequestLike {
   method?: string;

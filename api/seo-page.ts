@@ -3,7 +3,7 @@ import {
   getWarmCatalogSnapshot,
   loadServerCatalog,
   loadStaticOrExternalBackup,
-} from './_lib/catalogCore';
+} from './_lib/catalogCore.js';
 const DEFAULT_OG_IMAGE = `${CANONICAL_ORIGIN}/favicon-512x512.png`;
 
 const HOME_TITLE = 'Dulzara | Maquillaje, belleza y cuidado personal en Barranquilla';

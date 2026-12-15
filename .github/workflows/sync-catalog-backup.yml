@@ -49,16 +49,37 @@ jobs:
             return out;
           }
           (async () => {
-            const res = await fetch("https://dulzara.vercel.app/api/catalog", {
-              headers: { Accept: "application/json" }
-            });
+            let res;
+            try {
+              res = await fetch("https://dulzara.vercel.app/api/catalog", {
+                headers: { Accept: "application/json" },
+                signal: AbortSignal.timeout(15000)
+              });
+            } catch (err) {
+              console.error("::error::Failed to reach /api/catalog (existing public/catalog-backup.json preserved):", err && err.message ? err.message : String(err));
+              process.exit(1);
+            }
+            if (res.status >= 500) {
+              let preview = "";
+              try {
+                preview = (await res.text()).replace(/\s+/g, " ").slice(0, 300);
+              } catch {}
+              console.error(`::error::/api/catalog returned HTTP ${res.status}. Existing public/catalog-backup.json preserved. Response preview: ${preview}`);
+              process.exit(1);
+            }
             if (!res.ok) {
-              console.log("Skipping backup: /api/catalog returned HTTP", res.status);
+              console.log("Skipping backup: /api/catalog returned non-5xx HTTP", res.status, "(existing backup preserved)");
               process.exit(0);
             }
-            const data = await res.json();
+            let data;
+            try {
+              data = await res.json();
+            } catch (err) {
+              console.error("::error::/api/catalog returned HTTP 200 with invalid JSON (existing public/catalog-backup.json preserved):", err && err.message ? err.message : String(err));
+              process.exit(1);
+            }
             if (!data || data.ok !== true || !Array.isArray(data.products) || data.products.length === 0) {
-              console.log("Skipping backup: invalid or empty catalog response");
+              console.log("Skipping backup: invalid or empty catalog response (existing backup preserved)");
               process.exit(0);
             }
             // NEVER overwrite persistent backup with stale or emergency-fallback data

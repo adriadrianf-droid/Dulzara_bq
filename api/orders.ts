@@ -3,14 +3,14 @@ import {
   FIRESTORE_BASE,
   FIRESTORE_DATABASE_ID,
   FIRESTORE_PROJECT_ID,
-  FirestoreValue,
+  type FirestoreValue,
   loadServerCatalog,
   resolveAllowedCorsOrigin,
-} from './_lib/catalogCore';
+} from './_lib/catalogCore.js';
 import {
   isOrderIntegritySecretConfigured,
   signOrderIntegrity,
-} from './_lib/orderIntegrity';
+} from './_lib/orderIntegrity.js';
 
 interface ApiRequestLike {
   method?: string;

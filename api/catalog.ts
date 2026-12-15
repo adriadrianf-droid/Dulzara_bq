@@ -1,4 +1,4 @@
-import { loadServerCatalog } from './_lib/catalogCore';
+import { loadServerCatalog } from './_lib/catalogCore.js';
 
 interface ApiRequestLike {
   method?: string;

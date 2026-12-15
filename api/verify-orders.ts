@@ -1,10 +1,10 @@
-import { resolveAllowedCorsOrigin, verifyAdminFirebaseToken } from './_lib/catalogCore';
+import { resolveAllowedCorsOrigin, verifyAdminFirebaseToken } from './_lib/catalogCore.js';
 import {
-  IntegrityOrderLike,
+  type IntegrityOrderLike,
   isOrderIntegritySecretConfigured,
   verifyOrderIntegrity,
-  OrderIntegrityVerificationResult,
-} from './_lib/orderIntegrity';
+  type OrderIntegrityVerificationResult,
+} from './_lib/orderIntegrity.js';
 
 interface ApiRequestLike {
   method?: string;
