@@ -46,27 +46,27 @@ const CLOUDINARY_PRESET_CONFIG: Record<
 > = {
   thumb: {
     widths: [160, 320],
-    defaultWidth: 240,
-    quality: 'q_auto:eco',
+    defaultWidth: 160,
+    quality: 'q_auto:good',
     sizes: '(max-width: 640px) 80px, 120px',
   },
   card: {
-    widths: [320, 480, 640],
+    widths: [480, 720],
     defaultWidth: 480,
-    quality: 'q_auto:eco',
-    sizes: '(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 240px',
+    quality: 'q_auto:good',
+    sizes: '(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 280px',
   },
   detail: {
-    widths: [480, 800, 1200],
-    defaultWidth: 800,
+    widths: [720, 1200],
+    defaultWidth: 720,
     quality: 'q_auto:good',
     sizes: '(max-width: 768px) 100vw, 600px',
   },
   hero: {
-    widths: [640, 1024, 1440],
-    defaultWidth: 1024,
+    widths: [768, 1280],
+    defaultWidth: 1280,
     quality: 'q_auto:good',
-    sizes: '(max-width: 768px) 100vw, 45vw',
+    sizes: '(max-width: 768px) 100vw, 48vw',
   },
 };
 

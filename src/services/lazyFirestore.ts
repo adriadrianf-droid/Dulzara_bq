@@ -20,16 +20,33 @@ export interface LazyFirestoreSdk {
   writeBatch: typeof import('firebase/firestore').writeBatch;
   runTransaction: typeof import('firebase/firestore').runTransaction;
   deleteField: typeof import('firebase/firestore').deleteField;
+  serverTimestamp: typeof import('firebase/firestore').serverTimestamp;
+  Timestamp?: typeof import('firebase/firestore').Timestamp;
 }
 
 let sdkPromise: Promise<LazyFirestoreSdk> | null = null;
+let injectedTestSdk: LazyFirestoreSdk | null = null;
+
+/**
+ * Test-only hook allowing automated tests to run the REAL StoreService methods
+ * against an emulated Firestore SDK without touching live Firebase.
+ */
+export function setFirestoreSdkForTesting(mockSdk: LazyFirestoreSdk | null): void {
+  injectedTestSdk = mockSdk;
+  if (!mockSdk) {
+    sdkPromise = null;
+  }
+}
 
 /**
  * Lazily loads Firebase Firestore + Firebase app configuration on first actual need
  * (admin panel actions, authenticated sync, or local dev fallback).
- * Keeps the 648 kB Firebase SDK completely out of the initial storefront bundle.
+ * Keeps the Firebase SDK completely out of the initial storefront bundle.
  */
 export function getFirestoreSdk(): Promise<LazyFirestoreSdk> {
+  if (injectedTestSdk) {
+    return Promise.resolve(injectedTestSdk);
+  }
   if (!sdkPromise) {
     sdkPromise = Promise.all([
       import('../lib/firebase'),
@@ -56,6 +73,8 @@ export function getFirestoreSdk(): Promise<LazyFirestoreSdk> {
       writeBatch: fs.writeBatch,
       runTransaction: fs.runTransaction,
       deleteField: fs.deleteField,
+      serverTimestamp: fs.serverTimestamp,
+      Timestamp: fs.Timestamp,
     }));
   }
   return sdkPromise;

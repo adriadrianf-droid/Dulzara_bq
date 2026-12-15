@@ -1,6 +1,7 @@
 import {
   CANONICAL_ORIGIN,
   FIRESTORE_BASE,
+  getWarmCatalogSnapshot,
   loadServerCatalog,
   loadStaticOrExternalBackup,
 } from './_lib/catalogCore';
@@ -220,6 +221,21 @@ async function getSitemapData() {
 
   inflightSitemapFetch = (async () => {
     try {
+      // 0. Reuse warm in-process catalogCore snapshot if co-located (0 HTTP hops, 0 Firestore reads)
+      const warmCore = getWarmCatalogSnapshot();
+      if (warmCore && warmCore.products.length > 0) {
+        const brandDocs = plainListToFirestoreDocs('brands', warmCore.brands);
+        const categoryDocs = plainListToFirestoreDocs('categories', warmCore.categories);
+        const productDocs = plainListToFirestoreDocs('products', warmCore.products);
+        cachedSitemapData = {
+          brandDocs,
+          categoryDocs,
+          productDocs,
+          fetchedAt: Date.now(),
+        };
+        return { brandDocs, categoryDocs, productDocs, canCache: true };
+      }
+
       // 1. Prefer shared Edge-cached /api/catalog snapshot (0 extra Firestore Read Units!)
       const edgeSnapshot = await fetchFromCachedCatalogApi();
       if (edgeSnapshot) {
@@ -251,7 +267,7 @@ async function getSitemapData() {
       }
 
       // 3. Last resort: shared paginated catalogCore loader (no 500-doc truncation)
-      const coreCatalog = await loadServerCatalog();
+      const coreCatalog = await loadServerCatalog({ preferSharedBackupOnColdStart: true });
       if (coreCatalog && coreCatalog.products.length > 0) {
         const brandDocs = plainListToFirestoreDocs('brands', coreCatalog.brands);
         const categoryDocs = plainListToFirestoreDocs('categories', coreCatalog.categories);
@@ -518,7 +534,9 @@ export default async function handler(
   res.setHeader('Content-Type', 'application/xml; charset=utf-8');
   res.setHeader(
     'Cache-Control',
-    canCache ? 'public, s-maxage=21600, stale-while-revalidate=86400' : 'no-store'
+    canCache
+      ? 'public, s-maxage=21600, stale-while-revalidate=86400, stale-if-error=86400'
+      : 'no-store'
   );
   res.status(200).send(xmlLines.join('\n'));
 }

@@ -6,6 +6,7 @@ import {
   SubcategoryItem,
   OFFICIAL_CATEGORIES,
   Order,
+  OrderStockDeductionEntry,
   CustomerInfo,
   StoreSettings,
   OrderStatus,
@@ -29,7 +30,13 @@ import {
   pendingOrderQueue,
   SafeStorage,
   classifyOrderError,
+  classifyServerOrderResponse,
+  getUtf8ByteLength,
   RawCheckoutItem,
+  OrderSyncErrorKind,
+  ServerOrderApiResponseLike,
+  PENDING_ORDERS_STORAGE_KEY,
+  WRITE_COOLDOWN_STORAGE_KEY,
 } from './pendingOrderQueue';
 
 export interface ProductInventoryInput {
@@ -45,12 +52,72 @@ export type AdminTabKey =
   | 'marcas'
   | 'configuracion';
 
+export type OrdersLoadStatus = 'idle' | 'loading' | 'loaded' | 'stale_error' | 'error';
+
+export type OrdersSyncErrorKind = 'quota' | 'network' | 'permission' | 'unknown';
+
 export interface OrdersSyncMeta {
+  status: OrdersLoadStatus;
   hasLoaded: boolean;
   lastSyncAt: number;
   totalLoaded: number;
   lastDeltaCount: number;
+  lastDeletedCount: number;
   lastMode: 'none' | 'full' | 'incremental';
+  truncated: boolean;
+  pendingLocalCount: number;
+  errorMessage?: string;
+  errorKind?: OrdersSyncErrorKind;
+}
+
+export interface SubmitOrderBackgroundResult {
+  synced: boolean;
+  deduplicated?: boolean;
+  remoteBackupSent?: boolean;
+  errorKind?: OrderSyncErrorKind;
+  priceMismatch?: boolean;
+  serverTotal?: number;
+  serverSubtotal?: number;
+  clientQuotedTotal?: number;
+  order?: Order;
+}
+
+export type OrderIntegrityTrustStatus =
+  | 'verified'
+  | 'tampered'
+  | 'pending_manual_review'
+  | 'verification_unavailable';
+
+export interface OrderServerIntegrityCheck {
+  verified: boolean;
+  status: OrderIntegrityTrustStatus;
+  reason: string;
+  fingerprint?: string;
+}
+
+export function getEffectiveOrderTrustStatus(
+  order: Order,
+  serverCheck?: OrderServerIntegrityCheck
+): OrderIntegrityTrustStatus {
+  const rawTag = String(order.integrityTag || '').trim();
+  // 1. Missing signature (legacy or unsigned order) -> always pending_manual_review
+  if (!rawTag) {
+    return 'pending_manual_review';
+  }
+
+  // 2. Signed order: NEVER reuse a serverCheck whose fingerprint doesn't match current commercial data
+  if (serverCheck) {
+    if (
+      serverCheck.fingerprint &&
+      serverCheck.fingerprint !== buildOrderIntegrityFingerprint(order)
+    ) {
+      return 'verification_unavailable';
+    }
+    return serverCheck.status;
+  }
+
+  // 3. Signed order without a matching server verdict yet -> verification unavailable/pending
+  return 'verification_unavailable';
 }
 
 const LEGACY_DELETED_IDS = new Set([
@@ -178,19 +245,26 @@ export function normalizeCategory(cat: string): string {
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 /**
- * Recursively strips `undefined` properties from objects and arrays before writing to Firestore,
- * preventing FirebaseError: Unsupported field value: undefined.
+ * Recursively strips `undefined` properties ONLY from arrays and plain objects before writing to
+ * Firestore, preserving Firebase SDK special types (`FieldValue` such as `serverTimestamp()`,
+ * `deleteField()`, `increment()`, `Timestamp`, `Date`, `GeoPoint`, `DocumentReference`, etc.).
  */
-function sanitizeForFirestore<T>(value: T): T {
+export function sanitizeForFirestore<T>(value: T): T {
   if (Array.isArray(value)) {
     return value
       .filter((item) => item !== undefined)
       .map((item) => sanitizeForFirestore(item)) as unknown as T;
   }
-  if (value !== null && typeof value === 'object') {
+  if (isPlainObject(value)) {
     const cleaned: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    for (const [k, v] of Object.entries(value)) {
       if (v !== undefined) {
         cleaned[k] = sanitizeForFirestore(v);
       }
@@ -198,6 +272,52 @@ function sanitizeForFirestore<T>(value: T): T {
     return cleaned as T;
   }
   return value;
+}
+
+/**
+ * Compact integrity-only projection of an Order sent to `/api/verify-orders`
+ * (omits large image URLs and non-signed metadata to minimize payload size and Vercel transfer).
+ */
+function compactOrderForIntegrityPayload(order: Order): Record<string, unknown> {
+  const customer = order.customer || ({} as Order['customer']);
+  const items = Array.isArray(order.items) ? order.items : [];
+  return {
+    id: String(order.id || '').trim(),
+    subtotal: Number.isFinite(Number(order.subtotal)) ? Math.round(Number(order.subtotal)) : 0,
+    shippingCost: Number.isFinite(Number(order.shippingCost))
+      ? Math.round(Number(order.shippingCost))
+      : 0,
+    total: Number.isFinite(Number(order.total)) ? Math.round(Number(order.total)) : 0,
+    verificationStatus: order.verificationStatus || '',
+    integrityTag: String(order.integrityTag || '').trim(),
+    customer: {
+      fullName: String(customer.fullName || '').trim(),
+      phone: String(customer.phone || '').trim(),
+      department: String(customer.department || '').trim(),
+      city: String(customer.city || '').trim(),
+      address: String(customer.address || '').trim(),
+      neighborhood: String(customer.neighborhood || '').trim(),
+    },
+    items: items.map((it) => ({
+      productId: String(it?.productId || '').trim(),
+      variantType: String(it?.variantType || 'tono').trim(),
+      quantity: Number.isFinite(Number(it?.quantity)) ? Math.round(Number(it?.quantity)) : 0,
+      price: Number.isFinite(Number(it?.price)) ? Math.round(Number(it?.price)) : 0,
+      fulfillmentType: String(it?.fulfillmentType || 'stock').trim(),
+      ...(it?.selectedShade
+        ? {
+            selectedShade: {
+              id: String(it.selectedShade.id || '').trim(),
+              name: String(it.selectedShade.name || '').trim(),
+            },
+          }
+        : {}),
+    })),
+  };
+}
+
+function buildOrderIntegrityFingerprint(order: Order): string {
+  return JSON.stringify(compactOrderForIntegrityPayload(order));
 }
 
 function slugifyText(text: string): string {
@@ -431,6 +551,8 @@ function normalizeInventoryRecord(
 
 interface CatalogApiResponse {
   ok?: boolean;
+  stale?: boolean;
+  source?: string;
   version?: number;
   checksum?: string;
   fetchedAt?: number;
@@ -441,7 +563,143 @@ interface CatalogApiResponse {
   settings?: Partial<StoreSettings> | null;
 }
 
-class StoreService {
+function isExplicitDevEnvironment(): boolean {
+  try {
+    const metaEnv = (import.meta as unknown as { env?: { DEV?: boolean; MODE?: string } })?.env;
+    if (metaEnv?.DEV === true || metaEnv?.MODE === 'development') {
+      if (typeof window === 'undefined') return true;
+      const host = window.location?.hostname || '';
+      if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '') {
+        return true;
+      }
+      // Preview containers running Vite dev server (never production dulzara.vercel.app)
+      if (!host.endsWith('dulzara.vercel.app')) {
+        return true;
+      }
+    }
+  } catch {
+    // Ignored in non-Vite runtimes (e.g. tsx CLI tests)
+  }
+  if (typeof window !== 'undefined') {
+    const host = window.location?.hostname || '';
+    return host === 'localhost' || host === '127.0.0.1';
+  }
+  return false;
+}
+
+function extractMillisFromTimestampLike(value: unknown): number {
+  if (!value) return 0;
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  if (typeof value === 'string') {
+    const ms = Date.parse(value.trim());
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return value.getTime();
+  }
+  if (typeof value === 'object') {
+    const obj = value as {
+      toMillis?: () => number;
+      toDate?: () => Date;
+      seconds?: number;
+      nanoseconds?: number;
+    };
+    if (typeof obj.toMillis === 'function') {
+      try {
+        const ms = obj.toMillis();
+        if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) return ms;
+      } catch {
+        // Ignored
+      }
+    }
+    if (typeof obj.toDate === 'function') {
+      try {
+        const d = obj.toDate();
+        if (d instanceof Date && !Number.isNaN(d.getTime())) return d.getTime();
+      } catch {
+        // Ignored
+      }
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      return obj.seconds * 1000 + Math.floor((obj.nanoseconds || 0) / 1e6);
+    }
+  }
+  return 0;
+}
+
+function extractIsoFromTimestampLike(value: unknown): string {
+  const ms = extractMillisFromTimestampLike(value);
+  return ms > 0 ? new Date(ms).toISOString() : '';
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  const code = String((err as { code?: string })?.code || '').toLowerCase();
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+  return (
+    code === 'permission-denied' ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('permission-denied')
+  );
+}
+
+function classifyAdminOrdersError(err: unknown): {
+  kind: OrdersSyncErrorKind;
+  message: string;
+  rawCode: string;
+} {
+  const rawCode = String((err as { code?: string })?.code || '').toLowerCase();
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+  const lowerMsg = rawMsg.toLowerCase();
+
+  if (
+    rawCode === 'resource-exhausted' ||
+    lowerMsg.includes('resource-exhausted') ||
+    lowerMsg.includes('resource_exhausted') ||
+    lowerMsg.includes('quota')
+  ) {
+    return {
+      kind: 'quota',
+      rawCode: rawCode || 'resource-exhausted',
+      message:
+        'Cuota temporal de lecturas de Firebase agotada. Se conserva la última información válida sin perder datos.',
+    };
+  }
+  if (
+    rawCode === 'permission-denied' ||
+    rawCode === 'unauthenticated' ||
+    lowerMsg.includes('permission') ||
+    lowerMsg.includes('insufficient permissions')
+  ) {
+    return {
+      kind: 'permission',
+      rawCode: rawCode || 'permission-denied',
+      message:
+        'Permisos insuficientes o sesión expirada para consultar facturas. Inicia sesión nuevamente.',
+    };
+  }
+  if (
+    rawCode === 'unavailable' ||
+    rawCode === 'deadline-exceeded' ||
+    lowerMsg.includes('offline') ||
+    lowerMsg.includes('network') ||
+    lowerMsg.includes('failed to fetch') ||
+    lowerMsg.includes('timeout')
+  ) {
+    return {
+      kind: 'network',
+      rawCode: rawCode || 'unavailable',
+      message:
+        'No se pudo conectar con Firebase en este momento. Verifica tu conexión e inténtalo de nuevo.',
+    };
+  }
+  return {
+    kind: 'unknown',
+    rawCode: rawCode || 'unknown',
+    message: rawMsg || 'Error al sincronizar facturas desde Firebase.',
+  };
+}
+
+export class StoreService {
   private cachedProducts: Product[] = [];
   private cachedBrands: Brand[] = [];
   private hasLoadedBrands = false;
@@ -449,6 +707,7 @@ class StoreService {
   private hasFirestoreCategories = false;
   // Admin-only private inventory map — kept strictly in memory for authenticated admin sessions
   private cachedInventory: Record<string, ProductInventoryRecord> = {};
+  // Strictly server-confirmed orders (NEVER mixed with unsynced local pending orders!)
   private cachedOrders: Order[] = [];
   private cachedSettings: StoreSettings = { ...DEFAULT_SETTINGS };
   private productListeners: ((products: Product[]) => void)[] = [];
@@ -460,17 +719,36 @@ class StoreService {
   private lastAdminSyncAt = 0;
   private lastOrdersSyncAt = 0;
   private lastOrdersDeltaCount = 0;
+  private lastOrdersDeletedCount = 0;
   private lastOrdersSyncMode: 'none' | 'full' | 'incremental' = 'none';
+  private ordersLoadStatus: OrdersLoadStatus = 'idle';
+  private ordersErrorMessage: string | undefined = undefined;
+  private ordersErrorKind: OrdersSyncErrorKind | undefined = undefined;
+  private ordersTruncated = false;
   private ordersWatermarkIso = '';
+  private ordersServerWatermarkMs = 0;
+  private ordersHasLegacyWithoutServerTs = false;
   private ordersServerCount = -1;
   private ordersHasLegacyWithoutUpdatedAt = false;
   private hasLoadedOrdersInSession = false;
+  private ordersSyncGeneration = 0;
+  private activeAdminUid: string | null = null;
+  private lastWrittenCatalogVersion = 0;
+  private pendingCatalogRevalidateVersion = 0;
+  private orderIntegrityMap: Record<string, OrderServerIntegrityCheck> = {};
+  private orderIntegrityCache = new Map<
+    string,
+    { fingerprint: string; check: OrderServerIntegrityCheck }
+  >();
+  private lastTabSyncAt: Partial<Record<AdminTabKey, number>> = {};
   private adminSyncInflight: Promise<void> | null = null;
   private ordersSyncInflight: Promise<Order[]> | null = null;
   private tabSyncInflight: Partial<Record<AdminTabKey, Promise<void>>> = {};
   private pendingOrderFlushInflight: Promise<void> | null = null;
+  private pendingFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private catalogRevalidateTimer: ReturnType<typeof setTimeout> | null = null;
   private isInitialized = false;
+  private readonly tabId = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
   constructor() {
     this.loadFromLocalStorage();
@@ -479,6 +757,30 @@ class StoreService {
       window.addEventListener('online', () => {
         void this.flushPendingOrders();
       });
+      window.addEventListener('pagehide', () => {
+        if (this.catalogRevalidateTimer) {
+          clearTimeout(this.catalogRevalidateTimer);
+          this.catalogRevalidateTimer = null;
+          void this.triggerServerCatalogRevalidation({ keepalive: true });
+        }
+      });
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            this.scheduleNextPendingOrderFlush();
+            void this.flushPendingOrders();
+          }
+        });
+      }
+      window.addEventListener('storage', (ev) => {
+        if (
+          ev.key === PENDING_ORDERS_STORAGE_KEY ||
+          ev.key === WRITE_COOLDOWN_STORAGE_KEY
+        ) {
+          this.scheduleNextPendingOrderFlush();
+        }
+      });
+      this.scheduleNextPendingOrderFlush();
       void this.flushPendingOrders();
     }
   }
@@ -695,8 +997,97 @@ class StoreService {
   }
 
   /**
-   * Coalesced controlled cache invalidation & persistent backup trigger after admin writes.
-   * Waits 8s so rapid multi-product edits coalesce into a single lightweight revalidation.
+   * Builds a strictly monotonic catalogVersion sentinel written IMMEDIATELY inside every
+   * admin catalog mutation so closing the tab right after saving NEVER loses invalidation.
+   */
+  private buildCatalogSentinelPatch(nowMs = Date.now()): {
+    catalogVersion: number;
+    catalogUpdatedAt: string;
+  } {
+    const version = Math.max(nowMs, this.lastWrittenCatalogVersion + 1);
+    this.lastWrittenCatalogVersion = version;
+    return {
+      catalogVersion: version,
+      catalogUpdatedAt: new Date(version).toISOString(),
+    };
+  }
+
+  /**
+   * Atomically commits admin catalog writes together with the `settings/store` catalogVersion
+   * sentinel in a single Firestore batch (0 delay, tab-close resilient).
+   * Falls back cleanly if older deployed rules reject `catalogVersion`/`catalogUpdatedAt`.
+   */
+  private async commitBatchWithCatalogSentinel(
+    buildPrimaryOps: (
+      batch: import('firebase/firestore').WriteBatch,
+      sdk: Awaited<ReturnType<typeof getFirestoreSdk>>
+    ) => void
+  ): Promise<number> {
+    const sdk = await getFirestoreSdk();
+    const sentinel = this.buildCatalogSentinelPatch();
+
+    try {
+      const batch = sdk.writeBatch(sdk.db);
+      buildPrimaryOps(batch, sdk);
+      batch.set(sdk.doc(sdk.db, 'settings', 'store'), sentinel, { merge: true });
+      await batch.commit();
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) {
+        throw err;
+      }
+      // Compatibility fallback ONLY when older deployed rules reject catalogVersion on settings/store
+      const fallbackBatch = sdk.writeBatch(sdk.db);
+      buildPrimaryOps(fallbackBatch, sdk);
+      await fallbackBatch.commit();
+      try {
+        await sdk.setDoc(
+          sdk.doc(sdk.db, 'settings', 'store'),
+          { brandName: this.cachedSettings.brandName || 'DULZARA' },
+          { merge: true }
+        );
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    this.setStoredCatalogVersion(sentinel.catalogVersion);
+    this.markLocalAdminWriteNow();
+    this.pendingCatalogRevalidateVersion = sentinel.catalogVersion;
+    return sentinel.catalogVersion;
+  }
+
+  /**
+   * Writes the `settings/store` catalogVersion sentinel immediately for multi-chunk batch mutations.
+   */
+  private async bumpCatalogSentinelImmediate(): Promise<number> {
+    const sentinel = this.buildCatalogSentinelPatch();
+    try {
+      const { db, doc, setDoc } = await getFirestoreSdk();
+      await setDoc(doc(db, 'settings', 'store'), sentinel, { merge: true });
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        try {
+          const { db, doc, setDoc } = await getFirestoreSdk();
+          await setDoc(
+            doc(db, 'settings', 'store'),
+            { brandName: this.cachedSettings.brandName || 'DULZARA' },
+            { merge: true }
+          );
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+    this.setStoredCatalogVersion(sentinel.catalogVersion);
+    this.markLocalAdminWriteNow();
+    this.pendingCatalogRevalidateVersion = sentinel.catalogVersion;
+    return sentinel.catalogVersion;
+  }
+
+  /**
+   * Coalesced serverless backup rebuild trigger (`/api/catalog-revalidate`).
+   * Note: `settings/store.catalogVersion` is ALREADY persisted atomically during the write itself,
+   * so this 8s debounce ONLY coalesces heavy serverless backup regeneration.
    */
   private scheduleCatalogRevalidation() {
     if (typeof window === 'undefined') return;
@@ -707,22 +1098,15 @@ class StoreService {
       this.catalogRevalidateTimer = null;
       void this.triggerServerCatalogRevalidation();
     }, 8000);
+    const unrefFn = (this.catalogRevalidateTimer as unknown as { unref?: () => void })?.unref;
+    if (typeof unrefFn === 'function') {
+      unrefFn.call(this.catalogRevalidateTimer);
+    }
   }
 
-  private async triggerServerCatalogRevalidation(): Promise<void> {
+  private async triggerServerCatalogRevalidation(options?: { keepalive?: boolean }): Promise<void> {
     if (!authService.getCurrentUser()) return;
-    try {
-      // 1. Touch settings/store with an already-allowed field so Firestore's built-in `updateTime`
-      // advances immediately (compatible with both currently deployed and updated firestore.rules).
-      const { db, doc, setDoc } = await getFirestoreSdk();
-      await setDoc(
-        doc(db, 'settings', 'store'),
-        { brandName: this.cachedSettings.brandName || 'DULZARA' },
-        { merge: true }
-      );
-    } catch {
-      // Non-fatal: server revalidation still proceeds below
-    }
+    const versionToReport = this.pendingCatalogRevalidateVersion || this.lastWrittenCatalogVersion || Date.now();
 
     try {
       const idToken = await authService.getIdToken();
@@ -733,7 +1117,8 @@ class StoreService {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({ trigger: 'admin_mutation' }),
+        body: JSON.stringify({ trigger: 'admin_mutation', catalogVersion: versionToReport }),
+        ...(options?.keepalive ? { keepalive: true } : {}),
       });
     } catch {
       // Non-fatal in local dev where /api/catalog-revalidate does not exist
@@ -755,9 +1140,11 @@ class StoreService {
     this.isInitialized = true;
 
     authService.onAuthChanged((adminUser) => {
-      if (!adminUser) {
+      const nextUid = adminUser?.uid || null;
+      if (!adminUser || (this.activeAdminUid && nextUid !== this.activeAdminUid)) {
         this.clearAdminPrivateData();
       }
+      this.activeAdminUid = nextUid;
     });
 
     await this.syncPublicCatalog();
@@ -771,13 +1158,26 @@ class StoreService {
       return false;
     }
 
+    // Never let a stale/emergency response overwrite an already-loaded valid local catalog
+    if (
+      data.stale === true &&
+      !options?.allowOlderFallback &&
+      this.cachedProducts.length > 0
+    ) {
+      this.hasLoadedBrands = true;
+      this.notifyBrandListeners();
+      return false;
+    }
+
     // Integrity check: never let an older snapshot overwrite a newer local admin edit or newer catalog version
     const localAdminWriteAt = this.getLocalAdminWriteAt();
     const payloadTimestamp =
-      typeof data.fetchedAt === 'number' && data.fetchedAt > 0
-        ? data.fetchedAt
+      typeof data.version === 'number' && data.version > 0
+        ? data.version
         : data.generatedAt
         ? new Date(data.generatedAt).getTime() || 0
+        : typeof data.fetchedAt === 'number' && data.fetchedAt > 0
+        ? data.fetchedAt
         : 0;
     if (
       localAdminWriteAt > 0 &&
@@ -787,7 +1187,7 @@ class StoreService {
     ) {
       this.hasLoadedBrands = true;
       this.notifyBrandListeners();
-      return true;
+      return false;
     }
 
     const storedVersion = this.getStoredCatalogVersion();
@@ -801,7 +1201,7 @@ class StoreService {
     ) {
       this.hasLoadedBrands = true;
       this.notifyBrandListeners();
-      return true;
+      return false;
     }
 
     this.applyProductsList(data.products);
@@ -814,10 +1214,12 @@ class StoreService {
     if (data.settings) {
       this.applySettingsDoc(data.settings);
     }
-    if (incomingVersion > 0) {
+    if (incomingVersion > 0 && data.stale !== true) {
       this.setStoredCatalogVersion(incomingVersion);
     }
-    this.markCatalogSyncedNow();
+    if (data.stale !== true) {
+      this.markCatalogSyncedNow();
+    }
     return true;
   }
 
@@ -960,12 +1362,13 @@ class StoreService {
     safeSessionStorage.setItem('dulzara_sdk_fallback_at', String(Date.now()));
   }
 
-  private async syncPublicCatalog(): Promise<void> {
-    if (this.lastAdminSyncAt > 0) return;
+  async syncPublicCatalog(options?: { forceNetwork?: boolean }): Promise<void> {
+    if (this.lastAdminSyncAt > 0 && !options?.forceNetwork) return;
 
     // 0. Short 5-minute client freshness guard so rapid reloads reuse localStorage instantly
     const CLIENT_FAST_REUSE_TTL_MS = 5 * 60 * 1000;
     if (
+      !options?.forceNetwork &&
       this.isLocalCatalogFresh(CLIENT_FAST_REUSE_TTL_MS) &&
       this.cachedProducts.length > 0 &&
       this.cachedBrands.length > 0
@@ -984,14 +1387,14 @@ class StoreService {
     const backupLoaded = await this.fetchStaticCatalogBackup();
     if (backupLoaded) return;
 
-    // If /api/catalog exists on Vercel but returned 503/unavailable (e.g. Firestore quota/outage),
-    // NEVER unleash a public browser thundering herd against Firestore SDK. Use lazy snapshot fallback.
-    if (cdnStatus === 'unavailable') {
+    // STRICT PRODUCTION GUARD: Never fall back to direct browser Firestore SDK in production
+    // (even on 404/HTML/network errors), preventing public thundering herds against Firestore.
+    if (!isExplicitDevEnvironment() || cdnStatus === 'unavailable') {
       await this.loadLazyCatalogSnapshotFallback();
       return;
     }
 
-    // 3. Bounded paginated Firestore SDK fallback ONLY when /api/catalog is missing (local Vite dev).
+    // 3. Explicit DEV-ONLY bounded paginated Firestore SDK fallback (localhost / Vite dev)
     const PUBLIC_SDK_TTL_MS = 60 * 60 * 1000;
     if (
       this.isLocalCatalogFresh(PUBLIC_SDK_TTL_MS) &&
@@ -1060,23 +1463,30 @@ class StoreService {
 
   /**
    * Cursor-paginated collection reader using `orderBy(documentId())` + `startAfter(lastDoc)`.
-   * Eliminates all 500/200 silent truncation caps and supports 1,000–10,000+ documents cleanly.
+   * Paginates until ALL documents are fetched (with loop/identical-cursor guard and explicit
+   * `complete`/`truncated` reporting so partial loads are NEVER silently presented as complete).
    */
-  private async fetchAllCollectionPaginated<T extends object>(
+  private async fetchAllCollectionPaginatedDetailed<T extends object>(
     collectionName: string,
     options?: { pageSize?: number; serverFirst?: boolean; maxPages?: number }
-  ): Promise<T[]> {
+  ): Promise<{ items: T[]; complete: boolean; truncated: boolean; pagesFetched: number }> {
     const sdk = await getFirestoreSdk();
     const pageSize = Math.max(50, Math.min(500, options?.pageSize || 500));
-    const maxPages = Math.max(1, Math.min(40, options?.maxPages || 20));
+    // High loop-safety ceiling (250,000 docs at 500/page) — never silently truncates at 10k or 12.5k!
+    const maxPages = Math.max(1, options?.maxPages ?? 500);
     const serverFirst = Boolean(options?.serverFirst);
 
     const results: T[] = [];
+    const seenIds = new Set<string>();
     let lastDocSnap:
       | import('firebase/firestore').QueryDocumentSnapshot<
           import('firebase/firestore').DocumentData
         >
       | null = null;
+    let lastDocId = '';
+    let reachedEnd = false;
+    let cursorStalled = false;
+    let pagesFetched = 0;
 
     for (let page = 0; page < maxPages; page++) {
       const q: import('firebase/firestore').Query<
@@ -1098,27 +1508,56 @@ class StoreService {
         import('firebase/firestore').DocumentData
       >;
       if (serverFirst) {
-        try {
-          snap = await sdk.getDocsFromServer(q);
-        } catch {
-          snap = await sdk.getDocs(q);
-        }
+        // On serverFirst admin queries, propagate quota/permission/network errors instead of
+        // silently returning stale/empty cache as if the server succeeded!
+        snap = await sdk.getDocsFromServer(q);
       } else {
         snap = await sdk.getDocs(q);
       }
 
-      if (snap.empty) break;
+      pagesFetched += 1;
+
+      if (snap.empty) {
+        reachedEnd = true;
+        break;
+      }
 
       snap.forEach((docSnap) => {
+        if (seenIds.has(docSnap.id)) return;
+        seenIds.add(docSnap.id);
         const data = docSnap.data() as T & { id?: string };
         results.push({ ...data, id: data.id || docSnap.id } as T);
       });
 
-      if (snap.docs.length < pageSize) break;
-      lastDocSnap = snap.docs[snap.docs.length - 1];
+      if (snap.docs.length < pageSize) {
+        reachedEnd = true;
+        break;
+      }
+
+      const tailSnap = snap.docs[snap.docs.length - 1];
+      if (!tailSnap || tailSnap.id === lastDocId) {
+        cursorStalled = true;
+        break;
+      }
+      lastDocSnap = tailSnap;
+      lastDocId = tailSnap.id;
     }
 
-    return results;
+    const complete = reachedEnd && !cursorStalled;
+    return {
+      items: results,
+      complete,
+      truncated: !complete,
+      pagesFetched,
+    };
+  }
+
+  private async fetchAllCollectionPaginated<T extends object>(
+    collectionName: string,
+    options?: { pageSize?: number; serverFirst?: boolean; maxPages?: number }
+  ): Promise<T[]> {
+    const res = await this.fetchAllCollectionPaginatedDetailed<T>(collectionName, options);
+    return res.items;
   }
 
   /**
@@ -1145,79 +1584,563 @@ class StoreService {
     });
   }
 
-  private computeMaxOrderWatermark(list: Order[]): {
+  private computeMaxOrderWatermark(
+    list: Order[],
+    extraIsoCandidates: string[] = [],
+    extraServerMsCandidates: number[] = []
+  ): {
     watermarkIso: string;
+    serverWatermarkMs: number;
+    hasLegacyWithoutServerTs: boolean;
     hasLegacyWithoutUpdatedAt: boolean;
   } {
     let maxIso = '';
+    let maxServerMs = 0;
+    let hasLegacyWithoutServerTs = false;
     let hasLegacy = false;
+    // Clamp untrusted client updatedAt strings so a future-skewed device clock can never advance
+    // the fallback watermark into the future and skip subsequent normal-clock updates.
+    const maxSafeClientMs = Date.now() + 30_000;
+
     for (const order of list) {
-      if (!order.updatedAt) {
+      const serverMs = extractMillisFromTimestampLike(order.serverUpdatedAt);
+      if (serverMs > 0) {
+        if (serverMs > maxServerMs) maxServerMs = serverMs;
+      } else {
+        hasLegacyWithoutServerTs = true;
+      }
+
+      if (!order.updatedAt && serverMs === 0) {
         hasLegacy = true;
       }
-      const candidate = String(order.updatedAt || order.createdAt || '').trim();
+
+      const serverIso = serverMs > 0 ? new Date(serverMs).toISOString() : '';
+      const rawClientMs = extractMillisFromTimestampLike(order.updatedAt || order.createdAt);
+      const clampedClientMs =
+        rawClientMs > 0 ? Math.min(rawClientMs, maxSafeClientMs) : 0;
+      const clampedClientIso =
+        clampedClientMs > 0 ? new Date(clampedClientMs).toISOString() : '';
+      const candidate = serverIso > clampedClientIso ? serverIso : clampedClientIso;
       if (candidate && candidate > maxIso) {
         maxIso = candidate;
       }
     }
-    return { watermarkIso: maxIso, hasLegacyWithoutUpdatedAt: hasLegacy };
+    for (const extraMs of extraServerMsCandidates) {
+      if (Number.isFinite(extraMs) && extraMs > maxServerMs) {
+        maxServerMs = extraMs;
+      }
+    }
+    for (const extra of extraIsoCandidates) {
+      const parsedMs = extractMillisFromTimestampLike(extra);
+      if (parsedMs > 0) {
+        const clampedIso = new Date(Math.min(parsedMs, maxSafeClientMs)).toISOString();
+        if (clampedIso > maxIso) {
+          maxIso = clampedIso;
+        }
+      }
+    }
+    return {
+      watermarkIso: maxIso,
+      serverWatermarkMs: maxServerMs,
+      hasLegacyWithoutServerTs,
+      hasLegacyWithoutUpdatedAt: hasLegacy,
+    };
   }
 
   hasLoadedAdminOrders(): boolean {
     return this.hasLoadedOrdersInSession;
   }
 
+  getPendingLocalOrders(): Order[] {
+    return this.readPendingOrdersQueue();
+  }
+
+  getOrderIntegrityCheck(orderId: string): OrderServerIntegrityCheck | undefined {
+    return this.orderIntegrityMap[orderId];
+  }
+
+  getOrderIntegrityMap(): Record<string, OrderServerIntegrityCheck> {
+    return { ...this.orderIntegrityMap };
+  }
+
+  /**
+   * Verifies loaded orders' canonical HMAC signatures strictly on the server (`/api/verify-orders`).
+   * - Never truncates at 500: chunks into count-bounded (<=200) and byte-bounded (<=240 KiB) batches.
+   * - Resolves unsigned/legacy orders locally (`pending_manual_review`, reason `missing_tag`) with 0 network calls.
+   * - Reuses cached definitive verdicts ONLY when `fingerprint` matches current commercial data.
+   * - Marks signed orders as `verification_unavailable` when remote verification fails, times out,
+   *   or returns no valid verdict — never caching `verification_unavailable` so recovery is automatic.
+   * - Discards stale responses if orders are hidden or admin session changes mid-flight.
+   */
+  async verifyLoadedOrdersIntegrity(
+    ordersToCheck?: Order[],
+    options?: { timeoutMs?: number }
+  ): Promise<Record<string, OrderServerIntegrityCheck>> {
+    const isFullCachePass = !ordersToCheck;
+    const target = ordersToCheck || this.cachedOrders;
+    if (target.length === 0) {
+      return { ...this.orderIntegrityMap };
+    }
+
+    const admin = authService.getCurrentUser();
+    if (!admin) return {};
+
+    const startGen = this.ordersSyncGeneration;
+    const startUid = admin.uid;
+    const isStale = (): boolean =>
+      startGen !== this.ordersSyncGeneration ||
+      !authService.getCurrentUser() ||
+      authService.getCurrentUser()?.uid !== startUid;
+
+    const pendingToVerify: Array<{
+      id: string;
+      fingerprint: string;
+      compactPayload: Record<string, unknown>;
+    }> = [];
+    const seenIds = new Set<string>();
+    let changedLocally = false;
+
+    for (const order of target) {
+      const id = String(order?.id || '').trim();
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+
+      const fingerprint = buildOrderIntegrityFingerprint(order);
+      const rawTag = String(order.integrityTag || '').trim();
+      const cached = this.orderIntegrityCache.get(id);
+
+      // Invalidate any stale map/cache entry whose commercial fingerprint no longer matches
+      if (cached && cached.fingerprint !== fingerprint) {
+        this.orderIntegrityCache.delete(id);
+        delete this.orderIntegrityMap[id];
+        changedLocally = true;
+      } else if (
+        this.orderIntegrityMap[id]?.fingerprint &&
+        this.orderIntegrityMap[id].fingerprint !== fingerprint
+      ) {
+        delete this.orderIntegrityMap[id];
+        changedLocally = true;
+      }
+
+      if (!rawTag) {
+        // Legacy or unsigned order: resolve locally without burning a Vercel function call
+        const unsignedVerdict: OrderServerIntegrityCheck = {
+          verified: false,
+          status: 'pending_manual_review',
+          reason: 'missing_tag',
+          fingerprint,
+        };
+        this.orderIntegrityCache.set(id, { fingerprint, check: unsignedVerdict });
+        if (
+          this.orderIntegrityMap[id]?.status !== 'pending_manual_review' ||
+          this.orderIntegrityMap[id]?.fingerprint !== fingerprint
+        ) {
+          this.orderIntegrityMap[id] = unsignedVerdict;
+          changedLocally = true;
+        }
+        continue;
+      }
+
+      const validCached = this.orderIntegrityCache.get(id);
+      if (
+        validCached &&
+        validCached.fingerprint === fingerprint &&
+        (validCached.check.status === 'verified' || validCached.check.status === 'tampered')
+      ) {
+        if (this.orderIntegrityMap[id] !== validCached.check) {
+          this.orderIntegrityMap[id] = validCached.check;
+          changedLocally = true;
+        }
+        continue;
+      }
+
+      pendingToVerify.push({
+        id,
+        fingerprint,
+        compactPayload: compactOrderForIntegrityPayload(order),
+      });
+    }
+
+    // Prune deleted orders from integrity caches on full-list verification passes
+    if (isFullCachePass) {
+      for (const cachedId of Array.from(this.orderIntegrityCache.keys())) {
+        if (!seenIds.has(cachedId)) {
+          this.orderIntegrityCache.delete(cachedId);
+          delete this.orderIntegrityMap[cachedId];
+          changedLocally = true;
+        }
+      }
+    }
+
+    if (pendingToVerify.length === 0) {
+      if (changedLocally && !isStale()) {
+        this.notifyOrderListeners();
+      }
+      return { ...this.orderIntegrityMap };
+    }
+
+    const markUnavailable = (
+      entries: typeof pendingToVerify,
+      reason: string
+    ) => {
+      for (const entry of entries) {
+        this.orderIntegrityCache.delete(entry.id);
+        this.orderIntegrityMap[entry.id] = {
+          verified: false,
+          status: 'verification_unavailable',
+          reason,
+          fingerprint: entry.fingerprint,
+        };
+      }
+    };
+
+    if (typeof fetch !== 'function') {
+      markUnavailable(pendingToVerify, 'fetch_unavailable');
+      if (!isStale()) this.notifyOrderListeners();
+      return isStale() ? {} : { ...this.orderIntegrityMap };
+    }
+
+    const token = await authService.getIdToken();
+    if (isStale()) return {};
+    if (!token) {
+      markUnavailable(pendingToVerify, 'missing_admin_token');
+      if (!isStale()) this.notifyOrderListeners();
+      return isStale() ? {} : { ...this.orderIntegrityMap };
+    }
+
+    // Partition pending orders into batches bounded by BOTH item count AND UTF-8 payload byte size
+    const MAX_BATCH_COUNT = 200;
+    const MAX_BATCH_BYTES = 240_000;
+    const batches: Array<typeof pendingToVerify> = [];
+    let currentBatch: typeof pendingToVerify = [];
+    let currentBytes = 32; // {"orders":[]}
+
+    for (const entry of pendingToVerify) {
+      const entryBytes = getUtf8ByteLength(JSON.stringify(entry.compactPayload)) + 2;
+      if (
+        currentBatch.length > 0 &&
+        (currentBatch.length >= MAX_BATCH_COUNT || currentBytes + entryBytes > MAX_BATCH_BYTES)
+      ) {
+        batches.push(currentBatch);
+        currentBatch = [];
+        currentBytes = 32;
+      }
+      currentBatch.push(entry);
+      currentBytes += entryBytes;
+    }
+    if (currentBatch.length > 0) {
+      batches.push(currentBatch);
+    }
+
+    const timeoutMs = Math.max(50, options?.timeoutMs ?? 10_000);
+    let anyServerUpdate = false;
+
+    for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
+      const batch = batches[batchIdx];
+      if (isStale()) return {};
+
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = setTimeout(() => {
+        if (controller) controller.abort();
+      }, timeoutMs);
+
+      try {
+        const res = await fetch('/api/verify-orders', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            orders: batch.map((b) => b.compactPayload),
+          }),
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        clearTimeout(timer);
+        if (isStale()) return {};
+
+        if (!res.ok) {
+          const reason = `http_${res.status}`;
+          markUnavailable(batch, reason);
+          anyServerUpdate = true;
+          // Stop remaining batches on auth failure or rate limit and mark them unavailable too
+          if (res.status === 401 || res.status === 403 || res.status === 429) {
+            for (let restIdx = batchIdx + 1; restIdx < batches.length; restIdx++) {
+              markUnavailable(batches[restIdx], reason);
+            }
+            break;
+          }
+          continue;
+        }
+
+        let data: {
+          ok?: boolean;
+          secretConfigured?: boolean;
+          results?: Record<string, Partial<OrderServerIntegrityCheck>>;
+        } | null = null;
+        try {
+          data = (await res.json()) as {
+            ok?: boolean;
+            secretConfigured?: boolean;
+            results?: Record<string, Partial<OrderServerIntegrityCheck>>;
+          };
+        } catch {
+          data = null;
+        }
+        if (isStale()) return {};
+
+        if (!data?.ok || !data.results || typeof data.results !== 'object') {
+          markUnavailable(batch, 'invalid_verifier_response');
+          anyServerUpdate = true;
+          continue;
+        }
+
+        for (const entry of batch) {
+          const rawVerdict = data.results[entry.id];
+          if (!rawVerdict || typeof rawVerdict !== 'object') {
+            markUnavailable([entry], 'missing_verdict');
+            anyServerUpdate = true;
+            continue;
+          }
+
+          if (rawVerdict.status === 'verified' && rawVerdict.verified === true) {
+            const verdict: OrderServerIntegrityCheck = {
+              verified: true,
+              status: 'verified',
+              reason: String(rawVerdict.reason || 'valid'),
+              fingerprint: entry.fingerprint,
+            };
+            this.orderIntegrityMap[entry.id] = verdict;
+            this.orderIntegrityCache.set(entry.id, {
+              fingerprint: entry.fingerprint,
+              check: verdict,
+            });
+            anyServerUpdate = true;
+          } else if (rawVerdict.status === 'tampered') {
+            const verdict: OrderServerIntegrityCheck = {
+              verified: false,
+              status: 'tampered',
+              reason: String(rawVerdict.reason || 'invalid_signature'),
+              fingerprint: entry.fingerprint,
+            };
+            this.orderIntegrityMap[entry.id] = verdict;
+            this.orderIntegrityCache.set(entry.id, {
+              fingerprint: entry.fingerprint,
+              check: verdict,
+            });
+            anyServerUpdate = true;
+          } else if (
+            rawVerdict.reason === 'secret_not_configured' ||
+            data.secretConfigured === false
+          ) {
+            // Signed order cannot be verified because ORDER_INTEGRITY_SECRET is unavailable on server
+            markUnavailable([entry], 'secret_not_configured');
+            anyServerUpdate = true;
+          } else {
+            // Signed order did not receive a valid verified/tampered verdict
+            markUnavailable([entry], String(rawVerdict.reason || 'invalid_verdict'));
+            anyServerUpdate = true;
+          }
+        }
+      } catch (err) {
+        clearTimeout(timer);
+        if (isStale()) return {};
+        const isAbort =
+          err instanceof Error &&
+          (err.name === 'AbortError' || err.message.toLowerCase().includes('abort'));
+        const reason = isAbort ? 'verification_timeout' : 'network_error';
+        for (let restIdx = batchIdx; restIdx < batches.length; restIdx++) {
+          markUnavailable(batches[restIdx], reason);
+        }
+        anyServerUpdate = true;
+        break;
+      }
+    }
+
+    if ((changedLocally || anyServerUpdate) && !isStale()) {
+      this.notifyOrderListeners();
+    }
+    return isStale() ? {} : { ...this.orderIntegrityMap };
+  }
+
   getOrdersSyncMeta(): OrdersSyncMeta {
     return {
+      status: this.ordersLoadStatus,
       hasLoaded: this.hasLoadedOrdersInSession,
       lastSyncAt: this.lastOrdersSyncAt,
       totalLoaded: this.cachedOrders.length,
       lastDeltaCount: this.lastOrdersDeltaCount,
+      lastDeletedCount: this.lastOrdersDeletedCount,
       lastMode: this.lastOrdersSyncMode,
+      truncated: this.ordersTruncated,
+      pendingLocalCount: pendingOrderQueue.readEntries().length,
+      errorMessage: this.ordersErrorMessage,
+      errorKind: this.ordersErrorKind,
     };
   }
 
   /**
-   * Clears loaded invoices from memory and returns to 0-read savings state.
+   * Clears loaded invoices from memory, invalidates any in-flight order request generation,
+   * and returns to 0-read savings state.
    */
   hideAdminOrders(): void {
+    this.ordersSyncGeneration += 1;
+    this.ordersSyncInflight = null;
     this.cachedOrders = [];
+    this.orderIntegrityMap = {};
+    this.orderIntegrityCache.clear();
     this.hasLoadedOrdersInSession = false;
+    this.ordersLoadStatus = 'idle';
+    this.ordersErrorMessage = undefined;
+    this.ordersErrorKind = undefined;
+    this.ordersTruncated = false;
     this.lastOrdersSyncAt = 0;
     this.lastOrdersDeltaCount = 0;
+    this.lastOrdersDeletedCount = 0;
     this.lastOrdersSyncMode = 'none';
     this.ordersWatermarkIso = '';
+    this.ordersServerWatermarkMs = 0;
+    this.ordersHasLegacyWithoutServerTs = false;
     this.ordersServerCount = -1;
     this.ordersHasLegacyWithoutUpdatedAt = false;
     this.notifyOrderListeners();
   }
 
   /**
+   * Fetches deletion tombstones from `order_deletions` created since the incremental watermark.
+   * Always queries authoritative `serverDeletedAt` (immune to clock skew!), and optionally
+   * also merges legacy `deletedAt`-only tombstones when working with a mixed history.
+   */
+  private async fetchOrderDeletionTombstonesSince(options: {
+    safeSinceServerMs: number;
+    safeSinceIso: string;
+    includeLegacyStringQuery: boolean;
+  }): Promise<{
+    supported: boolean;
+    deletions: Array<{ orderId: string; deletedAt: string; serverDeletedMs: number }>;
+  }> {
+    const sdk = await getFirestoreSdk();
+    const deletionsById = new Map<
+      string,
+      { orderId: string; deletedAt: string; serverDeletedMs: number }
+    >();
+    const PAGE_SIZE = 500;
+
+    const runTombstoneQuery = async (
+      fieldName: 'serverDeletedAt' | 'deletedAt',
+      sinceBound: unknown
+    ): Promise<void> => {
+      let lastDocSnap:
+        | import('firebase/firestore').QueryDocumentSnapshot<
+            import('firebase/firestore').DocumentData
+          >
+        | null = null;
+      let lastDocId = '';
+
+      for (let page = 0; page < 500; page++) {
+        const q: import('firebase/firestore').Query<
+          import('firebase/firestore').DocumentData
+        > = lastDocSnap
+          ? sdk.query(
+              sdk.collection(sdk.db, 'order_deletions'),
+              sdk.where(fieldName, '>=', sinceBound),
+              sdk.orderBy(fieldName, 'asc'),
+              sdk.startAfter(lastDocSnap),
+              sdk.limit(PAGE_SIZE)
+            )
+          : sdk.query(
+              sdk.collection(sdk.db, 'order_deletions'),
+              sdk.where(fieldName, '>=', sinceBound),
+              sdk.orderBy(fieldName, 'asc'),
+              sdk.limit(PAGE_SIZE)
+            );
+
+        const snap = await sdk.getDocsFromServer(q);
+        if (snap.empty) break;
+
+        snap.forEach((docSnap) => {
+          const data = docSnap.data() as {
+            orderId?: string;
+            deletedAt?: string;
+            serverDeletedAt?: unknown;
+          };
+          const orderId = String(data.orderId || docSnap.id || '').trim();
+          if (!orderId) return;
+          const serverDeletedMs = extractMillisFromTimestampLike(data.serverDeletedAt);
+          const serverDelIso = serverDeletedMs > 0 ? new Date(serverDeletedMs).toISOString() : '';
+          const deletedAt = serverDelIso || String(data.deletedAt || '');
+          const prev = deletionsById.get(orderId);
+          if (
+            !prev ||
+            serverDeletedMs > prev.serverDeletedMs ||
+            (serverDeletedMs === prev.serverDeletedMs && deletedAt > prev.deletedAt)
+          ) {
+            deletionsById.set(orderId, { orderId, deletedAt, serverDeletedMs });
+          }
+        });
+
+        if (snap.docs.length < PAGE_SIZE) break;
+        const tail = snap.docs[snap.docs.length - 1];
+        if (!tail || tail.id === lastDocId) break;
+        lastDocSnap = tail;
+        lastDocId = tail.id;
+      }
+    };
+
+    try {
+      const sinceServerBound = sdk.Timestamp
+        ? sdk.Timestamp.fromMillis(options.safeSinceServerMs)
+        : new Date(options.safeSinceServerMs);
+      await runTombstoneQuery('serverDeletedAt', sinceServerBound);
+
+      if (options.includeLegacyStringQuery && options.safeSinceIso) {
+        await runTombstoneQuery('deletedAt', options.safeSinceIso);
+      }
+
+      return { supported: true, deletions: Array.from(deletionsById.values()) };
+    } catch (err) {
+      const classified = classifyAdminOrdersError(err);
+      // Gracefully degrade ONLY when older deployed rules don't yet include /order_deletions
+      if (classified.kind === 'permission') {
+        return { supported: false, deletions: [] };
+      }
+      throw err;
+    }
+  }
+
+  /**
    * On-demand paginated & incremental invoice loader invoked ONLY inside the Pedidos tab.
-   * - First load (or `fullResync: true`): cursor-paginated full history (no 500 cap!).
-   * - Subsequent clicks: 1-RU server count check (detects cross-device deletions) +
-   *   incremental delta query (`updatedAt >= watermark - 60s`), avoiding re-downloading
-   *   hundreds/thousands of historical invoices!
-   * - Built-in 3-second click cooldown + inflight mutex against rapid spam clicks.
+   * - First load (or `fullResync: true`): cursor-paginated full history until exhaustion (no 12.5k cap!).
+   * - Subsequent clicks: ALWAYS uses authoritative `serverUpdatedAt` incremental query for modern
+   *   documents (even in mixed legacy + modern histories!), immune to past/future device clock skew,
+   *   plus targeted legacy `updatedAt` delta ONLY if legacy docs exist, plus `order_deletions`
+   *   tombstones and `getCountFromServer` reconciliation.
+   * - Monotonic `ordersSyncGeneration` + admin UID cancellation guarantees that calling
+   *   `hideAdminOrders()`, logging out, or switching admin while a query is in flight cleanly
+   *   discards the stale response and NEVER repopulates private state.
    */
   async loadAdminOrders(
-    options: boolean | { forceRefresh?: boolean; fullResync?: boolean } = true
+    options: boolean | { forceRefresh?: boolean; fullResync?: boolean; skipCooldown?: boolean } = true
   ): Promise<Order[]> {
-    if (!authService.getCurrentUser() || !authService.getRawFirebaseUser()) {
-      return this.cachedOrders;
+    const startAdmin = authService.getCurrentUser();
+    if (!startAdmin || !authService.getRawFirebaseUser()) {
+      return [];
     }
 
     const opts =
       typeof options === 'boolean'
-        ? { forceRefresh: options, fullResync: false }
+        ? { forceRefresh: options, fullResync: false, skipCooldown: false }
         : options;
     const fullResync = Boolean(opts.fullResync);
+    const skipCooldown = Boolean(opts.skipCooldown);
 
     // Anti-spam click cooldown (3s) — fullResync bypasses cooldown only if no inflight call
     const CLICK_COOLDOWN_MS = 3000;
     if (
       !fullResync &&
+      !skipCooldown &&
       this.hasLoadedOrdersInSession &&
+      this.ordersLoadStatus === 'loaded' &&
       this.lastOrdersSyncAt > 0 &&
       Date.now() - this.lastOrdersSyncAt < CLICK_COOLDOWN_MS
     ) {
@@ -1228,151 +2151,303 @@ class StoreService {
       return this.ordersSyncInflight;
     }
 
-    this.ordersSyncInflight = (async () => {
+    const requestGen = this.ordersSyncGeneration;
+    const requestUid = startAdmin.uid;
+    const isStaleRequest = (): boolean =>
+      requestGen !== this.ordersSyncGeneration ||
+      !authService.getCurrentUser() ||
+      authService.getCurrentUser()?.uid !== requestUid;
+
+    this.ordersLoadStatus = 'loading';
+    this.ordersErrorMessage = undefined;
+    this.ordersErrorKind = undefined;
+    this.notifyOrderListeners();
+
+    let currentPromise: Promise<Order[]> | null = null;
+    currentPromise = (async () => {
       try {
         await this.flushPendingOrders();
-        const sdk = await getFirestoreSdk();
+        if (isStaleRequest()) return [];
 
-        const canTryIncremental =
-          !fullResync &&
-          this.hasLoadedOrdersInSession &&
-          Boolean(this.ordersWatermarkIso) &&
-          !this.ordersHasLegacyWithoutUpdatedAt;
+        const sdk = await getFirestoreSdk();
+        if (isStaleRequest()) return [];
+
+        const canTryIncremental = !fullResync && this.hasLoadedOrdersInSession;
 
         if (canTryIncremental) {
           try {
-            // 1. Lightweight 1-RU count aggregation to detect deletions made from other devices
-            const countSnap = await sdk.getCountFromServer(sdk.collection(sdk.db, 'orders'));
-            const liveServerCount = countSnap.data().count;
+            // 60s overlap window handles concurrent edits safely via ID dedup.
+            // Authoritative server-timestamp cursor ALWAYS runs (even in mixed legacy+modern histories!):
+            // if ordersServerWatermarkMs === 0 (100% legacy so far), bound = 1ms matches ONLY newly
+            // stamped modern documents and skips all historical legacy documents (0 extra reads!).
+            const safeSinceServerMs =
+              this.ordersServerWatermarkMs > 0
+                ? Math.max(1, this.ordersServerWatermarkMs - 60_000)
+                : 1;
+            const safeSinceServerVal = sdk.Timestamp
+              ? sdk.Timestamp.fromMillis(safeSinceServerMs)
+              : new Date(safeSinceServerMs);
 
-            if (this.ordersServerCount >= 0 && liveServerCount < this.ordersServerCount) {
-              // At least one order was deleted elsewhere -> clean full resync to reconcile deletions
-              return await this.runFullPaginatedOrdersLoad();
-            }
+            const hasLegacyDocs = this.ordersHasLegacyWithoutServerTs;
+            const safeSinceIso = this.ordersWatermarkIso
+              ? new Date(
+                  Math.max(0, (new Date(this.ordersWatermarkIso).getTime() || 0) - 60_000)
+                ).toISOString()
+              : '';
 
-            // 2. 60s overlap window handles concurrent edits & minor clock skew safely via ID dedup
-            const watermarkMs = new Date(this.ordersWatermarkIso).getTime();
-            const safeSinceIso = Number.isFinite(watermarkMs)
-              ? new Date(Math.max(0, watermarkMs - 60_000)).toISOString()
-              : this.ordersWatermarkIso;
-
-            const deltaOrders: Order[] = [];
-            let lastDocSnap:
-              | import('firebase/firestore').QueryDocumentSnapshot<
-                  import('firebase/firestore').DocumentData
-                >
-              | null = null;
             const PAGE_SIZE = 500;
+            const runPaginatedDeltaQuery = async (
+              fieldName: 'serverUpdatedAt' | 'updatedAt',
+              bound: unknown
+            ): Promise<{ items: Order[]; complete: boolean }> => {
+              const items: Order[] = [];
+              const seenIds = new Set<string>();
+              let lastDocSnap:
+                | import('firebase/firestore').QueryDocumentSnapshot<
+                    import('firebase/firestore').DocumentData
+                  >
+                | null = null;
+              let lastDocId = '';
+              let complete = false;
 
-            for (let page = 0; page < 20; page++) {
-              const q: import('firebase/firestore').Query<
-                import('firebase/firestore').DocumentData
-              > = lastDocSnap
-                ? sdk.query(
-                    sdk.collection(sdk.db, 'orders'),
-                    sdk.where('updatedAt', '>=', safeSinceIso),
-                    sdk.orderBy('updatedAt', 'asc'),
-                    sdk.startAfter(lastDocSnap),
-                    sdk.limit(PAGE_SIZE)
-                  )
-                : sdk.query(
-                    sdk.collection(sdk.db, 'orders'),
-                    sdk.where('updatedAt', '>=', safeSinceIso),
-                    sdk.orderBy('updatedAt', 'asc'),
-                    sdk.limit(PAGE_SIZE)
-                  );
+              for (let page = 0; page < 500; page++) {
+                const q: import('firebase/firestore').Query<
+                  import('firebase/firestore').DocumentData
+                > = lastDocSnap
+                  ? sdk.query(
+                      sdk.collection(sdk.db, 'orders'),
+                      sdk.where(fieldName, '>=', bound),
+                      sdk.orderBy(fieldName, 'asc'),
+                      sdk.startAfter(lastDocSnap),
+                      sdk.limit(PAGE_SIZE)
+                    )
+                  : sdk.query(
+                      sdk.collection(sdk.db, 'orders'),
+                      sdk.where(fieldName, '>=', bound),
+                      sdk.orderBy(fieldName, 'asc'),
+                      sdk.limit(PAGE_SIZE)
+                    );
 
-              let snap: import('firebase/firestore').QuerySnapshot<
-                import('firebase/firestore').DocumentData
-              >;
-              try {
-                snap = await sdk.getDocsFromServer(q);
-              } catch {
-                snap = await sdk.getDocs(q);
+                const snap = await sdk.getDocsFromServer(q);
+                if (isStaleRequest()) return { items: [], complete: false };
+
+                if (snap.empty) {
+                  complete = true;
+                  break;
+                }
+                snap.forEach((docSnap) => {
+                  if (seenIds.has(docSnap.id)) return;
+                  seenIds.add(docSnap.id);
+                  const data = docSnap.data() as Order;
+                  items.push({ ...data, id: data.id || docSnap.id });
+                });
+                if (snap.docs.length < PAGE_SIZE) {
+                  complete = true;
+                  break;
+                }
+                const tail = snap.docs[snap.docs.length - 1];
+                if (!tail || tail.id === lastDocId) break;
+                lastDocSnap = tail;
+                lastDocId = tail.id;
               }
 
-              if (snap.empty) break;
-              snap.forEach((docSnap) => {
-                const data = docSnap.data() as Order;
-                deltaOrders.push({ ...data, id: data.id || docSnap.id });
-              });
-              if (snap.docs.length < PAGE_SIZE) break;
-              lastDocSnap = snap.docs[snap.docs.length - 1];
+              return { items, complete };
+            };
+
+            // 1a. Primary authoritative server-timestamp incremental query (ALWAYS active, immune to clock skew)
+            const serverDelta = await runPaginatedDeltaQuery('serverUpdatedAt', safeSinceServerVal);
+            if (isStaleRequest()) return [];
+            if (!serverDelta.complete) {
+              return await this.runFullPaginatedOrdersLoad(requestGen, requestUid);
             }
 
-            // Merge delta by ID (new/updated server docs overwrite older local copies)
+            // 1b. Secondary legacy string-timestamp delta ONLY when legacy orders without serverUpdatedAt exist
+            const deltaById = new Map<string, Order>();
+            for (const docItem of serverDelta.items) {
+              deltaById.set(docItem.id, docItem);
+            }
+
+            if (hasLegacyDocs && safeSinceIso) {
+              const legacyDelta = await runPaginatedDeltaQuery('updatedAt', safeSinceIso);
+              if (isStaleRequest()) return [];
+              if (!legacyDelta.complete) {
+                return await this.runFullPaginatedOrdersLoad(requestGen, requestUid);
+              }
+              for (const docItem of legacyDelta.items) {
+                if (!deltaById.has(docItem.id)) {
+                  deltaById.set(docItem.id, docItem);
+                }
+              }
+            }
+
+            const deltaOrders = Array.from(deltaById.values());
+
+            // 2. Fetch deletion tombstones since safeSince (handles A deleted + C created!)
+            const tombstoneRes = await this.fetchOrderDeletionTombstonesSince({
+              safeSinceServerMs,
+              safeSinceIso,
+              includeLegacyStringQuery: hasLegacyDocs && Boolean(safeSinceIso),
+            });
+            if (isStaleRequest()) return [];
+
+            // 3. Merge server-only state cleanly (NEVER mix local pending orders into cachedOrders!)
             const mergedById = new Map<string, Order>();
             for (const existing of this.cachedOrders) {
               mergedById.set(existing.id, existing);
             }
-            for (const fresh of deltaOrders) {
-              mergedById.set(fresh.id, fresh);
-            }
-            const pendingLocal = this.readPendingOrdersQueue();
-            for (const pending of pendingLocal) {
-              if (!mergedById.has(pending.id)) {
-                mergedById.set(pending.id, pending);
+
+            const deletionMap = new Map<string, { deletedAt: string; serverDeletedMs: number }>();
+            let deletedCount = 0;
+            for (const del of tombstoneRes.deletions) {
+              deletionMap.set(del.orderId, {
+                deletedAt: del.deletedAt,
+                serverDeletedMs: del.serverDeletedMs,
+              });
+              if (mergedById.delete(del.orderId)) {
+                deletedCount += 1;
               }
             }
 
-            // Sanity check: if server has more orders than merged (e.g. a legacy order without updatedAt appeared),
-            // reconcile via full paginated load so nothing is ever missed.
-            const mergedServerApprox = mergedById.size - pendingLocal.filter((p) => !deltaOrders.some((d) => d.id === p.id)).length;
-            if (liveServerCount > mergedServerApprox + pendingLocal.length) {
-              return await this.runFullPaginatedOrdersLoad();
+            for (const fresh of deltaOrders) {
+              const delInfo = deletionMap.get(fresh.id);
+              if (!delInfo) {
+                mergedById.set(fresh.id, fresh);
+                continue;
+              }
+              const freshServerMs = extractMillisFromTimestampLike(fresh.serverUpdatedAt);
+              if (freshServerMs > 0 && delInfo.serverDeletedMs > 0) {
+                if (freshServerMs > delInfo.serverDeletedMs) {
+                  mergedById.set(fresh.id, fresh);
+                }
+              } else {
+                const freshStamp = String(fresh.updatedAt || fresh.createdAt || '');
+                if (freshStamp && freshStamp > delInfo.deletedAt) {
+                  mergedById.set(fresh.id, fresh);
+                }
+              }
+            }
+
+            // 4. Server count verification safety net:
+            // Catches out-of-band deletions (e.g. manual Firebase Console delete without tombstone)
+            // OR brand-new legacy docs created without serverUpdatedAt/updatedAt.
+            let liveServerCount = mergedById.size;
+            try {
+              const countSnap = await sdk.getCountFromServer(sdk.collection(sdk.db, 'orders'));
+              if (isStaleRequest()) return [];
+              liveServerCount = countSnap.data().count;
+            } catch (countErr) {
+              const classifiedCountErr = classifyAdminOrdersError(countErr);
+              if (classifiedCountErr.kind === 'quota' || classifiedCountErr.kind === 'network') {
+                throw countErr;
+              }
+            }
+
+            if (isStaleRequest()) return [];
+
+            if (liveServerCount !== mergedById.size) {
+              return await this.runFullPaginatedOrdersLoad(requestGen, requestUid);
             }
 
             const mergedList = this.sortOrdersNewestFirst(Array.from(mergedById.values()));
-            const wm = this.computeMaxOrderWatermark(mergedList);
+            const wm = this.computeMaxOrderWatermark(
+              mergedList,
+              tombstoneRes.deletions.map((d) => d.deletedAt),
+              tombstoneRes.deletions.map((d) => d.serverDeletedMs).filter((ms) => ms > 0)
+            );
             if (wm.watermarkIso && wm.watermarkIso > this.ordersWatermarkIso) {
               this.ordersWatermarkIso = wm.watermarkIso;
             }
+            if (wm.serverWatermarkMs > this.ordersServerWatermarkMs) {
+              this.ordersServerWatermarkMs = wm.serverWatermarkMs;
+            }
+            this.ordersHasLegacyWithoutServerTs = wm.hasLegacyWithoutServerTs;
+            this.ordersHasLegacyWithoutUpdatedAt = wm.hasLegacyWithoutUpdatedAt;
             this.ordersServerCount = liveServerCount;
             this.cachedOrders = mergedList;
             this.hasLoadedOrdersInSession = true;
+            this.ordersLoadStatus = 'loaded';
+            this.ordersTruncated = false;
+            this.ordersErrorMessage = undefined;
+            this.ordersErrorKind = undefined;
             this.lastOrdersSyncAt = Date.now();
             this.lastOrdersDeltaCount = deltaOrders.length;
+            this.lastOrdersDeletedCount = deletedCount;
             this.lastOrdersSyncMode = 'incremental';
             this.notifyOrderListeners();
             return mergedList;
-          } catch {
-            // If incremental query fails (e.g., index missing or offline), fall back cleanly to full paginated load
+          } catch (incErr) {
+            if (isStaleRequest()) return [];
+            const classified = classifyAdminOrdersError(incErr);
+            // CRITICAL: NEVER turn a quota, network, or permission failure into a full-history download!
+            // Only fall back to full paginated load for index/precondition errors.
+            if (classified.rawCode !== 'failed-precondition') {
+              throw incErr;
+            }
           }
         }
 
-        return await this.runFullPaginatedOrdersLoad();
+        return await this.runFullPaginatedOrdersLoad(requestGen, requestUid);
       } catch (err) {
-        console.warn('Admin orders load notice:', err);
-        this.hasLoadedOrdersInSession = true;
+        if (isStaleRequest()) return [];
+        const classified = classifyAdminOrdersError(err);
+        console.warn('Admin orders sync failed:', classified.rawCode, err);
+        this.ordersErrorMessage = classified.message;
+        this.ordersErrorKind = classified.kind;
+        // CRITICAL: Never falsely mark first-load failure as `hasLoaded = true` ("0 facturas")!
+        if (this.hasLoadedOrdersInSession) {
+          this.ordersLoadStatus = 'stale_error';
+        } else {
+          this.ordersLoadStatus = 'error';
+          this.hasLoadedOrdersInSession = false;
+        }
         this.notifyOrderListeners();
         return this.cachedOrders;
       } finally {
-        this.ordersSyncInflight = null;
+        if (this.ordersSyncInflight === currentPromise) {
+          this.ordersSyncInflight = null;
+        }
       }
     })();
 
-    return this.ordersSyncInflight;
+    this.ordersSyncInflight = currentPromise;
+    return currentPromise;
   }
 
-  private async runFullPaginatedOrdersLoad(): Promise<Order[]> {
-    const serverOrders = await this.fetchAllCollectionPaginated<Order>('orders', {
+  private async runFullPaginatedOrdersLoad(
+    requestGen: number,
+    requestUid: string
+  ): Promise<Order[]> {
+    const isStale = (): boolean =>
+      requestGen !== this.ordersSyncGeneration ||
+      !authService.getCurrentUser() ||
+      authService.getCurrentUser()?.uid !== requestUid;
+
+    const paginated = await this.fetchAllCollectionPaginatedDetailed<Order>('orders', {
       pageSize: 500,
       serverFirst: true,
-      maxPages: 25,
     });
-    const pendingLocal = this.readPendingOrdersQueue();
-    const serverIds = new Set(serverOrders.map((o) => o.id));
-    const uniquePending = pendingLocal.filter((o) => !serverIds.has(o.id));
-    const uniqueOrders = this.sortOrdersNewestFirst([...uniquePending, ...serverOrders]);
+    if (isStale()) return [];
 
-    const wm = this.computeMaxOrderWatermark(serverOrders);
+    const serverOrders = paginated.items;
+    const uniqueOrders = this.sortOrdersNewestFirst(serverOrders);
+
+    const wm = this.computeMaxOrderWatermark(uniqueOrders);
     this.ordersWatermarkIso = wm.watermarkIso;
+    this.ordersServerWatermarkMs = wm.serverWatermarkMs;
+    this.ordersHasLegacyWithoutServerTs = wm.hasLegacyWithoutServerTs;
     this.ordersHasLegacyWithoutUpdatedAt = wm.hasLegacyWithoutUpdatedAt;
-    this.ordersServerCount = serverOrders.length;
+    this.ordersServerCount = uniqueOrders.length;
     this.cachedOrders = uniqueOrders;
     this.hasLoadedOrdersInSession = true;
+    this.ordersTruncated = paginated.truncated;
+    this.ordersLoadStatus = paginated.truncated ? 'stale_error' : 'loaded';
+    this.ordersErrorMessage = paginated.truncated
+      ? `Se cargaron ${uniqueOrders.length} facturas, pero el límite de seguridad de paginación se alcanzó antes de completar el historial.`
+      : undefined;
+    this.ordersErrorKind = paginated.truncated ? 'unknown' : undefined;
     this.lastOrdersSyncAt = Date.now();
-    this.lastOrdersDeltaCount = serverOrders.length;
+    this.lastOrdersDeltaCount = uniqueOrders.length;
+    this.lastOrdersDeletedCount = 0;
     this.lastOrdersSyncMode = 'full';
     this.notifyOrderListeners();
     return uniqueOrders;
@@ -1393,6 +2468,12 @@ class StoreService {
         forceRefresh: true,
         fullResync: Boolean(options?.fullResync),
       });
+      return;
+    }
+
+    const TAB_COOLDOWN_MS = 3000;
+    const lastAt = this.lastTabSyncAt[tab] || 0;
+    if (!options?.fullResync && lastAt > 0 && Date.now() - lastAt < TAB_COOLDOWN_MS) {
       return;
     }
 
@@ -1441,7 +2522,9 @@ class StoreService {
           }
           this.markCatalogSyncedNow();
         }
-        this.lastAdminSyncAt = Date.now();
+        const now = Date.now();
+        this.lastTabSyncAt[tab] = now;
+        this.lastAdminSyncAt = now;
       } finally {
         delete this.tabSyncInflight[tab];
       }
@@ -1552,16 +2635,29 @@ class StoreService {
   }
 
   private clearAdminPrivateData() {
+    this.ordersSyncGeneration += 1;
+    this.ordersSyncInflight = null;
+    this.adminSyncInflight = null;
     this.lastAdminSyncAt = 0;
     this.lastOrdersSyncAt = 0;
     this.lastOrdersDeltaCount = 0;
+    this.lastOrdersDeletedCount = 0;
     this.lastOrdersSyncMode = 'none';
+    this.ordersLoadStatus = 'idle';
+    this.ordersErrorMessage = undefined;
+    this.ordersErrorKind = undefined;
+    this.ordersTruncated = false;
     this.ordersWatermarkIso = '';
+    this.ordersServerWatermarkMs = 0;
+    this.ordersHasLegacyWithoutServerTs = false;
     this.ordersServerCount = -1;
     this.ordersHasLegacyWithoutUpdatedAt = false;
     this.hasLoadedOrdersInSession = false;
     this.cachedInventory = {};
     this.cachedOrders = [];
+    this.orderIntegrityMap = {};
+    this.orderIntegrityCache.clear();
+    this.lastTabSyncAt = {};
     this.notifyInventoryListeners();
     this.notifyOrderListeners();
   }
@@ -1829,8 +2925,9 @@ class StoreService {
     });
 
     try {
-      const { db, doc, setDoc } = await getFirestoreSdk();
-      await setDoc(doc(db, 'brands', id), newBrand);
+      await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+        batch.set(sdk.doc(sdk.db, 'brands', id), newBrand);
+      });
     } catch (error) {
       throw this.formatFirestoreAdminError(error, 'No se pudo guardar la marca en la base de datos.');
     }
@@ -1879,6 +2976,16 @@ class StoreService {
         ? this.buildUniqueBrandSlug(nextName, id)
         : current.slug || this.buildUniqueBrandSlug(nextName, id);
 
+    // No-op write guard: avoid burning Firestore write units when nothing changed
+    if (
+      nextName === current.name &&
+      nextLogo === current.logoUrl &&
+      nextDesc === (current.description || '') &&
+      nextSlug === current.slug
+    ) {
+      return current;
+    }
+
     const updatedBrand: Brand = sanitizeForFirestore({
       id: current.id,
       name: nextName,
@@ -1890,8 +2997,9 @@ class StoreService {
     });
 
     try {
-      const { db, doc, setDoc } = await getFirestoreSdk();
-      await setDoc(doc(db, 'brands', id), updatedBrand);
+      await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+        batch.set(sdk.doc(sdk.db, 'brands', id), updatedBrand);
+      });
     } catch (error) {
       throw this.formatFirestoreAdminError(error, 'No se pudo actualizar la marca en la base de datos.');
     }
@@ -1917,7 +3025,7 @@ class StoreService {
     const linkedProducts = this.cachedProducts.filter((p) => p.brandId === id);
 
     try {
-      const { db, doc, writeBatch, deleteDoc, deleteField } = await getFirestoreSdk();
+      const { db, doc, writeBatch, deleteField } = await getFirestoreSdk();
       const CHUNK_SIZE = 400;
       for (let i = 0; i < linkedProducts.length; i += CHUNK_SIZE) {
         const chunk = linkedProducts.slice(i, i + CHUNK_SIZE);
@@ -1931,7 +3039,9 @@ class StoreService {
         }
         await batch.commit();
       }
-      await deleteDoc(doc(db, 'brands', id));
+      await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+        batch.delete(sdk.doc(sdk.db, 'brands', id));
+      });
     } catch (error) {
       throw this.formatFirestoreAdminError(error, 'No se pudo eliminar la marca en la base de datos.');
     }
@@ -1998,6 +3108,7 @@ class StoreService {
         }
         await batch.commit();
       }
+      await this.bumpCatalogSentinelImmediate();
     } catch (error) {
       throw this.formatFirestoreAdminError(error, 'No se pudieron asociar los productos a la marca.');
     }
@@ -2051,6 +3162,7 @@ class StoreService {
         }
         await batch.commit();
       }
+      await this.bumpCatalogSentinelImmediate();
     } catch (error) {
       throw this.formatFirestoreAdminError(error, 'No se pudieron desvincular los productos de la marca.');
     }
@@ -2187,8 +3299,9 @@ class StoreService {
     });
 
     try {
-      const { db, doc, setDoc } = await getFirestoreSdk();
-      await setDoc(doc(db, 'categories', id), newCategory);
+      await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+        batch.set(sdk.doc(sdk.db, 'categories', id), newCategory);
+      });
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -2248,6 +3361,17 @@ class StoreService {
       nextName.toLowerCase() !== current.name.toLowerCase()
         ? this.buildUniqueCategorySlug(nextName, id)
         : current.slug;
+
+    // No-op write guard: avoid burning Firestore write units when nothing changed
+    if (
+      !nameChanged &&
+      nextDesc === (current.description || '') &&
+      nextImg === (current.imageUrl || '') &&
+      nextSlug === current.slug
+    ) {
+      return current;
+    }
+
     const now = new Date().toISOString();
 
     const updatedCategory: CategoryItem = sanitizeForFirestore({
@@ -2271,8 +3395,10 @@ class StoreService {
       : [];
 
     try {
-      const { db, doc, setDoc, writeBatch } = await getFirestoreSdk();
-      await setDoc(doc(db, 'categories', id), updatedCategory);
+      const { db, doc, writeBatch } = await getFirestoreSdk();
+      await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+        batch.set(sdk.doc(sdk.db, 'categories', id), updatedCategory);
+      });
       if (affectedProducts.length > 0) {
         const CHUNK_SIZE = 400;
         for (let i = 0; i < affectedProducts.length; i += CHUNK_SIZE) {
@@ -2291,6 +3417,7 @@ class StoreService {
           }
           await batch.commit();
         }
+        await this.bumpCatalogSentinelImmediate();
       }
     } catch (error) {
       throw this.formatFirestoreAdminError(
@@ -2340,7 +3467,7 @@ class StoreService {
     );
 
     try {
-      const { db, doc, writeBatch, deleteDoc, deleteField } = await getFirestoreSdk();
+      const { db, doc, writeBatch, deleteField } = await getFirestoreSdk();
       const CHUNK_SIZE = 400;
       for (let i = 0; i < linkedProducts.length; i += CHUNK_SIZE) {
         const chunk = linkedProducts.slice(i, i + CHUNK_SIZE);
@@ -2356,7 +3483,9 @@ class StoreService {
         }
         await batch.commit();
       }
-      await deleteDoc(doc(db, 'categories', id));
+      await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+        batch.delete(sdk.doc(sdk.db, 'categories', id));
+      });
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -2415,12 +3544,11 @@ class StoreService {
     }
 
     try {
-      const { db, doc, writeBatch } = await getFirestoreSdk();
-      const batch = writeBatch(db);
-      for (const cat of reordered) {
-        batch.set(doc(db, 'categories', cat.id), sanitizeForFirestore(cat));
-      }
-      await batch.commit();
+      await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+        for (const cat of reordered) {
+          batch.set(sdk.doc(sdk.db, 'categories', cat.id), sanitizeForFirestore(cat));
+        }
+      });
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -2482,8 +3610,9 @@ class StoreService {
     });
 
     try {
-      const { db, doc, setDoc } = await getFirestoreSdk();
-      await setDoc(doc(db, 'categories', categoryId), updatedParent);
+      await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+        batch.set(sdk.doc(sdk.db, 'categories', categoryId), updatedParent);
+      });
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -2570,8 +3699,10 @@ class StoreService {
       : [];
 
     try {
-      const { db, doc, setDoc, writeBatch } = await getFirestoreSdk();
-      await setDoc(doc(db, 'categories', categoryId), updatedParent);
+      const { db, doc, writeBatch } = await getFirestoreSdk();
+      await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+        batch.set(sdk.doc(sdk.db, 'categories', categoryId), updatedParent);
+      });
       if (affectedProducts.length > 0) {
         const CHUNK_SIZE = 400;
         for (let i = 0; i < affectedProducts.length; i += CHUNK_SIZE) {
@@ -2590,6 +3721,7 @@ class StoreService {
           }
           await batch.commit();
         }
+        await this.bumpCatalogSentinelImmediate();
       }
     } catch (error) {
       throw this.formatFirestoreAdminError(
@@ -2655,7 +3787,7 @@ class StoreService {
     });
 
     try {
-      const { db, doc, setDoc, writeBatch, deleteField } = await getFirestoreSdk();
+      const { db, doc, writeBatch, deleteField } = await getFirestoreSdk();
       const CHUNK_SIZE = 400;
       for (let i = 0; i < linkedProducts.length; i += CHUNK_SIZE) {
         const chunk = linkedProducts.slice(i, i + CHUNK_SIZE);
@@ -2669,7 +3801,9 @@ class StoreService {
         }
         await batch.commit();
       }
-      await setDoc(doc(db, 'categories', categoryId), updatedParent);
+      await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+        batch.set(sdk.doc(sdk.db, 'categories', categoryId), updatedParent);
+      });
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -2736,8 +3870,9 @@ class StoreService {
     });
 
     try {
-      const { db, doc, setDoc } = await getFirestoreSdk();
-      await setDoc(doc(db, 'categories', categoryId), updatedParent);
+      await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+        batch.set(sdk.doc(sdk.db, 'categories', categoryId), updatedParent);
+      });
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -2813,6 +3948,7 @@ class StoreService {
         }
         await batch.commit();
       }
+      await this.bumpCatalogSentinelImmediate();
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -2869,6 +4005,7 @@ class StoreService {
         }
         await batch.commit();
       }
+      await this.bumpCatalogSentinelImmediate();
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -2919,19 +4056,18 @@ class StoreService {
     const nextCatalogAvailability = mapSupplierStatusToCatalogAvailability(supplierStatus);
 
     try {
-      const { db, doc, writeBatch } = await getFirestoreSdk();
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'product_inventory', productId), nextRecord);
-      batch.set(
-        doc(db, 'products', productId),
-        sanitizeForFirestore({
-          catalogAvailability: nextCatalogAvailability,
-          stock: 0,
-          updatedAt: now,
-        }),
-        { merge: true }
-      );
-      await batch.commit();
+      await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+        batch.set(sdk.doc(sdk.db, 'product_inventory', productId), nextRecord);
+        batch.set(
+          sdk.doc(sdk.db, 'products', productId),
+          sanitizeForFirestore({
+            catalogAvailability: nextCatalogAvailability,
+            stock: 0,
+            updatedAt: now,
+          }),
+          { merge: true }
+        );
+      });
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -3087,6 +4223,7 @@ class StoreService {
         }
         await batch.commit();
       }
+      await this.bumpCatalogSentinelImmediate();
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -3216,11 +4353,10 @@ class StoreService {
     );
 
     try {
-      const { db, doc, writeBatch } = await getFirestoreSdk();
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'products', id), newProduct);
-      batch.set(doc(db, 'product_inventory', id), invRecord);
-      await batch.commit();
+      await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+        batch.set(sdk.doc(sdk.db, 'products', id), newProduct);
+        batch.set(sdk.doc(sdk.db, 'product_inventory', id), invRecord);
+      });
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -3417,15 +4553,15 @@ class StoreService {
     }
 
     try {
-      const { db, doc, setDoc, writeBatch } = await getFirestoreSdk();
-      if (productChanged && nextInvRecord && inventoryChanged) {
-        const batch = writeBatch(db);
-        batch.set(doc(db, 'products', id), updated);
-        batch.set(doc(db, 'product_inventory', id), nextInvRecord);
-        await batch.commit();
-      } else if (productChanged) {
-        await setDoc(doc(db, 'products', id), updated);
+      if (productChanged) {
+        await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+          batch.set(sdk.doc(sdk.db, 'products', id), updated);
+          if (nextInvRecord && inventoryChanged) {
+            batch.set(sdk.doc(sdk.db, 'product_inventory', id), nextInvRecord);
+          }
+        });
       } else if (nextInvRecord && inventoryChanged) {
+        const { db, doc, setDoc } = await getFirestoreSdk();
         await setDoc(doc(db, 'product_inventory', id), nextInvRecord);
       }
     } catch (error) {
@@ -3456,11 +4592,10 @@ class StoreService {
     this.ensureAdminAuthorized();
 
     try {
-      const { db, doc, writeBatch } = await getFirestoreSdk();
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'products', id));
-      batch.delete(doc(db, 'product_inventory', id));
-      await batch.commit();
+      await this.commitBatchWithCatalogSentinel((batch, sdk) => {
+        batch.delete(sdk.doc(sdk.db, 'products', id));
+        batch.delete(sdk.doc(sdk.db, 'product_inventory', id));
+      });
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -3858,29 +4993,50 @@ class StoreService {
 
     // Immediately keep in local pending queue BEFORE background dispatch so immediate tab closure
     // or crash never loses the order record! Removed immediately once server confirms persistence.
+    // NOTE: Never mix unsynced local pending orders into `this.cachedOrders` (server KPIs stay pure!).
     pendingOrderQueue.enqueue(normalized, rawCartItems);
-
-    if (this.hasLoadedOrdersInSession) {
-      this.cachedOrders = this.sortOrdersNewestFirst([
-        normalized,
-        ...this.cachedOrders.filter((o) => o.id !== orderId),
-      ]);
-      this.notifyOrderListeners();
-    }
+    this.scheduleNextPendingOrderFlush();
+    this.notifyOrderListeners();
 
     return normalized;
   }
 
   /**
-   * Sends an order via `/api/orders` (using `keepalive: true` so it survives immediate tab close
-   * after WhatsApp opens!) and falls back to lazy Firestore `setDoc` only in local Vite dev where
-   * `/api/orders` returns 404. Never blocks or throws to the customer UI.
+   * Schedules a single timer ONLY when retryable unsynced orders exist in the queue.
+   * Guarantees ZERO periodic background polling when the queue is empty!
+   */
+  scheduleNextPendingOrderFlush(): void {
+    if (this.pendingFlushTimer) {
+      clearTimeout(this.pendingFlushTimer);
+      this.pendingFlushTimer = null;
+    }
+    const nextDueAt = pendingOrderQueue.getNextDueTimestamp();
+    if (nextDueAt === null) {
+      return;
+    }
+    const delayMs = Math.max(250, Math.min(nextDueAt - Date.now(), 60 * 60 * 1000));
+    this.pendingFlushTimer = setTimeout(() => {
+      this.pendingFlushTimer = null;
+      void this.flushPendingOrders();
+    }, delayMs);
+    // Allow Node.js test scripts to exit cleanly without waiting for long backoff timers
+    const unrefFn = (this.pendingFlushTimer as unknown as { unref?: () => void })?.unref;
+    if (typeof unrefFn === 'function') {
+      unrefFn.call(this.pendingFlushTimer);
+    }
+  }
+
+  /**
+   * Sends an order via `/api/orders` (using `keepalive: true` based on REAL UTF-8 byte length < 60 KiB)
+   * and falls back to lazy Firestore `setDoc` ONLY in explicit local dev when `/api/orders` returns 404.
+   * Never blocks or throws to the customer UI.
    */
   async submitOrderInBackground(
     order: Order,
     rawCartItems: RawCheckoutItem[],
-    honeypot = ''
-  ): Promise<{ synced: boolean; deduplicated?: boolean; errorKind?: 'transient' | 'quota' | 'permanent' }> {
+    honeypot = '',
+    options?: { isRetry?: boolean; ignoreCooldown?: boolean }
+  ): Promise<SubmitOrderBackgroundResult> {
     const normalized = this.normalizeOrderForPersistence(order);
     if (!normalized) {
       pendingOrderQueue.enqueue(order, rawCartItems, {
@@ -3891,27 +5047,43 @@ class StoreService {
       return { synced: false, errorKind: 'permanent' };
     }
 
-    // If global write-quota cooldown is active, skip network attempt to avoid retry storms
-    if (pendingOrderQueue.isWriteQuotaCooldownActive()) {
+    const remoteBackupKnownConfigured =
+      safeLocalStorage.getItem('dulzara_remote_backup_configured') === '1';
+    const isRetry = Boolean(options?.isRetry);
+    const ignoreCooldown = Boolean(options?.ignoreCooldown);
+
+    // If global write-quota cooldown is active:
+    // - On automatic retries: ALWAYS skip network calls (0 retry spam!).
+    // - On initial checkout: skip network call unless server previously indicated an independent
+    //   remote backup webhook is configured (so remote backup is never blocked by Firestore quota!).
+    if (
+      !ignoreCooldown &&
+      pendingOrderQueue.isWriteQuotaCooldownActive() &&
+      (isRetry || !remoteBackupKnownConfigured)
+    ) {
       pendingOrderQueue.enqueue(normalized, rawCartItems, {
         kind: 'quota',
         code: 'quota-cooldown',
         message: 'En espera por enfriamiento de cuota de escritura.',
       });
+      this.scheduleNextPendingOrderFlush();
       return { synced: false, errorKind: 'quota' };
     }
 
-    // 1. Primary path: server-validated `/api/orders` with `keepalive: true`
+    // 1. Primary path: server-validated `/api/orders` with UTF-8 byte-checked `keepalive: true`
     if (typeof fetch === 'function') {
       try {
         const bodyJson = JSON.stringify({
           orderId: normalized.id,
           customer: normalized.customer,
           items: rawCartItems,
+          createdAt: normalized.createdAt,
+          clientQuotedSubtotal: normalized.subtotal,
+          clientQuotedTotal: normalized.total,
           _hp: honeypot,
         });
-        // Fetch `keepalive` supports up to ~64 KiB; enable automatically for payloads under 60 KiB
-        const useKeepalive = bodyJson.length < 60_000;
+        // Fetch `keepalive` enforces a strict 64 KiB UTF-8 byte limit (NOT UTF-16 `.length`)
+        const useKeepalive = getUtf8ByteLength(bodyJson) < 60_000;
         const res = await fetch('/api/orders', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -3921,62 +5093,89 @@ class StoreService {
 
         const contentType = res.headers.get('content-type') || '';
         const isJson = contentType.includes('application/json');
-
-        if (res.ok && isJson) {
-          const data = (await res.json()) as {
-            ok?: boolean;
-            persisted?: boolean;
-            deduplicated?: boolean;
-            backupSent?: boolean;
-            order?: Order;
-            errorKind?: 'transient' | 'quota' | 'permanent';
-            errorCode?: string;
-            error?: string;
-          };
-
-          if (data.persisted || data.deduplicated) {
-            pendingOrderQueue.remove(normalized.id);
-            if (data.order && this.hasLoadedOrdersInSession) {
-              this.cachedOrders = this.sortOrdersNewestFirst([
-                data.order,
-                ...this.cachedOrders.filter((o) => o.id !== normalized.id),
-              ]);
-              this.notifyOrderListeners();
-            }
-            return { synced: true, deduplicated: Boolean(data.deduplicated) };
+        let parsedPayload: (ServerOrderApiResponseLike & { remoteBackupConfigured?: boolean }) | null = null;
+        if (isJson) {
+          try {
+            parsedPayload = (await res.json()) as ServerOrderApiResponseLike & {
+              remoteBackupConfigured?: boolean;
+            };
+          } catch {
+            parsedPayload = null;
           }
-
-          // Server accepted WhatsApp handoff in degraded mode (e.g. Firestore quota/outage)
-          const kind =
-            data.errorKind || classifyOrderError(data.errorCode, res.status, data.error);
-          pendingOrderQueue.enqueue(data.order || normalized, rawCartItems, {
-            kind,
-            code: data.errorCode || 'server-degraded',
-            message: data.error || 'Firestore temporalmente no disponible.',
-          });
-          return { synced: false, errorKind: kind };
         }
 
-        // Only fall through to direct Firestore SDK when `/api/orders` does NOT exist (404 in local Vite dev)
-        if (res.status !== 404) {
-          let errCode = `http-${res.status}`;
-          let errMsg = `HTTP ${res.status}`;
-          if (isJson) {
-            try {
-              const errData = (await res.json()) as { code?: string; error?: string };
-              if (errData.code) errCode = errData.code;
-              if (errData.error) errMsg = errData.error;
-            } catch {
-              // Ignored
+        if (parsedPayload?.remoteBackupSent || parsedPayload?.remoteBackupConfigured) {
+          safeLocalStorage.setItem('dulzara_remote_backup_configured', '1');
+        }
+
+        if (res.ok && parsedPayload) {
+          if (parsedPayload.persisted || parsedPayload.deduplicated) {
+            pendingOrderQueue.remove(normalized.id);
+            this.scheduleNextPendingOrderFlush();
+            if (parsedPayload.order && this.hasLoadedOrdersInSession) {
+              this.cachedOrders = this.sortOrdersNewestFirst([
+                parsedPayload.order,
+                ...this.cachedOrders.filter((o) => o.id !== normalized.id),
+              ]);
             }
+            this.notifyOrderListeners();
+            return {
+              synced: true,
+              deduplicated: Boolean(parsedPayload.deduplicated),
+              remoteBackupSent: Boolean(parsedPayload.remoteBackupSent),
+              priceMismatch: Boolean(parsedPayload.priceMismatch),
+              serverTotal: parsedPayload.serverTotal ?? parsedPayload.order?.total,
+              serverSubtotal: parsedPayload.serverSubtotal ?? parsedPayload.order?.subtotal,
+              clientQuotedTotal: parsedPayload.clientQuotedTotal,
+              order: parsedPayload.order || normalized,
+            };
           }
-          const kind = classifyOrderError(errCode, res.status, errMsg);
-          pendingOrderQueue.enqueue(normalized, rawCartItems, {
-            kind,
-            code: errCode,
-            message: errMsg,
+
+          // HTTP 202 (or 2xx degraded mode): e.g. Firestore quota failed, independent remote backup succeeded!
+          const classified = classifyServerOrderResponse(res.status, parsedPayload);
+          pendingOrderQueue.enqueue(parsedPayload.order || normalized, rawCartItems, {
+            kind: classified.kind,
+            code: classified.code,
+            message: classified.message,
+            retryAfterMs: classified.retryAfterMs,
+            remoteBackupSent: Boolean(parsedPayload.remoteBackupSent),
           });
-          return { synced: false, errorKind: kind };
+          this.scheduleNextPendingOrderFlush();
+          this.notifyOrderListeners();
+          return {
+            synced: false,
+            remoteBackupSent: Boolean(parsedPayload.remoteBackupSent),
+            errorKind: classified.kind,
+            priceMismatch: Boolean(parsedPayload.priceMismatch),
+            serverTotal: parsedPayload.serverTotal ?? parsedPayload.order?.total,
+            serverSubtotal: parsedPayload.serverSubtotal ?? parsedPayload.order?.subtotal,
+            clientQuotedTotal: parsedPayload.clientQuotedTotal,
+            order: parsedPayload.order || normalized,
+          };
+        }
+
+        // Only fall through to direct Firestore SDK when in explicit dev mode AND `/api/orders` returned 404
+        if (!(res.status === 404 && isExplicitDevEnvironment())) {
+          const classified = classifyServerOrderResponse(res.status, parsedPayload);
+          pendingOrderQueue.enqueue(parsedPayload?.order || normalized, rawCartItems, {
+            kind: classified.kind,
+            code: classified.code,
+            message: classified.message,
+            retryAfterMs: classified.retryAfterMs,
+            remoteBackupSent: Boolean(parsedPayload?.remoteBackupSent),
+          });
+          this.scheduleNextPendingOrderFlush();
+          this.notifyOrderListeners();
+          return {
+            synced: false,
+            remoteBackupSent: Boolean(parsedPayload?.remoteBackupSent),
+            errorKind: classified.kind,
+            priceMismatch: Boolean(parsedPayload?.priceMismatch),
+            serverTotal: parsedPayload?.serverTotal,
+            serverSubtotal: parsedPayload?.serverSubtotal ?? parsedPayload?.order?.subtotal,
+            clientQuotedTotal: parsedPayload?.clientQuotedTotal,
+            order: parsedPayload?.order || normalized,
+          };
         }
       } catch (networkErr) {
         const message = networkErr instanceof Error ? networkErr.message : String(networkErr);
@@ -3985,22 +5184,38 @@ class StoreService {
           code: 'network-error',
           message,
         });
+        this.scheduleNextPendingOrderFlush();
+        this.notifyOrderListeners();
         return { synced: false, errorKind: 'transient' };
       }
     }
 
-    // 2. Local dev fallback ONLY when `/api/orders` returned 404
-    return this.persistOrderDirectToFirestoreFallback(normalized, rawCartItems);
+    // 2. Explicit DEV-ONLY fallback when `/api/orders` returned 404
+    if (isExplicitDevEnvironment()) {
+      return this.persistOrderDirectToFirestoreFallback(normalized, rawCartItems);
+    }
+
+    pendingOrderQueue.enqueue(normalized, rawCartItems, {
+      kind: 'transient',
+      code: 'api-unavailable',
+      message: 'Endpoint de pedidos temporalmente no disponible.',
+    });
+    this.scheduleNextPendingOrderFlush();
+    return { synced: false, errorKind: 'transient' };
   }
 
   private async persistOrderDirectToFirestoreFallback(
     normalized: Order,
     rawCartItems: RawCheckoutItem[]
-  ): Promise<{ synced: boolean; deduplicated?: boolean; errorKind?: 'transient' | 'quota' | 'permanent' }> {
+  ): Promise<SubmitOrderBackgroundResult> {
     try {
       const { db, doc, setDoc } = await getFirestoreSdk();
+      const devOrder: Order = {
+        ...normalized,
+        verificationStatus: 'unverified_client_fallback',
+      };
       await Promise.race([
-        setDoc(doc(db, 'orders', normalized.id), normalized),
+        setDoc(doc(db, 'orders', devOrder.id), devOrder),
         new Promise<never>((_, reject) =>
           setTimeout(() => {
             const err = new Error('Tiempo de espera agotado al registrar el pedido.');
@@ -4010,12 +5225,15 @@ class StoreService {
         ),
       ]);
       pendingOrderQueue.remove(normalized.id);
-      return { synced: true };
+      this.scheduleNextPendingOrderFlush();
+      this.notifyOrderListeners();
+      return { synced: true, order: devOrder };
     } catch (error: unknown) {
       const errCode = (error as { code?: string })?.code || '';
       const errMsg = error instanceof Error ? error.message : String(error);
       if (errCode === 'already-exists') {
         pendingOrderQueue.remove(normalized.id);
+        this.scheduleNextPendingOrderFlush();
         return { synced: true, deduplicated: true };
       }
       const kind = classifyOrderError(errCode, undefined, errMsg);
@@ -4024,20 +5242,30 @@ class StoreService {
         code: errCode || 'firestore-error',
         message: errMsg,
       });
+      this.scheduleNextPendingOrderFlush();
       return { synced: false, errorKind: kind };
     }
   }
 
   /**
    * Flushes due entries from `dulzara_pending_orders_v1` respecting exponential backoff,
-   * global write-quota cooldown, and NEVER silently discarding permanent_error entries.
+   * global write-quota cooldown, cross-tab lock coordination, and NEVER silently discarding permanent errors.
    */
   async flushPendingOrders(options?: { ignoreCooldown?: boolean }): Promise<void> {
     const dueEntries = pendingOrderQueue.getDueEntries(options);
-    if (dueEntries.length === 0) return;
+    if (dueEntries.length === 0) {
+      this.scheduleNextPendingOrderFlush();
+      return;
+    }
 
     if (this.pendingOrderFlushInflight) {
       return this.pendingOrderFlushInflight;
+    }
+
+    // Cross-tab coordination: if another open tab is already flushing, skip duplicate network calls
+    if (!pendingOrderQueue.acquireFlushLock(this.tabId)) {
+      this.scheduleNextPendingOrderFlush();
+      return;
     }
 
     this.pendingOrderFlushInflight = (async () => {
@@ -4046,14 +5274,19 @@ class StoreService {
           if (!options?.ignoreCooldown && pendingOrderQueue.isWriteQuotaCooldownActive()) {
             break;
           }
-          const result = await this.submitOrderInBackground(entry.order, entry.rawItems);
-          if (result.errorKind === 'quota') {
-            // Stop immediately on quota exhaustion — zero retry storms!
+          const result = await this.submitOrderInBackground(entry.order, entry.rawItems, '', {
+            isRetry: true,
+            ignoreCooldown: Boolean(options?.ignoreCooldown),
+          });
+          if (result.errorKind === 'quota' || result.errorKind === 'rate_limited') {
+            // Stop immediately on quota exhaustion or rate limiting — zero retry storms!
             break;
           }
         }
       } finally {
+        pendingOrderQueue.releaseFlushLock(this.tabId);
         this.pendingOrderFlushInflight = null;
+        this.scheduleNextPendingOrderFlush();
       }
     })();
 
@@ -4074,14 +5307,29 @@ class StoreService {
 
   /**
    * Atomic Transactional Order Status & Inventory Update (`runTransaction`):
-   * - Reads LIVE `orders/{orderId}` and LIVE affected `products/{productId}` INSIDE the Firestore
-   *   transaction before deciding whether stock should be deducted or restored.
-   * - Prevents duplicate stock deduction if two admins click "Confirmar" simultaneously on
-   *   different devices (`stockDeducted` transitions atomically `false -> true` exactly once!).
-   * - Moving between active statuses (`confirmado` -> `enviado`) does not deduct again.
-   * - Moving from active status back to `pendiente` atomically restores stock once.
+   * - Reads LIVE `orders/{orderId}`, `products/{productId}`, and `product_inventory/{productId}`
+   *   INSIDE the Firestore transaction before performing ANY write.
+   * - Validates REAL, AGGREGATED availability across ALL lines of an order (including duplicate lines
+   *   of the same product & shade) BEFORE deducting anything. Never hides shortages with Math.max(0, ...).
+   * - Never substitutes index 0 or another shade if the ordered product or shade was deleted;
+   *   aborts atomically and requires manual admin review.
+   * - Keeps L.A. Cosmetics items independent (0 physical warehouse deduction).
+   * - Records an immutable `stockDeductionLedger` on confirmation and restores EXACTLY what was
+   *   originally deducted when returning to `pendiente`, even if product provenance changed later.
+   * - Writes `serverUpdatedAt: serverTimestamp()` and advances `settings/store.catalogVersion`
+   *   atomically inside the same transaction when stock changes.
    */
-  async updateOrderStatus(orderId: string, status: OrderStatus, notes?: string): Promise<Order> {
+  async updateOrderStatus(
+    orderId: string,
+    status: OrderStatus,
+    notes?: string,
+    options?: {
+      allowTamperedOverride?: boolean;
+      allowManualIntegrityOverride?: boolean;
+      manualReviewReason?: string;
+      verifyTimeoutMs?: number;
+    }
+  ): Promise<Order> {
     this.ensureAdminAuthorized();
 
     const existingOrder = this.cachedOrders.find((o) => o.id === orderId);
@@ -4089,12 +5337,117 @@ class StoreService {
       throw new Error(`Pedido ${orderId} no encontrado.`);
     }
 
+    const allowExplicitOverride = Boolean(
+      options?.allowManualIntegrityOverride || options?.allowTamperedOverride
+    );
+
+    // Integrity safeguard before confirming/deducting inventory:
+    // - Signed orders with VALID HMAC (`verified`) matching current commercial fingerprint -> proceed normally.
+    // - Signed orders with INVALID HMAC (`tampered`) -> BLOCK confirmation & stock deduction until explicit manual override.
+    // - Signed orders whose remote verification fails, times out, or lacks a valid verdict (`verification_unavailable`) ->
+    //   BLOCK confirmation & stock deduction until explicit manual override.
+    // - Legacy/unsigned orders (`!integrityTag`, `pending_manual_review`) -> allow manual confirmation normally.
+    // - Commercial fingerprint is re-checked against LIVE Firestore data inside runTransaction() so
+    //   a cached `verified` result can NEVER be reused for modified commercial data.
+    const verifyOrderBeforeConfirm = async (
+      orderToVerify: Order
+    ): Promise<{ effectiveNotes: string | undefined; verifiedFingerprint: string }> => {
+      const fingerprint = buildOrderIntegrityFingerprint(orderToVerify);
+      if (status === 'pendiente' || !String(orderToVerify.integrityTag || '').trim()) {
+        return { effectiveNotes: notes, verifiedFingerprint: fingerprint };
+      }
+
+      const cachedEntry = this.orderIntegrityCache.get(orderId);
+      const hasFreshDefinitiveCache =
+        cachedEntry &&
+        cachedEntry.fingerprint === fingerprint &&
+        (cachedEntry.check.status === 'verified' || cachedEntry.check.status === 'tampered');
+
+      if (!hasFreshDefinitiveCache) {
+        // Clear any stale entry before verifying current commercial data
+        if (cachedEntry && cachedEntry.fingerprint !== fingerprint) {
+          this.orderIntegrityCache.delete(orderId);
+          delete this.orderIntegrityMap[orderId];
+        }
+        await this.verifyLoadedOrdersIntegrity([orderToVerify], {
+          timeoutMs: options?.verifyTimeoutMs,
+        });
+      }
+
+      const verdict = this.orderIntegrityMap[orderId];
+      const matchesCurrentData = Boolean(verdict && verdict.fingerprint === fingerprint);
+
+      if (matchesCurrentData && verdict?.status === 'verified' && verdict.verified === true) {
+        return { effectiveNotes: notes, verifiedFingerprint: fingerprint };
+      }
+
+      if (matchesCurrentData && verdict?.status === 'tampered') {
+        if (!allowExplicitOverride) {
+          const tamperedErr = new Error(
+            `Confirmación bloqueada: la firma de integridad del pedido #${orderId} no coincide con los datos guardados. Requiere revisión manual explícita antes de confirmar y descontar inventario.`
+          ) as Error & { code?: string };
+          tamperedErr.code = 'integrity-tampered';
+          throw tamperedErr;
+        }
+        const adminEmail = authService.getCurrentUser()?.email || 'admin';
+        const reasonText =
+          String(options?.manualReviewReason || '').trim() || 'Aprobado tras verificación manual';
+        const auditStamp = `[Revisión manual aprobada por firma inválida (${adminEmail}): ${reasonText}]`;
+        const baseNotes = notes !== undefined ? notes : orderToVerify.statusNotes || '';
+        return {
+          effectiveNotes: baseNotes ? `${baseNotes}\n${auditStamp}` : auditStamp,
+          verifiedFingerprint: fingerprint,
+        };
+      }
+
+      // Signed order whose verification failed, timed out, or returned no valid verdict
+      if (!matchesCurrentData) {
+        this.orderIntegrityCache.delete(orderId);
+        this.orderIntegrityMap[orderId] = {
+          verified: false,
+          status: 'verification_unavailable',
+          reason: 'stale_or_missing_verdict',
+          fingerprint,
+        };
+        this.notifyOrderListeners();
+      }
+
+      if (!allowExplicitOverride) {
+        const unavailableErr = new Error(
+          `Confirmación bloqueada: la verificación remota de integridad del pedido #${orderId} no está disponible temporalmente (${verdict?.reason || 'sin respuesta válida'}). Requiere revisión manual explícita antes de confirmar y descontar inventario.`
+        ) as Error & { code?: string };
+        unavailableErr.code = 'integrity-verification-unavailable';
+        throw unavailableErr;
+      }
+
+      const adminEmail = authService.getCurrentUser()?.email || 'admin';
+      const reasonText =
+        String(options?.manualReviewReason || '').trim() ||
+        'Aprobado manualmente sin verificación remota disponible';
+      const auditStamp = `[Revisión manual aprobada — verificación remota inaccesible (${adminEmail}): ${reasonText}]`;
+      const baseNotes = notes !== undefined ? notes : orderToVerify.statusNotes || '';
+      return {
+        effectiveNotes: baseNotes ? `${baseNotes}\n${auditStamp}` : auditStamp,
+        verifiedFingerprint: fingerprint,
+      };
+    };
+
+    let orderForVerification = existingOrder;
+    let { effectiveNotes, verifiedFingerprint } = await verifyOrderBeforeConfirm(orderForVerification);
+
     const now = new Date().toISOString();
     let committedOrder: Order = existingOrder;
     const committedProducts = new Map<string, Product>();
+    const committedInventory = new Map<string, ProductInventoryRecord>();
+    let committedCatalogVersion = 0;
 
-    try {
-      const { db, doc, runTransaction } = await getFirestoreSdk();
+    const executeStatusTransaction = async (): Promise<void> => {
+      committedProducts.clear();
+      committedInventory.clear();
+      committedCatalogVersion = 0;
+
+      const sdk = await getFirestoreSdk();
+      const { db, doc, runTransaction, serverTimestamp } = sdk;
 
       await runTransaction(db, async (tx) => {
         const orderRef = doc(db, 'orders', orderId);
@@ -4107,6 +5460,22 @@ class StoreService {
           ...(orderSnap.data() as Order),
           id: orderId,
         };
+
+        // Guard against commercial data modified in Firestore after cached/pre-tx verification:
+        // NEVER reuse a verification verdict computed on stale commercial data!
+        if (status !== 'pendiente' && String(liveOrder.integrityTag || '').trim()) {
+          const liveFingerprint = buildOrderIntegrityFingerprint(liveOrder);
+          if (liveFingerprint !== verifiedFingerprint) {
+            const staleErr = new Error('live-order-commercial-data-changed') as Error & {
+              code?: string;
+              liveOrder?: Order;
+            };
+            staleErr.code = 'integrity-live-order-changed';
+            staleErr.liveOrder = liveOrder;
+            throw staleErr;
+          }
+        }
+
         const liveOldStatus = liveOrder.status;
         const liveWasStockDeducted =
           liveOrder.stockDeducted !== undefined
@@ -4120,8 +5489,12 @@ class StoreService {
             ? 1
             : 0;
 
-        const nextStatusNotes = notes !== undefined ? notes : liveOrder.statusNotes;
-        if (liveOldStatus === status && notes === undefined && liveWasStockDeducted === willStockBeDeducted) {
+        const nextStatusNotes = effectiveNotes !== undefined ? effectiveNotes : liveOrder.statusNotes;
+        if (
+          liveOldStatus === status &&
+          effectiveNotes === undefined &&
+          liveWasStockDeducted === willStockBeDeducted
+        ) {
           committedOrder = liveOrder;
           return;
         }
@@ -4131,81 +5504,252 @@ class StoreService {
           updatedProd: Product;
           patch: Record<string, unknown>;
         }[] = [];
+        const inventoryUpdates: {
+          ref: import('firebase/firestore').DocumentReference;
+          updatedInv: ProductInventoryRecord;
+        }[] = [];
+        let nextLedger: OrderStockDeductionEntry[] | undefined = liveOrder.stockDeductionLedger;
 
-        if (stockDeltaFactor !== 0) {
-          // Identify all unique physical-stock products referenced by this order
-          const targetProductIds = new Set<string>();
-          for (const item of liveOrder.items || []) {
-            if (resolveOrderItemSource(item) !== 'nuestro_stock') continue;
-            if (item.productId) {
-              const currentInv = this.getProductInventory(item.productId);
-              if (currentInv.source !== 'la_cosmetics') {
-                targetProductIds.add(item.productId);
+        if (stockDeltaFactor === -1) {
+          // === CONFIRMATION / DEDUCTION PATH ===
+          const allOrderItems = Array.isArray(liveOrder.items) ? liveOrder.items : [];
+          const uniqueProductIds = Array.from(
+            new Set(allOrderItems.map((it) => String(it?.productId || '').trim()).filter(Boolean))
+          );
+
+          // Firestore transactions require ALL reads before ANY writes
+          const liveReads = await Promise.all(
+            uniqueProductIds.map(async (pid) => {
+              const prodRef = doc(db, 'products', pid);
+              const invRef = doc(db, 'product_inventory', pid);
+              const [prodSnap, invSnap] = await Promise.all([tx.get(prodRef), tx.get(invRef)]);
+              return { pid, prodRef, prodSnap, invRef, invSnap };
+            })
+          );
+
+          const liveProdById = new Map<
+            string,
+            {
+              ref: import('firebase/firestore').DocumentReference;
+              exists: boolean;
+              prod?: Product;
+            }
+          >();
+          const liveInvById = new Map<string, ProductInventoryRecord | null>();
+
+          for (const entry of liveReads) {
+            liveProdById.set(entry.pid, {
+              ref: entry.prodRef,
+              exists: entry.prodSnap.exists(),
+              prod: entry.prodSnap.exists()
+                ? normalizeProductWithShades({
+                    ...(entry.prodSnap.data() as Product),
+                    id: entry.pid,
+                  })
+                : undefined,
+            });
+            liveInvById.set(
+              entry.pid,
+              entry.invSnap.exists()
+                ? normalizeInventoryRecord(
+                    entry.pid,
+                    entry.invSnap.data() as Partial<ProductInventoryRecord>
+                  )
+                : null
+            );
+          }
+
+          // Aggregate requested own-stock quantities across ALL lines (handles duplicate lines!)
+          interface AggregatedDemand {
+            productId: string;
+            productName: string;
+            shadeId?: string;
+            shadeName?: string;
+            quantity: number;
+          }
+          const demandsByKey = new Map<string, AggregatedDemand>();
+          const blockingErrors: string[] = [];
+
+          for (const item of allOrderItems) {
+            const qty = Math.floor(Number(item?.quantity) || 0);
+            if (qty <= 0) continue;
+
+            const pid = String(item?.productId || '').trim();
+            if (!pid) {
+              blockingErrors.push(
+                `Ítem "${item?.name || 'sin referencia'}" no tiene ID de producto válido.`
+              );
+              continue;
+            }
+
+            // Keep L.A. Cosmetics items completely independent (never deduct physical warehouse stock)
+            const orderLineSource = resolveOrderItemSource(item);
+            const liveInv = liveInvById.get(pid);
+            const cachedInv = this.getProductInventory(pid);
+            const effectiveSource: ProductSource =
+              orderLineSource === 'la_cosmetics'
+                ? 'la_cosmetics'
+                : liveInv
+                ? liveInv.source
+                : cachedInv.source;
+            const liveProdEntry = liveProdById.get(pid);
+
+            if (
+              effectiveSource === 'la_cosmetics' ||
+              liveProdEntry?.prod?.catalogAvailability === 'available'
+            ) {
+              continue;
+            }
+
+            if (!liveProdEntry?.exists || !liveProdEntry.prod) {
+              blockingErrors.push(
+                `El producto "${item.name || pid}" ya no existe en el catálogo.`
+              );
+              continue;
+            }
+
+            const liveProd = liveProdEntry.prod;
+            const hasLiveShades = Array.isArray(liveProd.shades) && liveProd.shades.length > 0;
+            const requestedShade = item.selectedShade;
+
+            if (hasLiveShades) {
+              if (!requestedShade || (!requestedShade.id && !requestedShade.name)) {
+                blockingErrors.push(
+                  `El producto "${liveProd.name}" requiere un tono/variante válido y el pedido no especifica uno.`
+                );
+                continue;
+              }
+              let matchedShade: ProductShade | undefined;
+              if (requestedShade.id) {
+                // Strict ID match — NEVER fall back to index 0 or another shade!
+                matchedShade = liveProd.shades!.find((s) => s.id === requestedShade.id);
+              } else if (requestedShade.name) {
+                const targetName = requestedShade.name.trim().toLowerCase();
+                matchedShade = liveProd.shades!.find(
+                  (s) => s.name.trim().toLowerCase() === targetName
+                );
+              }
+
+              if (!matchedShade) {
+                blockingErrors.push(
+                  `El tono/variante "${requestedShade.name || requestedShade.id}" de "${liveProd.name}" ya no existe.`
+                );
+                continue;
+              }
+
+              const key = `${pid}::shade::${matchedShade.id}`;
+              const prev = demandsByKey.get(key);
+              if (prev) {
+                prev.quantity += qty;
+              } else {
+                demandsByKey.set(key, {
+                  productId: pid,
+                  productName: liveProd.name,
+                  shadeId: matchedShade.id,
+                  shadeName: matchedShade.name,
+                  quantity: qty,
+                });
+              }
+            } else {
+              if (requestedShade && (requestedShade.id || requestedShade.name)) {
+                blockingErrors.push(
+                  `El tono/variante "${requestedShade.name || requestedShade.id}" de "${liveProd.name}" ya no existe.`
+                );
+                continue;
+              }
+              const key = `${pid}::base`;
+              const prev = demandsByKey.get(key);
+              if (prev) {
+                prev.quantity += qty;
+              } else {
+                demandsByKey.set(key, {
+                  productId: pid,
+                  productName: liveProd.name,
+                  quantity: qty,
+                });
               }
             }
           }
 
-          // Firestore transactions require ALL reads before ANY writes
-          const liveProductSnaps = await Promise.all(
-            Array.from(targetProductIds).map(async (pid) => {
-              const ref = doc(db, 'products', pid);
-              const snap = await tx.get(ref);
-              return { pid, ref, snap };
-            })
-          );
+          // Validate ALL aggregated demands against live physical stock BEFORE mutating anything
+          const demandsByProduct = new Map<string, AggregatedDemand[]>();
+          for (const demand of demandsByKey.values()) {
+            const liveProd = liveProdById.get(demand.productId)?.prod;
+            if (!liveProd) continue;
 
-          for (const { pid, ref, snap } of liveProductSnaps) {
-            if (!snap.exists()) continue;
-            const liveProd = normalizeProductWithShades({
-              ...(snap.data() as Product),
-              id: pid,
-            });
-            if (liveProd.catalogAvailability === 'available') continue;
+            if (demand.shadeId) {
+              const liveShade = liveProd.shades?.find((s) => s.id === demand.shadeId);
+              const available = Math.max(0, Number(liveShade?.stock) || 0);
+              if (!liveShade) {
+                blockingErrors.push(
+                  `El tono/variante "${demand.shadeName || demand.shadeId}" de "${liveProd.name}" ya no existe.`
+                );
+                continue;
+              }
+              if (available < demand.quantity) {
+                const missing = demand.quantity - available;
+                const variantWord = liveProd.variantType || 'tono';
+                blockingErrors.push(
+                  `"${liveProd.name}" (${variantWord} "${liveShade.name}"): disponibles ${available}, solicitadas ${demand.quantity} (faltan ${missing} ${missing === 1 ? 'unidad' : 'unidades'}).`
+                );
+                continue;
+              }
+            } else {
+              const available = Math.max(0, Number(liveProd.stock) || 0);
+              if (available < demand.quantity) {
+                const missing = demand.quantity - available;
+                blockingErrors.push(
+                  `"${liveProd.name}": disponibles ${available}, solicitadas ${demand.quantity} (faltan ${missing} ${missing === 1 ? 'unidad' : 'unidades'}).`
+                );
+                continue;
+              }
+            }
 
-            const matchingOrderItems = (liveOrder.items || []).filter(
-              (it) => resolveOrderItemSource(it) === 'nuestro_stock' && it.productId === pid
-            );
-            if (matchingOrderItems.length === 0) continue;
+            const list = demandsByProduct.get(demand.productId) || [];
+            list.push(demand);
+            demandsByProduct.set(demand.productId, list);
+          }
 
+          if (blockingErrors.length > 0) {
+            const validationErr = new Error(
+              `No se puede confirmar el pedido por revisión de inventario: ${blockingErrors.join(' | ')}`
+            ) as Error & { code?: string };
+            validationErr.code = 'inventory-validation';
+            throw validationErr;
+          }
+
+          // All validations passed -> apply exact deductions (strictly available - qty, never clamped!)
+          const ledger: OrderStockDeductionEntry[] = [];
+          for (const [pid, demands] of demandsByProduct.entries()) {
+            const liveProdEntry = liveProdById.get(pid)!;
+            const liveProd = liveProdEntry.prod!;
             let nextShades =
               Array.isArray(liveProd.shades) && liveProd.shades.length > 0
                 ? liveProd.shades.map((s) => ({ ...s }))
                 : undefined;
             let nextStock = Math.max(0, Number(liveProd.stock) || 0);
 
-            for (const item of matchingOrderItems) {
-              const qty = Math.max(0, Number(item.quantity) || 0);
-              if (qty === 0) continue;
-              const delta = stockDeltaFactor * qty;
-
-              if (nextShades && nextShades.length > 0) {
-                let targetIndex = -1;
-                if (item.selectedShade?.id) {
-                  targetIndex = nextShades.findIndex((s) => s.id === item.selectedShade?.id);
-                }
-                if (targetIndex === -1 && item.selectedShade?.name) {
-                  const targetShadeName = item.selectedShade.name.trim().toLowerCase();
-                  targetIndex = nextShades.findIndex(
-                    (s) => s.name.trim().toLowerCase() === targetShadeName
-                  );
-                }
-                if (targetIndex === -1) {
-                  targetIndex =
-                    delta < 0
-                      ? nextShades.findIndex((s) => (Number(s.stock) || 0) > 0)
-                      : 0;
-                  if (targetIndex === -1) targetIndex = 0;
-                }
-
-                nextShades = nextShades.map((s, idx) =>
-                  idx === targetIndex
-                    ? { ...s, stock: Math.max(0, (Number(s.stock) || 0) + delta) }
+            for (const demand of demands) {
+              if (demand.shadeId && nextShades) {
+                nextShades = nextShades.map((s) =>
+                  s.id === demand.shadeId
+                    ? { ...s, stock: (Number(s.stock) || 0) - demand.quantity }
                     : s
                 );
                 nextStock = computeProductStock(nextShades, nextStock);
               } else {
-                nextStock = Math.max(0, nextStock + delta);
+                nextStock = nextStock - demand.quantity;
               }
+
+              ledger.push(
+                sanitizeForFirestore({
+                  productId: demand.productId,
+                  productName: demand.productName,
+                  ...(demand.shadeId ? { shadeId: demand.shadeId } : {}),
+                  ...(demand.shadeName ? { shadeName: demand.shadeName } : {}),
+                  quantity: demand.quantity,
+                })
+              );
             }
 
             const updatedProd: Product = {
@@ -4215,7 +5759,7 @@ class StoreService {
               updatedAt: now,
             };
             productUpdates.push({
-              ref,
+              ref: liveProdEntry.ref,
               updatedProd,
               patch: sanitizeForFirestore({
                 stock: updatedProd.stock,
@@ -4224,6 +5768,185 @@ class StoreService {
               }),
             });
           }
+
+          nextLedger = ledger;
+        } else if (stockDeltaFactor === 1) {
+          // === RESTORATION PATH (returning confirmed/active order -> pendiente) ===
+          // Strictly restore ONLY what was actually deducted at confirmation time (`stockDeductionLedger`),
+          // even if the product's provenance (nuestro_stock <-> la_cosmetics) changed afterwards!
+          let restoreEntries: OrderStockDeductionEntry[] = [];
+          if (Array.isArray(liveOrder.stockDeductionLedger)) {
+            restoreEntries = liveOrder.stockDeductionLedger.filter(
+              (entry) => entry && entry.productId && Number(entry.quantity) > 0
+            );
+          } else {
+            // Legacy confirmed order without stockDeductionLedger: reconstruct strictly from own-stock lines
+            const legacyMap = new Map<string, OrderStockDeductionEntry>();
+            for (const item of liveOrder.items || []) {
+              if (resolveOrderItemSource(item) !== 'nuestro_stock') continue;
+              const qty = Math.floor(Number(item.quantity) || 0);
+              if (qty <= 0 || !item.productId) continue;
+              const shadeId = item.selectedShade?.id;
+              const shadeName = item.selectedShade?.name;
+              const key = shadeId
+                ? `${item.productId}::shade::${shadeId}`
+                : shadeName
+                ? `${item.productId}::shadename::${shadeName.trim().toLowerCase()}`
+                : `${item.productId}::base`;
+              const prev = legacyMap.get(key);
+              if (prev) {
+                prev.quantity += qty;
+              } else {
+                legacyMap.set(key, {
+                  productId: item.productId,
+                  productName: item.name,
+                  ...(shadeId ? { shadeId } : {}),
+                  ...(shadeName ? { shadeName } : {}),
+                  quantity: qty,
+                });
+              }
+            }
+            restoreEntries = Array.from(legacyMap.values());
+          }
+
+          const uniqueRestoreProductIds = Array.from(
+            new Set(restoreEntries.map((e) => e.productId))
+          );
+
+          if (uniqueRestoreProductIds.length > 0) {
+            const liveReads = await Promise.all(
+              uniqueRestoreProductIds.map(async (pid) => {
+                const prodRef = doc(db, 'products', pid);
+                const invRef = doc(db, 'product_inventory', pid);
+                const [prodSnap, invSnap] = await Promise.all([tx.get(prodRef), tx.get(invRef)]);
+                return { pid, prodRef, prodSnap, invRef, invSnap };
+              })
+            );
+
+            const byPid = new Map(liveReads.map((r) => [r.pid, r]));
+            const entriesByPid = new Map<string, OrderStockDeductionEntry[]>();
+            for (const entry of restoreEntries) {
+              const list = entriesByPid.get(entry.productId) || [];
+              list.push(entry);
+              entriesByPid.set(entry.productId, list);
+            }
+
+            const blockingErrors: string[] = [];
+
+            for (const [pid, entries] of entriesByPid.entries()) {
+              const readEntry = byPid.get(pid);
+              if (!readEntry || !readEntry.prodSnap.exists()) {
+                const label = entries[0]?.productName || pid;
+                blockingErrors.push(
+                  `El producto "${label}" ya no existe; requiere revisión administrativa antes de restaurar inventario.`
+                );
+                continue;
+              }
+
+              const liveProd = normalizeProductWithShades({
+                ...(readEntry.prodSnap.data() as Product),
+                id: pid,
+              });
+              let nextShades =
+                Array.isArray(liveProd.shades) && liveProd.shades.length > 0
+                  ? liveProd.shades.map((s) => ({ ...s }))
+                  : undefined;
+              let nextStock = Math.max(0, Number(liveProd.stock) || 0);
+              let totalRestoredForProduct = 0;
+
+              for (const entry of entries) {
+                const qty = Math.floor(Number(entry.quantity) || 0);
+                if (qty <= 0) continue;
+
+                if (entry.shadeId || entry.shadeName) {
+                  if (!nextShades || nextShades.length === 0) {
+                    blockingErrors.push(
+                      `El tono/variante "${entry.shadeName || entry.shadeId}" de "${liveProd.name}" ya no existe; requiere revisión administrativa antes de restaurar inventario.`
+                    );
+                    continue;
+                  }
+                  const targetIdx = entry.shadeId
+                    ? nextShades.findIndex((s) => s.id === entry.shadeId)
+                    : nextShades.findIndex(
+                        (s) =>
+                          s.name.trim().toLowerCase() ===
+                          String(entry.shadeName || '').trim().toLowerCase()
+                      );
+                  if (targetIdx === -1) {
+                    blockingErrors.push(
+                      `El tono/variante "${entry.shadeName || entry.shadeId}" de "${liveProd.name}" ya no existe; requiere revisión administrativa antes de restaurar inventario.`
+                    );
+                    continue;
+                  }
+                  nextShades = nextShades.map((s, idx) =>
+                    idx === targetIdx ? { ...s, stock: (Number(s.stock) || 0) + qty } : s
+                  );
+                  nextStock = computeProductStock(nextShades, nextStock);
+                  totalRestoredForProduct += qty;
+                } else {
+                  if (nextShades && nextShades.length > 0) {
+                    blockingErrors.push(
+                      `El producto "${liveProd.name}" ahora usa tonos/variantes y no permite restaurar existencias sin especificar tono.`
+                    );
+                    continue;
+                  }
+                  nextStock = nextStock + qty;
+                  totalRestoredForProduct += qty;
+                }
+              }
+
+              if (blockingErrors.length > 0) continue;
+
+              const updatedProd: Product = {
+                ...liveProd,
+                ...(nextShades ? { shades: nextShades } : {}),
+                stock: nextStock,
+                updatedAt: now,
+              };
+              productUpdates.push({
+                ref: readEntry.prodRef,
+                updatedProd,
+                patch: sanitizeForFirestore({
+                  stock: updatedProd.stock,
+                  ...(updatedProd.shades ? { shades: updatedProd.shades } : {}),
+                  updatedAt: now,
+                }),
+              });
+
+              // If provenance changed from nuestro_stock -> la_cosmetics after confirmation,
+              // also restore the physicalStockBackup count so warehouse stock is never lost!
+              if (readEntry.invSnap.exists() && totalRestoredForProduct > 0) {
+                const liveInv = normalizeInventoryRecord(
+                  pid,
+                  readEntry.invSnap.data() as Partial<ProductInventoryRecord>
+                );
+                if (liveInv.source === 'la_cosmetics') {
+                  const updatedInv = sanitizeForFirestore(
+                    normalizeInventoryRecord(pid, {
+                      ...liveInv,
+                      physicalStockBackup:
+                        (Number(liveInv.physicalStockBackup) || 0) + totalRestoredForProduct,
+                      updatedAt: now,
+                    })
+                  );
+                  inventoryUpdates.push({
+                    ref: readEntry.invRef,
+                    updatedInv,
+                  });
+                }
+              }
+            }
+
+            if (blockingErrors.length > 0) {
+              const validationErr = new Error(
+                `No se puede restaurar el inventario automáticamente: ${blockingErrors.join(' | ')}`
+              ) as Error & { code?: string };
+              validationErr.code = 'inventory-validation';
+              throw validationErr;
+            }
+          }
+
+          nextLedger = [];
         }
 
         // Perform all transactional writes atomically
@@ -4231,12 +5954,24 @@ class StoreService {
           tx.set(item.ref, item.patch, { merge: true });
           committedProducts.set(item.updatedProd.id, item.updatedProd);
         }
+        for (const invItem of inventoryUpdates) {
+          tx.set(invItem.ref, invItem.updatedInv, { merge: true });
+          committedInventory.set(invItem.updatedInv.productId, invItem.updatedInv);
+        }
+
+        if (productUpdates.length > 0) {
+          const sentinel = this.buildCatalogSentinelPatch();
+          tx.set(doc(db, 'settings', 'store'), sentinel, { merge: true });
+          committedCatalogVersion = sentinel.catalogVersion;
+        }
 
         const nextOrderPatch = sanitizeForFirestore({
           status,
           stockDeducted: willStockBeDeducted,
+          ...(nextLedger !== undefined ? { stockDeductionLedger: nextLedger } : {}),
           ...(nextStatusNotes !== undefined ? { statusNotes: nextStatusNotes } : {}),
           updatedAt: now,
+          serverUpdatedAt: serverTimestamp(),
         });
         tx.set(orderRef, nextOrderPatch, { merge: true });
 
@@ -4244,15 +5979,44 @@ class StoreService {
           ...liveOrder,
           status,
           stockDeducted: willStockBeDeducted,
+          ...(nextLedger !== undefined ? { stockDeductionLedger: nextLedger } : {}),
           statusNotes: nextStatusNotes,
           updatedAt: now,
         };
       });
+    };
+
+    try {
+      await executeStatusTransaction();
     } catch (firestoreErr) {
-      throw this.formatFirestoreAdminError(
-        firestoreErr,
-        'No se pudo actualizar el estado del pedido en Firebase.'
-      );
+      const staleInfo = firestoreErr as { code?: string; liveOrder?: Order } | null;
+      if (staleInfo?.code === 'integrity-live-order-changed' && staleInfo.liveOrder) {
+        // Commercial data changed in Firestore since cached/pre-tx verification:
+        // invalidate stale verdict, re-verify LIVE commercial data, and retry once only if valid/approved.
+        const liveOrder = staleInfo.liveOrder;
+        this.cachedOrders = this.cachedOrders.map((o) => (o.id === orderId ? liveOrder : o));
+        this.orderIntegrityCache.delete(orderId);
+        delete this.orderIntegrityMap[orderId];
+        this.notifyOrderListeners();
+
+        const rechecked = await verifyOrderBeforeConfirm(liveOrder);
+        effectiveNotes = rechecked.effectiveNotes;
+        verifiedFingerprint = rechecked.verifiedFingerprint;
+
+        try {
+          await executeStatusTransaction();
+        } catch (retryErr) {
+          throw this.formatFirestoreAdminError(
+            retryErr,
+            'No se pudo actualizar el estado del pedido en Firebase.'
+          );
+        }
+      } else {
+        throw this.formatFirestoreAdminError(
+          firestoreErr,
+          'No se pudo actualizar el estado del pedido en Firebase.'
+        );
+      }
     }
 
     if (committedProducts.size > 0) {
@@ -4261,26 +6025,58 @@ class StoreService {
       );
       this.saveProductsToLocalStorage();
       this.notifyProductListeners();
+      if (committedCatalogVersion > 0) {
+        this.setStoredCatalogVersion(committedCatalogVersion);
+        this.markLocalAdminWriteNow();
+        this.pendingCatalogRevalidateVersion = committedCatalogVersion;
+      }
       this.scheduleCatalogRevalidation();
+    }
+
+    if (committedInventory.size > 0) {
+      const nextInv = { ...this.cachedInventory };
+      for (const [pid, invRecord] of committedInventory.entries()) {
+        nextInv[pid] = invRecord;
+      }
+      this.cachedInventory = nextInv;
+      this.notifyInventoryListeners();
     }
 
     this.cachedOrders = this.cachedOrders.map((o) =>
       o.id === orderId ? committedOrder : o
     );
-    if (committedOrder.updatedAt && committedOrder.updatedAt > this.ordersWatermarkIso) {
-      this.ordersWatermarkIso = committedOrder.updatedAt;
-    }
     this.notifyOrderListeners();
 
     return committedOrder;
   }
 
+  /**
+   * Deletes an invoice AND writes its deletion tombstone (`order_deletions/{orderId}`)
+   * with authoritative `serverDeletedAt: serverTimestamp()` inside a SINGLE atomic `writeBatch()`.
+   * Falls back to plain `deleteDoc` ONLY if older deployed rules reject `/order_deletions`.
+   */
   async deleteOrder(orderId: string): Promise<boolean> {
     this.ensureAdminAuthorized();
 
+    const deletedAtIso = new Date().toISOString();
     try {
-      const { db, doc, deleteDoc } = await getFirestoreSdk();
-      await deleteDoc(doc(db, 'orders', orderId));
+      const { db, doc, writeBatch, deleteDoc, serverTimestamp } = await getFirestoreSdk();
+      try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'orders', orderId));
+        batch.set(doc(db, 'order_deletions', orderId), {
+          orderId,
+          deletedAt: deletedAtIso,
+          serverDeletedAt: serverTimestamp(),
+        });
+        await batch.commit();
+      } catch (batchErr) {
+        if (!isPermissionDeniedError(batchErr)) {
+          throw batchErr;
+        }
+        // Backwards-compatible fallback ONLY while older firestore.rules without /order_deletions are active
+        await deleteDoc(doc(db, 'orders', orderId));
+      }
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -4290,9 +6086,12 @@ class StoreService {
 
     this.removePendingOrder(orderId);
     this.cachedOrders = this.cachedOrders.filter((o) => o.id !== orderId);
+    delete this.orderIntegrityMap[orderId];
+    this.orderIntegrityCache.delete(orderId);
     if (this.ordersServerCount > 0) {
       this.ordersServerCount -= 1;
     }
+    // Never advance authoritative `ordersServerWatermarkMs` with local browser clock
     this.notifyOrderListeners();
     return true;
   }
@@ -4304,6 +6103,7 @@ class StoreService {
     this.saveProductsToLocalStorage();
     this.notifyProductListeners();
     await this.seedCatalogToFirestore();
+    await this.bumpCatalogSentinelImmediate();
     this.scheduleCatalogRevalidation();
   }
 
@@ -4321,9 +6121,10 @@ class StoreService {
       return this.cachedSettings;
     }
 
+    const sentinel = this.buildCatalogSentinelPatch();
     try {
       const { db, doc, setDoc } = await getFirestoreSdk();
-      await setDoc(doc(db, 'settings', 'store'), merged, { merge: true });
+      await setDoc(doc(db, 'settings', 'store'), { ...merged, ...sentinel }, { merge: true });
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -4331,6 +6132,9 @@ class StoreService {
       );
     }
 
+    this.setStoredCatalogVersion(sentinel.catalogVersion);
+    this.markLocalAdminWriteNow();
+    this.pendingCatalogRevalidateVersion = sentinel.catalogVersion;
     this.cachedSettings = merged;
     safeLocalStorage.setItem('dulzara_settings_v1', JSON.stringify(merged));
     this.notifySettingsListeners();
@@ -4544,6 +6348,7 @@ class StoreService {
     }
 
     if (updatedDocs > 0) {
+      await this.bumpCatalogSentinelImmediate();
       this.scheduleCatalogRevalidation();
     }
 
@@ -4554,8 +6359,76 @@ class StoreService {
       savedKB: Math.round(savedBytes / 1024),
     };
   }
+
+  /**
+   * Test-only state reset hook so automated tests execute the REAL StoreService methods cleanly.
+   */
+  __resetForTesting(options?: {
+    products?: Product[];
+    brands?: Brand[];
+    categories?: CategoryItem[];
+    settings?: StoreSettings;
+    orders?: Order[];
+    inventory?: Record<string, ProductInventoryRecord>;
+    catalogVersion?: number;
+  }): void {
+    if (this.pendingFlushTimer) {
+      clearTimeout(this.pendingFlushTimer);
+      this.pendingFlushTimer = null;
+    }
+    if (this.catalogRevalidateTimer) {
+      clearTimeout(this.catalogRevalidateTimer);
+      this.catalogRevalidateTimer = null;
+    }
+    this.ordersSyncGeneration += 1;
+    this.activeAdminUid = authService.getCurrentUser()?.uid || null;
+    this.lastWrittenCatalogVersion = 0;
+    this.pendingCatalogRevalidateVersion = 0;
+    this.cachedProducts = options?.products ? [...options.products] : [];
+    this.cachedBrands = options?.brands ? [...options.brands] : [];
+    this.cachedCategories = options?.categories ? [...options.categories] : [];
+    this.hasFirestoreCategories = this.cachedCategories.length > 0;
+    this.hasLoadedBrands = this.cachedBrands.length > 0;
+    this.cachedSettings = options?.settings ? { ...options.settings } : { ...DEFAULT_SETTINGS };
+    this.cachedOrders = options?.orders ? [...options.orders] : [];
+    this.orderIntegrityMap = {};
+    this.orderIntegrityCache.clear();
+    this.lastTabSyncAt = {};
+    this.cachedInventory = options?.inventory ? { ...options.inventory } : {};
+    this.lastAdminSyncAt = 0;
+    this.lastOrdersSyncAt = 0;
+    this.lastOrdersDeltaCount = 0;
+    this.lastOrdersDeletedCount = 0;
+    this.lastOrdersSyncMode = 'none';
+    this.ordersLoadStatus = 'idle';
+    this.ordersErrorMessage = undefined;
+    this.ordersErrorKind = undefined;
+    this.ordersTruncated = false;
+    this.ordersWatermarkIso = '';
+    this.ordersServerWatermarkMs = 0;
+    this.ordersHasLegacyWithoutServerTs = false;
+    this.ordersServerCount = -1;
+    this.ordersHasLegacyWithoutUpdatedAt = false;
+    this.hasLoadedOrdersInSession = false;
+    this.adminSyncInflight = null;
+    this.ordersSyncInflight = null;
+    this.tabSyncInflight = {};
+    this.pendingOrderFlushInflight = null;
+    safeLocalStorage.removeItem('dulzara_catalog_synced_at');
+    safeLocalStorage.removeItem('dulzara_catalog_etag');
+    safeLocalStorage.removeItem('dulzara_local_admin_write_at');
+    safeLocalStorage.removeItem('dulzara_remote_backup_configured');
+    if (typeof options?.catalogVersion === 'number' && options.catalogVersion > 0) {
+      safeLocalStorage.setItem('dulzara_catalog_version', String(options.catalogVersion));
+    } else {
+      safeLocalStorage.removeItem('dulzara_catalog_version');
+    }
+    safeSessionStorage.removeItem('dulzara_sdk_fallback_at');
+    pendingOrderQueue.clearAll();
+  }
 }
 
 export const storeService = new StoreService();
+
 
 

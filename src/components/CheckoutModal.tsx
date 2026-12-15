@@ -7,7 +7,11 @@ import {
   getVariantLabel,
   getCartItemKey,
 } from '../utils/formatters';
-import { storeService, getCityShippingCost } from '../services/storeService';
+import {
+  storeService,
+  getCityShippingCost,
+  type SubmitOrderBackgroundResult,
+} from '../services/storeService';
 import { SwatchCircle } from './SwatchCircle';
 
 const COVERAGE_CITIES: {
@@ -74,6 +78,10 @@ export interface CheckoutOrderResult {
   fullMessage: string;
   isCompact: boolean;
   itemsBackup: CartItem[];
+  priceAdjusted?: {
+    clientQuotedTotal: number;
+    serverTotal: number;
+  };
 }
 
 interface CheckoutModalProps {
@@ -82,6 +90,7 @@ interface CheckoutModalProps {
   items: CartItem[];
   settings: StoreSettings;
   onOrderSuccess: (result: CheckoutOrderResult) => void;
+  onOrderSyncResult?: (orderId: string, result: SubmitOrderBackgroundResult) => void;
 }
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
@@ -90,6 +99,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   items,
   settings,
   onOrderSuccess,
+  onOrderSyncResult,
 }) => {
   const [formData, setFormData] = useState<CustomerInfo>({
     fullName: '',
@@ -222,8 +232,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         console.warn('Popup notice (will be accessible via confirmation modal):', openErr);
       }
 
-      // Persist order asynchronously in parallel using keepalive (/api/orders) + resilient pending queue
-      void storeService.submitOrderInBackground(order, rawOrderPayload, honeypot);
+      // Persist order asynchronously in parallel using keepalive (/api/orders) + resilient pending queue.
+      // Never blocks WhatsApp; if server recalculates prices, notify OrderConfirmationModal transparently.
+      void storeService
+        .submitOrderInBackground(order, rawOrderPayload, honeypot)
+        .then((syncResult) => {
+          onOrderSyncResult?.(order.id, syncResult);
+        })
+        .catch(() => {
+          // Handled inside resilient pending order queue
+        });
 
       // Immediately show confirmation modal with guaranteed WhatsApp button, full copy, and cart recovery
       onOrderSuccess({
@@ -550,14 +568,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </span>
               </div>
               <div className="pt-2 border-t border-[#E8BFCB]/50 flex justify-between text-base font-bold text-[#382A30]">
-                <span>Total a Pagar</span>
+                <span>Total Estimado</span>
                 <span className="text-[#382A30] tabular-nums">{formatCOP(estimatedTotal)}</span>
               </div>
             </div>
 
             <div className="flex items-center gap-2 text-xs text-[#382A30]/70">
               <ShieldCheck className="w-4 h-4 text-[#B9788B] shrink-0" />
-              <span>Los precios son validados directamente con la base de datos oficial de Dulzara.</span>
+              <span>La disponibilidad y el precio final serán confirmados por Dulzara con el catálogo oficial.</span>
             </div>
 
           </div>
@@ -590,7 +608,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </button>
 
             <p className="text-[11px] text-center text-[#382A30]/60">
-              Al presionar este botón se guardará tu pedido y se abrirá WhatsApp con el resumen listo para enviar (+{settings.whatsappNumber}).
+              Al presionar este botón se abrirá WhatsApp con tu resumen estimado para confirmar disponibilidad, precio y entrega con Dulzara (+{settings.whatsappNumber}).
             </p>
           </div>
 

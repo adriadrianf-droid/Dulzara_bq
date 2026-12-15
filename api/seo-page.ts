@@ -1,5 +1,6 @@
 import {
   CANONICAL_ORIGIN,
+  getWarmCatalogSnapshot,
   loadServerCatalog,
   loadStaticOrExternalBackup,
 } from './_lib/catalogCore';
@@ -413,6 +414,26 @@ async function getSeoData(): Promise<{
 
   inflightSeoFetch = (async () => {
     try {
+      // 0. Reuse warm in-process catalogCore snapshot if co-located (0 HTTP hops, 0 Firestore reads)
+      const warmCore = getWarmCatalogSnapshot();
+      if (warmCore && warmCore.products.length > 0) {
+        const snapshot: SeoDataSnapshot = {
+          brands: mapPlainBrands(warmCore.brands),
+          categories: mapPlainCategories(warmCore.categories),
+          products: mapPlainProducts(warmCore.products),
+          fetchedAt: Date.now(),
+        };
+        cachedSeoSnapshot = snapshot;
+        return {
+          brands: snapshot.brands,
+          categories: snapshot.categories,
+          products: snapshot.products,
+          brandsOk: true,
+          productsOk: true,
+          canCache: true,
+        };
+      }
+
       // 1. Prefer the shared Edge-cached /api/catalog snapshot (0 extra Firestore Read Units for crawlers!)
       const edgeSnapshot = await fetchFromCachedCatalogApi();
       if (edgeSnapshot) {
@@ -448,7 +469,7 @@ async function getSeoData(): Promise<{
       }
 
       // 3. Last resort: shared paginated catalogCore loader (no 500-doc truncation)
-      const coreCatalog = await loadServerCatalog();
+      const coreCatalog = await loadServerCatalog({ preferSharedBackupOnColdStart: true });
       if (coreCatalog && coreCatalog.products.length > 0) {
         const snapshot: SeoDataSnapshot = {
           brands: mapPlainBrands(coreCatalog.brands),
@@ -787,7 +808,7 @@ export default async function handler(
     canCache,
   } = await getSeoData();
   const seoCacheControl = canCache
-    ? 'public, s-maxage=21600, stale-while-revalidate=86400'
+    ? 'public, s-maxage=21600, stale-while-revalidate=86400, stale-if-error=86400'
     : 'no-store';
   const availableProducts = products.filter(isProductAvailable);
   const brandsById = new Map(brands.map((b) => [b.id, b]));

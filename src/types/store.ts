@@ -158,6 +158,20 @@ export interface OrderItem {
   fulfillmentType?: OrderFulfillmentType; // Immutable provenance snapshot captured at order time
 }
 
+export type OrderVerificationStatus =
+  | 'server_verified'
+  | 'backup_verified'
+  | 'pending_manual_review'
+  | 'unverified_client_fallback';
+
+export interface OrderStockDeductionEntry {
+  productId: string;
+  productName?: string;
+  shadeId?: string;
+  shadeName?: string;
+  quantity: number;
+}
+
 export interface Order {
   id: string;
   customer: CustomerInfo;
@@ -167,10 +181,16 @@ export interface Order {
   total: number;
   status: OrderStatus;
   stockDeducted?: boolean;
+  stockDeductionLedger?: OrderStockDeductionEntry[];
   statusNotes?: string;
   whatsappSent: boolean;
   createdAt: string;
   updatedAt: string;
+  serverUpdatedAt?: unknown;
+  verificationStatus?: OrderVerificationStatus;
+  priceMismatch?: boolean;
+  clientQuotedTotal?: number;
+  integrityTag?: string;
 }
 
 export interface StoreSettings {

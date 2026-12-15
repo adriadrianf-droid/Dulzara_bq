@@ -93,12 +93,17 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     return;
   }
 
-  const backupResult = await publishPersistentCatalogBackup(fresh, { force: forceBackup });
+  const backupResult =
+    fresh.stale || fresh.source !== 'firestore'
+      ? { published: false, targets: [], skippedReason: 'stale_or_non_primary_source' }
+      : await publishPersistentCatalogBackup(fresh, { force: forceBackup });
 
   res.status(200).send(
     JSON.stringify({
       ok: true,
+      stale: fresh.stale,
       version: fresh.version,
+      generatedAt: fresh.generatedAt,
       checksum: fresh.checksum,
       source: fresh.source,
       counts: {

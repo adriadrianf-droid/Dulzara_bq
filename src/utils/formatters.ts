@@ -91,7 +91,8 @@ ${itemsText}
 *TOTALES:*
 • *Subtotal:* ${formatCOP(subtotal)}
 • *Envío:* ${shippingText}
-• *TOTAL A PAGAR:* *${formatCOP(total)}*
+• *TOTAL ESTIMADO:* *${formatCOP(total)}*
+_Dulzara confirmará disponibilidad, precio final y entrega al responder este mensaje._
 
 *----------------------------------------*
 *Hola equipo Dulzara,* he creado mi pedido a través de la tienda web y deseo confirmarlo. ¡Quedo atento(a) para coordinar el envío!`;
@@ -157,7 +158,8 @@ ${previewText}${moreNote}
 *TOTALES:*
 • *Subtotal:* ${formatCOP(subtotal)}
 • *Envío:* ${shippingText}
-• *TOTAL A PAGAR:* *${formatCOP(total)}*
+• *TOTAL ESTIMADO:* *${formatCOP(total)}*
+_Dulzara confirmará disponibilidad, precio final y entrega al responder este mensaje._
 
 *Hola equipo Dulzara,* deseo confirmar mi pedido *#${orderId}*.`;
 }

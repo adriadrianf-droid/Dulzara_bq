@@ -1,10 +1,16 @@
 import crypto from 'node:crypto';
 import {
   FIRESTORE_BASE,
+  FIRESTORE_DATABASE_ID,
+  FIRESTORE_PROJECT_ID,
   FirestoreValue,
   loadServerCatalog,
   resolveAllowedCorsOrigin,
 } from './_lib/catalogCore';
+import {
+  isOrderIntegritySecretConfigured,
+  signOrderIntegrity,
+} from './_lib/orderIntegrity';
 
 interface ApiRequestLike {
   method?: string;
@@ -45,6 +51,8 @@ interface IncomingOrderBody {
   };
   items?: IncomingOrderItem[];
   createdAt?: string;
+  clientQuotedSubtotal?: number;
+  clientQuotedTotal?: number;
 }
 
 interface ValidatedOrderItem {
@@ -62,6 +70,14 @@ interface ValidatedOrderItem {
   };
   fulfillmentType: 'stock' | 'catalog';
 }
+
+export type OrderVerificationStatus =
+  | 'server_verified'
+  | 'backup_verified'
+  | 'pending_manual_review'
+  | 'unverified_client_fallback';
+
+export type OrderApiErrorKind = 'quota' | 'rate_limited' | 'transient' | 'permanent';
 
 interface ValidatedOrderDocument {
   id: string;
@@ -84,6 +100,10 @@ interface ValidatedOrderDocument {
   whatsappSent: false;
   createdAt: string;
   updatedAt: string;
+  verificationStatus?: OrderVerificationStatus;
+  priceMismatch?: boolean;
+  clientQuotedTotal?: number;
+  integrityTag?: string;
 }
 
 // Per-instance sliding-window rate limiter & idempotency cache (zero external DB cost)
@@ -162,6 +182,10 @@ function sanitizeImageUrl(raw: unknown): string {
   return str.slice(0, 1000);
 }
 
+function formatCopCompact(value: number): string {
+  return `$${Math.round(value).toLocaleString('es-CO')}`;
+}
+
 function encodeFirestoreValue(val: unknown): FirestoreValue {
   if (val === null) return { nullValue: null };
   if (typeof val === 'string') return { stringValue: val };
@@ -234,30 +258,74 @@ function computeShippingCostServer(
   return Number.isFinite(bq) && bq >= 0 ? Math.round(bq) : fallbackRate;
 }
 
-async function persistOrderToFirestoreRest(
-  order: ValidatedOrderDocument
-): Promise<{ ok: boolean; deduplicated?: boolean; status: number; errorKind?: 'quota' | 'permission' | 'transient' }> {
+function computeOptionalIntegrityTag(order: ValidatedOrderDocument): string | undefined {
+  return signOrderIntegrity(order);
+}
+
+function buildLegacyCompatibleOrderPayload(order: ValidatedOrderDocument): Record<string, unknown> {
+  const {
+    verificationStatus: _vs,
+    priceMismatch: _pm,
+    clientQuotedTotal: _cqt,
+    integrityTag: _it,
+    ...core
+  } = order;
+  return core;
+}
+
+async function sendFirestoreCreate(
+  orderId: string,
+  payload: Record<string, unknown>,
+  options?: { withServerTimestamp?: boolean }
+): Promise<{
+  ok: boolean;
+  deduplicated?: boolean;
+  status: number;
+  errorKind?: OrderApiErrorKind;
+  errorCode?: string;
+}> {
   const fields: Record<string, FirestoreValue> = {};
-  for (const [k, v] of Object.entries(order)) {
+  for (const [k, v] of Object.entries(payload)) {
     if (v !== undefined) {
       fields[k] = encodeFirestoreValue(v);
     }
   }
 
+  const useServerTimestampCommit = Boolean(options?.withServerTimestamp);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    // POST /orders?documentId={orderId} is an atomic idempotent create:
-    // returns 200 on first create, 409 ALREADY_EXISTS if orderId was already created (zero duplicates).
-    const res = await fetch(
-      `${FIRESTORE_BASE}/orders?documentId=${encodeURIComponent(order.id)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fields }),
-        signal: controller.signal,
-      }
-    );
+    // Use atomic Firestore REST :commit with currentDocument.exists=false + REQUEST_TIME transform
+    // so new orders receive an authoritative Firestore serverUpdatedAt timestamp (clock-skew immune).
+    const url = useServerTimestampCommit
+      ? `${FIRESTORE_BASE}:commit`
+      : `${FIRESTORE_BASE}/orders?documentId=${encodeURIComponent(orderId)}`;
+    const bodyObj = useServerTimestampCommit
+      ? {
+          writes: [
+            {
+              update: {
+                name: `projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents/orders/${orderId}`,
+                fields,
+              },
+              currentDocument: { exists: false },
+              updateTransforms: [
+                {
+                  fieldPath: 'serverUpdatedAt',
+                  setToServerValue: 'REQUEST_TIME',
+                },
+              ],
+            },
+          ],
+        }
+      : { fields };
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(bodyObj),
+      signal: controller.signal,
+    });
     clearTimeout(timer);
 
     if (res.ok) {
@@ -267,16 +335,87 @@ async function persistOrderToFirestoreRest(
       return { ok: true, deduplicated: true, status: 409 };
     }
     if (res.status === 429) {
-      return { ok: false, status: 429, errorKind: 'quota' };
+      return {
+        ok: false,
+        status: 429,
+        errorKind: 'quota',
+        errorCode: 'resource-exhausted',
+      };
     }
+
+    let bodyText = '';
+    try {
+      bodyText = await res.text();
+    } catch {
+      bodyText = '';
+    }
+    const lowerBody = bodyText.toLowerCase();
+    if (lowerBody.includes('already_exists') || lowerBody.includes('already exists')) {
+      return { ok: true, deduplicated: true, status: 409 };
+    }
+    if (
+      lowerBody.includes('resource_exhausted') ||
+      lowerBody.includes('quota') ||
+      lowerBody.includes('exhausted')
+    ) {
+      return {
+        ok: false,
+        status: res.status,
+        errorKind: 'quota',
+        errorCode: 'resource-exhausted',
+      };
+    }
+
     if (res.status === 400 || res.status === 403) {
-      return { ok: false, status: res.status, errorKind: 'permission' };
+      return {
+        ok: false,
+        status: res.status,
+        errorKind: 'permanent',
+        errorCode: res.status === 403 ? 'permission-denied' : 'invalid-argument',
+      };
     }
-    return { ok: false, status: res.status, errorKind: 'transient' };
+    return {
+      ok: false,
+      status: res.status,
+      errorKind: 'transient',
+      errorCode: `http-${res.status}`,
+    };
   } catch {
     clearTimeout(timer);
-    return { ok: false, status: 0, errorKind: 'transient' };
+    return { ok: false, status: 0, errorKind: 'transient', errorCode: 'network-error' };
   }
+}
+
+async function persistOrderToFirestoreRest(
+  order: ValidatedOrderDocument
+): Promise<{
+  ok: boolean;
+  deduplicated?: boolean;
+  status: number;
+  errorKind?: OrderApiErrorKind;
+  errorCode?: string;
+}> {
+  const first = await sendFirestoreCreate(
+    order.id,
+    order as unknown as Record<string, unknown>,
+    { withServerTimestamp: true }
+  );
+  if (first.ok) return first;
+
+  // Backwards-compatibility bridge: if older deployed firestore.rules reject the newly added
+  // optional audit keys (verificationStatus, priceMismatch, clientQuotedTotal, integrityTag, serverUpdatedAt)
+  // with HTTP 403, retry once using the compact legacy schema (all audit details are already
+  // preserved inside statusNotes). Zero extra writes once updated rules are deployed.
+  if (first.status === 403) {
+    const legacy = await sendFirestoreCreate(
+      order.id,
+      buildLegacyCompatibleOrderPayload(order),
+      { withServerTimestamp: false }
+    );
+    return legacy;
+  }
+
+  return first;
 }
 
 function isAllowedWebhookUrl(rawUrl: string): boolean {
@@ -309,7 +448,7 @@ function isAllowedWebhookUrl(rawUrl: string): boolean {
  */
 async function forwardToConfiguredRemoteBackup(
   order: ValidatedOrderDocument,
-  meta: { firestorePersisted: boolean; verificationStatus: string }
+  meta: { firestorePersisted: boolean; verificationStatus: OrderVerificationStatus }
 ): Promise<{ sent: boolean; configured: boolean }> {
   const url = String(process.env.ORDER_BACKUP_WEBHOOK_URL || '').trim();
   const secret = String(process.env.ORDER_BACKUP_WEBHOOK_SECRET || '').trim();
@@ -375,7 +514,15 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
 
   if (req.method !== 'POST') {
-    res.status(405).send(JSON.stringify({ ok: false, error: 'Method not allowed' }));
+    res.status(405).send(
+      JSON.stringify({
+        ok: false,
+        persisted: false,
+        errorKind: 'permanent',
+        errorCode: 'method-not-allowed',
+        error: 'Method not allowed',
+      })
+    );
     return;
   }
 
@@ -383,23 +530,55 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
   try {
     if (typeof req.body === 'string') {
       if (Buffer.byteLength(req.body, 'utf8') > MAX_BODY_BYTES) {
-        res.status(413).send(JSON.stringify({ ok: false, error: 'Payload too large' }));
+        res.status(413).send(
+          JSON.stringify({
+            ok: false,
+            persisted: false,
+            errorKind: 'permanent',
+            errorCode: 'payload-too-large',
+            error: 'Payload too large',
+          })
+        );
         return;
       }
       body = JSON.parse(req.body) as IncomingOrderBody;
     } else if (req.body && typeof req.body === 'object') {
       const serializedSize = Buffer.byteLength(JSON.stringify(req.body), 'utf8');
       if (serializedSize > MAX_BODY_BYTES) {
-        res.status(413).send(JSON.stringify({ ok: false, error: 'Payload too large' }));
+        res.status(413).send(
+          JSON.stringify({
+            ok: false,
+            persisted: false,
+            errorKind: 'permanent',
+            errorCode: 'payload-too-large',
+            error: 'Payload too large',
+          })
+        );
         return;
       }
       body = req.body as IncomingOrderBody;
     } else {
-      res.status(400).send(JSON.stringify({ ok: false, error: 'Invalid request body' }));
+      res.status(400).send(
+        JSON.stringify({
+          ok: false,
+          persisted: false,
+          errorKind: 'permanent',
+          errorCode: 'invalid-body',
+          error: 'Invalid request body',
+        })
+      );
       return;
     }
   } catch {
-    res.status(400).send(JSON.stringify({ ok: false, error: 'Malformed JSON body' }));
+    res.status(400).send(
+      JSON.stringify({
+        ok: false,
+        persisted: false,
+        errorKind: 'permanent',
+        errorCode: 'malformed-json',
+        error: 'Malformed JSON body',
+      })
+    );
     return;
   }
 
@@ -408,14 +587,30 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     (typeof body.honeypot === 'string' && body.honeypot.trim().length > 0) ||
     (typeof body._hp === 'string' && body._hp.trim().length > 0)
   ) {
-    res.status(400).send(JSON.stringify({ ok: false, error: 'Invalid submission' }));
+    res.status(400).send(
+      JSON.stringify({
+        ok: false,
+        persisted: false,
+        errorKind: 'permanent',
+        errorCode: 'invalid-submission',
+        error: 'Invalid submission',
+      })
+    );
     return;
   }
 
   // Order ID format check
   const orderId = String(body.orderId || '').trim();
   if (!/^[a-zA-Z0-9_-]{6,128}$/.test(orderId)) {
-    res.status(400).send(JSON.stringify({ ok: false, error: 'Invalid orderId format' }));
+    res.status(400).send(
+      JSON.stringify({
+        ok: false,
+        persisted: false,
+        errorKind: 'permanent',
+        errorCode: 'invalid-order-id',
+        error: 'Invalid orderId format',
+      })
+    );
     return;
   }
 
@@ -428,6 +623,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         orderId,
         persisted: true,
         deduplicated: true,
+        remoteBackupSent: false,
       })
     );
     return;
@@ -441,7 +637,13 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     res.status(429).send(
       JSON.stringify({
         ok: false,
+        orderId,
+        persisted: false,
+        deduplicated: false,
+        remoteBackupSent: false,
         errorKind: 'rate_limited',
+        errorCode: 'rate-limited',
+        retryAfterSec: rateCheck.retryAfterSec || 60,
         error: 'Demasiadas solicitudes de pedido. Intenta nuevamente en unos momentos.',
       })
     );
@@ -451,7 +653,16 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
   // Validate customer details
   const rawCustomer = body.customer;
   if (!rawCustomer || typeof rawCustomer !== 'object') {
-    res.status(400).send(JSON.stringify({ ok: false, error: 'Missing customer information' }));
+    res.status(400).send(
+      JSON.stringify({
+        ok: false,
+        orderId,
+        persisted: false,
+        errorKind: 'permanent',
+        errorCode: 'missing-customer',
+        error: 'Missing customer information',
+      })
+    );
     return;
   }
   const fullName = String(rawCustomer.fullName || '').trim().slice(0, 120);
@@ -472,13 +683,29 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     !neighborhood
   ) {
     res.status(400).send(
-      JSON.stringify({ ok: false, error: 'Datos de entrega incompletos o inválidos.' })
+      JSON.stringify({
+        ok: false,
+        orderId,
+        persisted: false,
+        errorKind: 'permanent',
+        errorCode: 'invalid-customer',
+        error: 'Datos de entrega incompletos o inválidos.',
+      })
     );
     return;
   }
 
   if (!Array.isArray(body.items) || body.items.length === 0) {
-    res.status(400).send(JSON.stringify({ ok: false, error: 'El carrito está vacío.' }));
+    res.status(400).send(
+      JSON.stringify({
+        ok: false,
+        orderId,
+        persisted: false,
+        errorKind: 'permanent',
+        errorCode: 'empty-cart',
+        error: 'El carrito está vacío.',
+      })
+    );
     return;
   }
 
@@ -486,6 +713,10 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     res.status(400).send(
       JSON.stringify({
         ok: false,
+        orderId,
+        persisted: false,
+        errorKind: 'permanent',
+        errorCode: 'too-many-items',
         error: 'El pedido supera el límite técnico máximo de 500 líneas por documento.',
       })
     );
@@ -510,19 +741,27 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         orderId: existingFp.orderId,
         persisted: true,
         deduplicated: true,
+        remoteBackupSent: false,
       })
     );
     return;
   }
 
-  // Load authoritative shared cached catalog (0 per-item Firestore reads!)
-  const catalog = await loadServerCatalog();
+  // Cold-start optimized catalog load:
+  // Reuses validated persistent backup + 1 lightweight settings/store sentinel read on cold containers
+  // so cold /api/orders invocations do NOT scan the entire products/brands/categories collections!
+  const catalog = await loadServerCatalog({ preferSharedBackupOnColdStart: true });
   if (!catalog || catalog.products.length === 0) {
     res.status(503).send(
       JSON.stringify({
         ok: false,
-        errorKind: 'catalog_unavailable',
-        verificationStatus: 'pending_manual_verification',
+        orderId,
+        persisted: false,
+        deduplicated: false,
+        remoteBackupSent: false,
+        errorKind: 'transient',
+        errorCode: 'catalog-unavailable',
+        verificationStatus: 'unverified_client_fallback',
         error: 'Catálogo servidor temporalmente no disponible para validación automática.',
       })
     );
@@ -542,14 +781,30 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
 
   for (const rawItem of body.items) {
     if (!rawItem || typeof rawItem !== 'object') {
-      res.status(400).send(JSON.stringify({ ok: false, error: 'Artículo inválido en el pedido.' }));
+      res.status(400).send(
+        JSON.stringify({
+          ok: false,
+          orderId,
+          persisted: false,
+          errorKind: 'permanent',
+          errorCode: 'invalid-item',
+          error: 'Artículo inválido en el pedido.',
+        })
+      );
       return;
     }
     const productId = String(rawItem.productId || '').trim();
     const qty = Math.floor(Number(rawItem.quantity));
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(productId) || !Number.isInteger(qty) || qty < 1 || qty > 10000) {
       res.status(400).send(
-        JSON.stringify({ ok: false, error: 'Producto o cantidad inválida en el pedido.' })
+        JSON.stringify({
+          ok: false,
+          orderId,
+          persisted: false,
+          errorKind: 'permanent',
+          errorCode: 'invalid-quantity',
+          error: 'Producto o cantidad inválida en el pedido.',
+        })
       );
       return;
     }
@@ -559,7 +814,10 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
       res.status(409).send(
         JSON.stringify({
           ok: false,
-          errorKind: 'item_unavailable',
+          orderId,
+          persisted: false,
+          errorKind: 'permanent',
+          errorCode: 'item-unavailable',
           error: `El producto "${String(canonical?.name || productId)}" no está disponible actualmente.`,
         })
       );
@@ -571,7 +829,10 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
       res.status(409).send(
         JSON.stringify({
           ok: false,
-          errorKind: 'invalid_price',
+          orderId,
+          persisted: false,
+          errorKind: 'permanent',
+          errorCode: 'invalid-price',
           error: `El precio del producto "${String(canonical.name)}" no es válido.`,
         })
       );
@@ -596,7 +857,10 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         res.status(409).send(
           JSON.stringify({
             ok: false,
-            errorKind: 'shade_unavailable',
+            orderId,
+            persisted: false,
+            errorKind: 'permanent',
+            errorCode: 'shade-unavailable',
             error: `La variante seleccionada de "${String(canonical.name)}" ya no está disponible.`,
           })
         );
@@ -609,7 +873,10 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
           res.status(409).send(
             JSON.stringify({
               ok: false,
-              errorKind: 'insufficient_stock',
+              orderId,
+              persisted: false,
+              errorKind: 'permanent',
+              errorCode: 'insufficient-stock',
               error: `Stock insuficiente para "${String(canonical.name)} (${String(matchedShade.name)})". Disponible: ${realShadeStock}.`,
             })
           );
@@ -633,7 +900,10 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         res.status(409).send(
           JSON.stringify({
             ok: false,
-            errorKind: 'insufficient_stock',
+            orderId,
+            persisted: false,
+            errorKind: 'permanent',
+            errorCode: 'insufficient-stock',
             error: `Stock insuficiente para "${String(canonical.name)}". Disponible: ${realStock}.`,
           })
         );
@@ -661,16 +931,47 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
   }
 
   if (!Number.isFinite(calculatedSubtotal) || calculatedSubtotal <= 0 || calculatedSubtotal > 1000000000) {
-    res.status(400).send(JSON.stringify({ ok: false, error: 'Subtotal fuera de rango técnico.' }));
+    res.status(400).send(
+      JSON.stringify({
+        ok: false,
+        orderId,
+        persisted: false,
+        errorKind: 'permanent',
+        errorCode: 'invalid-subtotal',
+        error: 'Subtotal fuera de rango técnico.',
+      })
+    );
     return;
   }
 
   const shippingCost = computeShippingCostServer(catalog.settings, city, calculatedSubtotal);
   const total = calculatedSubtotal + shippingCost;
   if (total > 1000000000) {
-    res.status(400).send(JSON.stringify({ ok: false, error: 'Total fuera de rango técnico.' }));
+    res.status(400).send(
+      JSON.stringify({
+        ok: false,
+        orderId,
+        persisted: false,
+        errorKind: 'permanent',
+        errorCode: 'invalid-total',
+        error: 'Total fuera de rango técnico.',
+      })
+    );
     return;
   }
+
+  // Detect any price/total mismatch between what the shopper's cached catalog showed vs server catalog
+  const quotedTotalRaw = Number(body.clientQuotedTotal);
+  const quotedSubtotalRaw = Number(body.clientQuotedSubtotal);
+  const hasClientQuote = Number.isFinite(quotedTotalRaw) && quotedTotalRaw > 0;
+  const clientQuotedTotal = hasClientQuote ? Math.round(quotedTotalRaw) : undefined;
+  const subtotalDiffers =
+    Number.isFinite(quotedSubtotalRaw) &&
+    quotedSubtotalRaw > 0 &&
+    Math.round(quotedSubtotalRaw) !== calculatedSubtotal;
+  const totalDiffers =
+    typeof clientQuotedTotal === 'number' && clientQuotedTotal !== total;
+  const priceMismatch = Boolean(totalDiffers || subtotalDiffers);
 
   const nowIso = new Date().toISOString();
   const createdAt =
@@ -678,13 +979,32 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
       ? new Date(body.createdAt).toISOString()
       : nowIso;
 
-  const verificationStatus = catalog.stale
-    ? 'validated_from_cached_backup'
-    : 'validated_server_catalog';
+  const integritySecretConfigured = isOrderIntegritySecretConfigured();
+  const isBackupCatalog =
+    catalog.stale || catalog.source === 'static-backup' || catalog.source === 'external-backup';
 
-  const statusNotes = catalog.stale
-    ? 'Pedido recibido en modo respaldo de catálogo. Pendiente de validación manual y confirmación por WhatsApp.'
-    : 'Pedido validado por servidor Dulzara. Pendiente de confirmación por WhatsApp.';
+  // Never classify an order as server_verified / backup_verified unless a server-only HMAC
+  // secret is configured so admins can cryptographically verify the persisted record later.
+  const verificationStatus: OrderVerificationStatus = !integritySecretConfigured
+    ? 'pending_manual_review'
+    : isBackupCatalog
+    ? 'backup_verified'
+    : 'server_verified';
+
+  const baseNote =
+    verificationStatus === 'pending_manual_review'
+      ? '[verificacion:pending_manual_review] Pedido registrado sin firma criptográfica de servidor configurada. Revisar manualmente totales y disponibilidad antes de despachar.'
+      : verificationStatus === 'backup_verified'
+      ? '[verificacion:backup_verified] Pedido validado y firmado con respaldo vigente de catálogo. Pendiente de confirmación por WhatsApp.'
+      : '[verificacion:server_verified] Pedido validado y firmado por servidor Dulzara. Pendiente de confirmación por WhatsApp.';
+
+  const mismatchNote = priceMismatch
+    ? ` ⚠️ Diferencia de precio detectada: clienta vio ${formatCopCompact(
+        clientQuotedTotal ?? quotedSubtotalRaw
+      )}, catálogo vigente calcula ${formatCopCompact(total)}. Confirmar total con la clienta antes de despachar.`
+    : '';
+
+  const statusNotes = `${baseNote}${mismatchNote}`.slice(0, 1000);
 
   let orderDoc: ValidatedOrderDocument = {
     id: orderId,
@@ -707,7 +1027,15 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     whatsappSent: false,
     createdAt,
     updatedAt: nowIso,
+    verificationStatus,
+    ...(priceMismatch ? { priceMismatch: true } : {}),
+    ...(typeof clientQuotedTotal === 'number' ? { clientQuotedTotal } : {}),
   };
+
+  const integrityTag = computeOptionalIntegrityTag(orderDoc);
+  if (integrityTag) {
+    orderDoc.integrityTag = integrityTag;
+  }
 
   // Compact item imageUrls if serialized document approaches Firestore 1 MiB limit
   if (Buffer.byteLength(JSON.stringify(orderDoc), 'utf8') > FIRESTORE_SAFE_DOC_BYTES) {
@@ -719,7 +1047,10 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
       res.status(413).send(
         JSON.stringify({
           ok: false,
-          errorKind: 'document_too_large',
+          orderId,
+          persisted: false,
+          errorKind: 'permanent',
+          errorCode: 'document-too-large',
           error: 'El pedido supera el tamaño máximo técnico de documento (1 MiB).',
         })
       );
@@ -730,7 +1061,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
   // Persist to Firestore (idempotent create)
   const firestoreRes = await persistOrderToFirestoreRest(orderDoc);
 
-  // Optional Firestore-independent remote backup webhook (ONLY if explicitly configured via server env vars)
+  // ALWAYS attempt configured Firestore-independent remote backup webhook (even on Firestore quota 429!)
   const remoteBackup = await forwardToConfiguredRemoteBackup(orderDoc, {
     firestorePersisted: firestoreRes.ok,
     verificationStatus,
@@ -745,15 +1076,21 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         orderId,
         persisted: true,
         deduplicated: Boolean(firestoreRes.deduplicated),
-        verificationStatus,
         remoteBackupSent: remoteBackup.sent,
+        verificationStatus,
+        priceMismatch,
+        ...(typeof clientQuotedTotal === 'number' ? { clientQuotedTotal } : {}),
+        serverTotal: total,
+        serverSubtotal: calculatedSubtotal,
         order: orderDoc,
       })
     );
     return;
   }
 
-  // If Firestore failed (e.g. quota exhausted) but independent remote backup succeeded, report clearly
+  // If Firestore failed (e.g. quota exhausted) but independent remote backup succeeded,
+  // report HTTP 202 with explicit firestoreErrorKind so the client can apply quota cooldown cleanly
+  // while knowing the independent remote copy succeeded.
   if (remoteBackup.sent) {
     recentOrderIds.set(orderId, { createdAt: Date.now(), persisted: false });
     res.status(202).send(
@@ -761,25 +1098,51 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         ok: true,
         orderId,
         persisted: false,
+        deduplicated: false,
         remoteBackupSent: true,
+        errorKind: firestoreRes.errorKind || 'transient',
         firestoreErrorKind: firestoreRes.errorKind || 'transient',
+        errorCode: firestoreRes.errorCode || 'firestore-fallback',
         verificationStatus,
+        priceMismatch,
+        ...(typeof clientQuotedTotal === 'number' ? { clientQuotedTotal } : {}),
+        serverTotal: total,
+        serverSubtotal: calculatedSubtotal,
         order: orderDoc,
       })
     );
     return;
   }
 
-  const httpCode = firestoreRes.errorKind === 'quota' ? 503 : firestoreRes.status || 503;
+  const normalizedErrorKind: OrderApiErrorKind = firestoreRes.errorKind || 'transient';
+  const httpCode =
+    normalizedErrorKind === 'quota'
+      ? 503
+      : firestoreRes.status && firestoreRes.status >= 400
+      ? firestoreRes.status
+      : 503;
+
   res.status(httpCode).send(
     JSON.stringify({
       ok: false,
       orderId,
       persisted: false,
+      deduplicated: false,
+      remoteBackupSent: false,
       remoteBackupConfigured: remoteBackup.configured,
-      errorKind: firestoreRes.errorKind || 'transient',
+      errorKind: normalizedErrorKind,
+      firestoreErrorKind: normalizedErrorKind,
+      errorCode: firestoreRes.errorCode || (normalizedErrorKind === 'quota' ? 'resource-exhausted' : 'service-unavailable'),
       verificationStatus,
+      priceMismatch,
+      ...(typeof clientQuotedTotal === 'number' ? { clientQuotedTotal } : {}),
+      serverTotal: total,
+      serverSubtotal: calculatedSubtotal,
       order: orderDoc,
+      error:
+        normalizedErrorKind === 'quota'
+          ? 'Cuota temporal de base de datos agotada. El pedido continúa por WhatsApp y se reintentará automáticamente.'
+          : 'No se pudo registrar el pedido en este momento.',
     })
   );
 }

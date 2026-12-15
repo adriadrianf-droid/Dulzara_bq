@@ -39,7 +39,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     return;
   }
 
-  const result = await loadServerCatalog();
+  const result = await loadServerCatalog({ preferSharedBackupOnColdStart: true });
 
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
 
@@ -53,18 +53,18 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
   res.setHeader('ETag', etag);
 
   // Controlled Edge caching:
-  // - 5-min s-maxage paired with the 1-RU settings sentinel in catalogCore ensures admin edits
-  //   propagate within ~5 min (instead of 4 hours) while idle days cost only 1 RU per check!
-  // - 24-hour stale-while-revalidate shields visitors during Firestore outages or quota exhaustion.
+  // - 10-min s-maxage paired with the 1-RU settings sentinel + cold-start backup check in catalogCore
+  //   keeps Firestore reads near zero across thousands of visitors while admin edits propagate quickly.
+  // - 24-hour stale-while-revalidate + stale-if-error shields visitors during Firestore outages or quota exhaustion.
   if (result.stale) {
     res.setHeader(
       'Cache-Control',
-      'public, max-age=60, s-maxage=180, stale-while-revalidate=86400'
+      'public, max-age=60, s-maxage=180, stale-while-revalidate=86400, stale-if-error=86400'
     );
   } else {
     res.setHeader(
       'Cache-Control',
-      'public, max-age=120, s-maxage=300, stale-while-revalidate=86400'
+      'public, max-age=120, s-maxage=600, stale-while-revalidate=86400, stale-if-error=86400'
     );
   }
 

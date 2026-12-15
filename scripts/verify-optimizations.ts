@@ -1,770 +1,3759 @@
 /**
- * Local/Emulated Verification Suite for Dulzara Store Optimizations.
+ * Real-function End-to-End Verification Suite for Dulzara Store.
  *
- * STRICT SAFETY GUARANTEE:
- * - Replaces `globalThis.fetch` with a deterministic in-memory mock before running any test.
- * - ZERO network calls to Firebase, Vercel, or Cloudinary.
- * - ZERO production reads, writes, or test orders created.
+ * Runs directly against the REAL project functions:
+ *  - src/services/storeService.ts (StoreService / storeService)
+ *  - src/services/pendingOrderQueue.ts (PendingOrderQueue / classifyServerOrderResponse / getUtf8ByteLength)
+ *  - src/services/authService.ts (authService)
+ *  - src/utils/formatters.ts (createSafeWhatsAppOrderLink)
+ *  - api/_lib/backupValidation.ts (evaluateCatalogBackupCandidate / computeCatalogChecksum)
+ *  - api/_lib/catalogCore.ts (loadServerCatalog / fetchAllCollectionDocs / resetServerCatalogCacheForTesting)
+ *  - api/orders.ts (ordersHandler / resetOrderIntakeStateForTesting)
+ *
+ * Uses strictly in-memory emulated Firestore SDK + mocked fetch + mocked localStorage.
+ * ZERO live Firebase calls, ZERO live network calls, ZERO production data mutations.
  */
+
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { LazyFirestoreSdk } from '../src/services/lazyFirestore';
 
-import {
-  loadServerCatalog,
-  loadStaticOrExternalBackup,
-  validateCatalogBackup,
-  fetchAllCollectionDocs,
-  resetServerCatalogCacheForTesting,
-  PRIVATE_PRODUCT_FIELDS,
-} from '../api/_lib/catalogCore';
-import catalogHandler from '../api/catalog';
-import ordersHandler, { resetOrderIntakeStateForTesting } from '../api/orders';
-import {
-  createSafeWhatsAppOrderLink,
-  MAX_SAFE_WHATSAPP_URL_LENGTH,
-} from '../src/utils/formatters';
-import {
-  PendingOrderQueue,
-  SafeStorage,
-  PENDING_ORDER_TTL_MS,
-  PENDING_ORDERS_STORAGE_KEY,
-  classifyOrderError,
-  type PendingOrderEntry,
-  type StorageLike,
-} from '../src/services/pendingOrderQueue';
-import { getResponsiveCloudinaryImage } from '../src/utils/imageStorage';
-import type { Order, StoreSettings } from '../src/types/store';
+// ---------------------------------------------------------------------------
+// 1. Browser-like globals shim (installed BEFORE importing browser services)
+// ---------------------------------------------------------------------------
 
-interface TestResult {
-  id: number;
-  name: string;
-  passed: boolean;
-  detail: string;
-}
-
-const results: TestResult[] = [];
-
-async function runTest(id: number, name: string, fn: () => Promise<string> | string) {
-  try {
-    const detail = await fn();
-    results.push({ id, name, passed: true, detail });
-    console.log(`✅ [${id}/15] ${name} — ${detail}`);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    results.push({ id, name, passed: false, detail: msg });
-    console.error(`❌ [${id}/15] ${name} — FAILED: ${msg}`);
+class MemoryStorage {
+  private map = new Map<string, string>();
+  get length(): number {
+    return this.map.size;
+  }
+  clear(): void {
+    this.map.clear();
+  }
+  getItem(key: string): string | null {
+    return this.map.has(key) ? this.map.get(key)! : null;
+  }
+  setItem(key: string, value: string): void {
+    this.map.set(key, String(value));
+  }
+  removeItem(key: string): void {
+    this.map.delete(key);
+  }
+  key(index: number): string | null {
+    return Array.from(this.map.keys())[index] ?? null;
   }
 }
 
-function createMockApiRes() {
-  let statusCode = 200;
-  const headers: Record<string, string> = {};
-  let body: unknown = null;
-  let ended = false;
-  const res = {
-    status(code: number) {
-      statusCode = code;
-      return res;
-    },
-    setHeader(name: string, value: string) {
-      headers[name.toLowerCase()] = value;
-    },
-    json(payload: unknown) {
-      body = payload;
-      ended = true;
-    },
-    send(payload: string) {
-      body = payload;
-      ended = true;
-    },
-    end() {
-      ended = true;
-    },
-    getState: () => {
-      let jsonBody: unknown = body;
-      if (typeof body === 'string' && body.trim().startsWith('{')) {
-        try {
-          jsonBody = JSON.parse(body);
-        } catch {
-          jsonBody = body;
-        }
-      }
-      return { statusCode, headers, body, jsonBody, ended };
-    },
-  };
-  return res;
+const windowListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+const documentListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+const mockLocalStorage = new MemoryStorage();
+
+const mockWindow = {
+  localStorage: mockLocalStorage,
+  location: {
+    hostname: 'dulzara.vercel.app',
+    origin: 'https://dulzara.vercel.app',
+    pathname: '/',
+    search: '',
+  },
+  addEventListener: (evt: string, fn: (...args: unknown[]) => void) => {
+    if (!windowListeners.has(evt)) windowListeners.set(evt, new Set());
+    windowListeners.get(evt)!.add(fn);
+  },
+  removeEventListener: (evt: string, fn: (...args: unknown[]) => void) => {
+    windowListeners.get(evt)?.delete(fn);
+  },
+  setTimeout: globalThis.setTimeout.bind(globalThis),
+  clearTimeout: globalThis.clearTimeout.bind(globalThis),
+};
+
+const mockDocument = {
+  visibilityState: 'visible',
+  addEventListener: (evt: string, fn: (...args: unknown[]) => void) => {
+    if (!documentListeners.has(evt)) documentListeners.set(evt, new Set());
+    documentListeners.get(evt)!.add(fn);
+  },
+  removeEventListener: (evt: string, fn: (...args: unknown[]) => void) => {
+    documentListeners.get(evt)?.delete(fn);
+  },
+};
+
+(globalThis as unknown as Record<string, unknown>).window = mockWindow;
+(globalThis as unknown as Record<string, unknown>).localStorage = mockLocalStorage;
+(globalThis as unknown as Record<string, unknown>).document = mockDocument;
+Object.defineProperty(globalThis, 'navigator', {
+  value: { onLine: true },
+  configurable: true,
+});
+
+// ---------------------------------------------------------------------------
+// 2. Realistic In-Memory Emulated Firestore SDK (for real StoreService tests)
+// ---------------------------------------------------------------------------
+
+interface EmulatedFailure {
+  code: string;
+  message: string;
+  collections?: string[];
+  operations?: ('getDocs' | 'getDoc' | 'getCount' | 'write')[];
 }
 
-function makeMockOrder(id: string, itemCount = 1): Order {
-  const items = Array.from({ length: itemCount }, (_, i) => ({
-    productId: `prod-test-${i}`,
-    name: `Rubor Líquido Dulzara Tono ${i + 1}`,
-    price: 25000,
-    quantity: 1,
-    imageUrl: `https://res.cloudinary.com/zthp0ulb/image/upload/f_auto,q_auto/v1/dulzara/p${i}.webp`,
-    selectedShade: { id: `sh-${i}`, name: `Rosa Suave #${i + 1}`, colorHex: '#E8BFCB' },
-    source: 'nuestro_stock' as const,
-  }));
-  const subtotal = itemCount * 25000;
-  const shippingCost = subtotal >= 80000 ? 0 : 8000;
+class InMemoryFirestoreEmulator {
+  collections = new Map<string, Map<string, Record<string, unknown>>>();
+  readCounts = new Map<string, number>();
+  queryCounts = new Map<string, number>();
+  writeCounts = new Map<string, number>();
+  failure: EmulatedFailure | null = null;
+  private txChain: Promise<unknown> = Promise.resolve();
+  private serverClockOffsetMs = 0;
+  beforeGetDocsHook: ((col: string) => Promise<void>) | null = null;
+  writeBatchCommitCount = 0;
+
+  setServerClockOffsetMs(offsetMs: number): void {
+    this.serverClockOffsetMs = offsetMs;
+  }
+
+  getServerNowMs(): number {
+    return Date.now() + this.serverClockOffsetMs;
+  }
+
+  reset(): void {
+    this.collections.clear();
+    this.readCounts.clear();
+    this.queryCounts.clear();
+    this.writeCounts.clear();
+    this.failure = null;
+    this.serverClockOffsetMs = 0;
+    this.beforeGetDocsHook = null;
+    this.writeBatchCommitCount = 0;
+  }
+
+  getCollectionMap(name: string): Map<string, Record<string, unknown>> {
+    if (!this.collections.has(name)) {
+      this.collections.set(name, new Map());
+    }
+    return this.collections.get(name)!;
+  }
+
+  private cloneValue<T>(val: T): T {
+    if (val === null || val === undefined || typeof val !== 'object') return val;
+    if (val instanceof Date) return new Date(val.getTime()) as unknown as T;
+    if (typeof (val as unknown as { toMillis?: unknown }).toMillis === 'function') {
+      const ms = (val as unknown as { toMillis: () => number }).toMillis();
+      return {
+        toMillis: () => ms,
+        toDate: () => new Date(ms),
+        seconds: Math.floor(ms / 1000),
+        nanoseconds: (ms % 1000) * 1_000_000,
+      } as unknown as T;
+    }
+    if (Array.isArray(val)) {
+      return val.map((item) => this.cloneValue(item)) as unknown as T;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      out[k] = this.cloneValue(v);
+    }
+    return out as T;
+  }
+
+  seed(col: string, id: string, data: Record<string, unknown>): void {
+    this.getCollectionMap(col).set(id, this.cloneValue(data));
+  }
+
+  deleteDirect(col: string, id: string): void {
+    this.getCollectionMap(col).delete(id);
+  }
+
+  getDocRaw(col: string, id: string): Record<string, unknown> | undefined {
+    return this.getCollectionMap(col).get(id);
+  }
+
+  getReads(col: string): number {
+    return this.readCounts.get(col) || 0;
+  }
+
+  totalReads(): number {
+    let total = 0;
+    for (const n of this.readCounts.values()) total += n;
+    return total;
+  }
+
+  getQueries(col: string): number {
+    return this.queryCounts.get(col) || 0;
+  }
+
+  resetCounters(): void {
+    this.readCounts.clear();
+    this.queryCounts.clear();
+    this.writeCounts.clear();
+  }
+
+  private bumpRead(col: string, count: number): void {
+    this.readCounts.set(col, (this.readCounts.get(col) || 0) + count);
+  }
+
+  private bumpQuery(col: string): void {
+    this.queryCounts.set(col, (this.queryCounts.get(col) || 0) + 1);
+  }
+
+  private bumpWrite(col: string): void {
+    this.writeCounts.set(col, (this.writeCounts.get(col) || 0) + 1);
+  }
+
+  private maybeFail(col: string, op: 'getDocs' | 'getDoc' | 'getCount' | 'write'): void {
+    if (!this.failure) return;
+    if (this.failure.collections && !this.failure.collections.includes(col)) return;
+    if (this.failure.operations && !this.failure.operations.includes(op)) return;
+    const err = new Error(this.failure.message) as Error & { code?: string };
+    err.code = this.failure.code;
+    throw err;
+  }
+
+  private materializeValue(val: unknown): unknown {
+    if (val && typeof val === 'object' && (val as { __serverTimestamp?: boolean }).__serverTimestamp) {
+      const ms = Date.now() + this.serverClockOffsetMs;
+      return {
+        toMillis: () => ms,
+        toDate: () => new Date(ms),
+        seconds: Math.floor(ms / 1000),
+        nanoseconds: (ms % 1000) * 1_000_000,
+      };
+    }
+    if (Array.isArray(val)) return val.map((v) => this.materializeValue(v));
+    if (val && typeof val === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        if (v && typeof v === 'object' && (v as { __deleteField?: boolean }).__deleteField) {
+          continue;
+        }
+        out[k] = this.materializeValue(v);
+      }
+      return out;
+    }
+    return val;
+  }
+
+  private compareValues(a: unknown, b: unknown): number {
+    const norm = (x: unknown): string | number => {
+      if (x instanceof Date) return x.getTime();
+      if (x && typeof x === 'object' && typeof (x as { toMillis?: () => number }).toMillis === 'function') {
+        return (x as { toMillis: () => number }).toMillis();
+      }
+      if (typeof x === 'number') return x;
+      if (typeof x === 'string') return x;
+      return '';
+    };
+    const na = norm(a);
+    const nb = norm(b);
+    if (na < nb) return -1;
+    if (na > nb) return 1;
+    return 0;
+  }
+
+  private extractField(docId: string, data: Record<string, unknown>, field: unknown): unknown {
+    if (field === '__name__' || (field && typeof field === 'object' && (field as { __docId?: boolean }).__docId)) {
+      return docId;
+    }
+    return data[String(field)];
+  }
+
+  private executeQuery(q: {
+    __type: 'collection' | 'query';
+    col: string;
+    constraints?: Array<Record<string, unknown>>;
+  }): Array<{ id: string; data: () => Record<string, unknown>; exists: () => boolean }> {
+    const colMap = this.getCollectionMap(q.col);
+    let entries = Array.from(colMap.entries()).map(([id, data]) => ({
+      id,
+      data: this.cloneValue(data),
+    }));
+
+    const constraints = q.constraints || [];
+    for (const c of constraints) {
+      if (c.kind === 'where') {
+        entries = entries.filter((entry) => {
+          const val = this.extractField(entry.id, entry.data, c.field);
+          if (val === undefined || val === null) return false;
+          const cmp = this.compareValues(val, c.value);
+          if (c.op === '>=') return cmp >= 0;
+          if (c.op === '>') return cmp > 0;
+          if (c.op === '==') return cmp === 0;
+          if (c.op === '<=') return cmp <= 0;
+          if (c.op === '<') return cmp < 0;
+          return true;
+        });
+      }
+    }
+
+    const orderBys = constraints.filter((c) => c.kind === 'orderBy');
+    if (orderBys.length > 0) {
+      entries.sort((a, b) => {
+        for (const ob of orderBys) {
+          const av = this.extractField(a.id, a.data, ob.field);
+          const bv = this.extractField(b.id, b.data, ob.field);
+          const cmp = this.compareValues(av, bv);
+          if (cmp !== 0) return ob.dir === 'desc' ? -cmp : cmp;
+        }
+        return a.id.localeCompare(b.id);
+      });
+    } else {
+      entries.sort((a, b) => a.id.localeCompare(b.id));
+    }
+
+    const startAfterConstraint = constraints.find((c) => c.kind === 'startAfter');
+    if (startAfterConstraint) {
+      const cursorSnap = startAfterConstraint.cursor as { id?: string } | undefined;
+      if (cursorSnap?.id) {
+        const idx = entries.findIndex((e) => e.id === cursorSnap.id);
+        if (idx >= 0) {
+          entries = entries.slice(idx + 1);
+        }
+      }
+    }
+
+    const limitConstraint = constraints.find((c) => c.kind === 'limit');
+    if (limitConstraint && typeof limitConstraint.n === 'number') {
+      entries = entries.slice(0, limitConstraint.n);
+    }
+
+    return entries.map((e) => ({
+      id: e.id,
+      exists: () => true,
+      data: () => this.cloneValue(e.data),
+    }));
+  }
+
+  toSdk(): LazyFirestoreSdk {
+    const emu = this;
+
+    const collection = (_db: unknown, col: string) => ({
+      __type: 'collection' as const,
+      col,
+      constraints: [] as Array<Record<string, unknown>>,
+    });
+
+    const doc = (_db: unknown, col: string, id: string) => ({
+      __type: 'doc' as const,
+      col,
+      id,
+    });
+
+    const documentId = () => ({ __docId: true });
+    const where = (field: unknown, op: string, value: unknown) => ({
+      kind: 'where',
+      field,
+      op,
+      value,
+    });
+    const orderBy = (field: unknown, dir: 'asc' | 'desc' = 'asc') => ({
+      kind: 'orderBy',
+      field,
+      dir,
+    });
+    const startAfter = (cursor: unknown) => ({ kind: 'startAfter', cursor });
+    const limit = (n: number) => ({ kind: 'limit', n });
+    const deleteField = () => ({ __deleteField: true });
+    const serverTimestamp = () => ({ __serverTimestamp: true });
+
+    const query = (
+      base: { __type: 'collection' | 'query'; col: string; constraints?: Array<Record<string, unknown>> },
+      ...constraints: Array<Record<string, unknown>>
+    ) => ({
+      __type: 'query' as const,
+      col: base.col,
+      constraints: [...(base.constraints || []), ...constraints],
+    });
+
+    const getDocImpl = async (ref: { col: string; id: string }) => {
+      emu.maybeFail(ref.col, 'getDoc');
+      emu.bumpRead(ref.col, 1);
+      const raw = emu.getCollectionMap(ref.col).get(ref.id);
+      return {
+        id: ref.id,
+        exists: () => raw !== undefined,
+        data: () => (raw !== undefined ? emu.cloneValue(raw) : undefined),
+      };
+    };
+
+    const getDocsImpl = async (q: {
+      __type: 'collection' | 'query';
+      col: string;
+      constraints?: Array<Record<string, unknown>>;
+    }) => {
+      if (emu.beforeGetDocsHook) {
+        await emu.beforeGetDocsHook(q.col);
+      }
+      emu.maybeFail(q.col, 'getDocs');
+      emu.bumpQuery(q.col);
+      const docs = emu.executeQuery(q);
+      emu.bumpRead(q.col, docs.length);
+      return {
+        docs,
+        size: docs.length,
+        empty: docs.length === 0,
+        forEach: (cb: (d: (typeof docs)[number]) => void) => {
+          docs.forEach(cb);
+        },
+      };
+    };
+
+    const getCountFromServer = async (q: {
+      __type: 'collection' | 'query';
+      col: string;
+      constraints?: Array<Record<string, unknown>>;
+    }) => {
+      emu.maybeFail(q.col, 'getCount');
+      emu.bumpQuery(q.col);
+      const docs = emu.executeQuery(q);
+      return {
+        data: () => ({ count: docs.length }),
+      };
+    };
+
+    const applySet = (
+      ref: { col: string; id: string },
+      data: Record<string, unknown>,
+      options?: { merge?: boolean }
+    ) => {
+      emu.maybeFail(ref.col, 'write');
+      emu.bumpWrite(ref.col);
+      const colMap = emu.getCollectionMap(ref.col);
+      const prev = options?.merge ? emu.cloneValue(colMap.get(ref.id) || {}) : {};
+      const next: Record<string, unknown> = { ...prev };
+      for (const [k, v] of Object.entries(data)) {
+        if (v && typeof v === 'object' && (v as { __deleteField?: boolean }).__deleteField) {
+          delete next[k];
+        } else {
+          next[k] = emu.materializeValue(v);
+        }
+      }
+      colMap.set(ref.id, next);
+    };
+
+    const setDoc = async (
+      ref: { col: string; id: string },
+      data: Record<string, unknown>,
+      options?: { merge?: boolean }
+    ) => {
+      applySet(ref, data, options);
+    };
+
+    const updateDoc = async (ref: { col: string; id: string }, data: Record<string, unknown>) => {
+      applySet(ref, data, { merge: true });
+    };
+
+    const deleteDoc = async (ref: { col: string; id: string }) => {
+      emu.maybeFail(ref.col, 'write');
+      emu.bumpWrite(ref.col);
+      emu.getCollectionMap(ref.col).delete(ref.id);
+    };
+
+    const writeBatch = () => {
+      const ops: Array<{ col: string; run: () => void }> = [];
+      return {
+        set: (ref: { col: string; id: string }, data: Record<string, unknown>, options?: { merge?: boolean }) => {
+          ops.push({ col: ref.col, run: () => applySet(ref, data, options) });
+        },
+        update: (ref: { col: string; id: string }, data: Record<string, unknown>) => {
+          ops.push({ col: ref.col, run: () => applySet(ref, data, { merge: true }) });
+        },
+        delete: (ref: { col: string; id: string }) => {
+          ops.push({
+            col: ref.col,
+            run: () => {
+              emu.maybeFail(ref.col, 'write');
+              emu.bumpWrite(ref.col);
+              emu.getCollectionMap(ref.col).delete(ref.id);
+            },
+          });
+        },
+        commit: async () => {
+          // Validate all operations before mutating so batch is truly atomic
+          for (const op of ops) {
+            emu.maybeFail(op.col, 'write');
+          }
+          emu.writeBatchCommitCount += 1;
+          for (const op of ops) op.run();
+        },
+      };
+    };
+
+    // Truly serialized atomic transaction execution (like Firestore optimistic/pessimistic locking)
+    const runTransaction = async <T>(_db: unknown, updateFn: (tx: unknown) => Promise<T>): Promise<T> => {
+      const run = async () => {
+        const txOps: Array<{ col: string; run: () => void }> = [];
+        const tx = {
+          get: (ref: { col: string; id: string }) => getDocImpl(ref),
+          set: (ref: { col: string; id: string }, data: Record<string, unknown>, options?: { merge?: boolean }) => {
+            txOps.push({ col: ref.col, run: () => applySet(ref, data, options) });
+          },
+          update: (ref: { col: string; id: string }, data: Record<string, unknown>) => {
+            txOps.push({ col: ref.col, run: () => applySet(ref, data, { merge: true }) });
+          },
+          delete: (ref: { col: string; id: string }) => {
+            txOps.push({
+              col: ref.col,
+              run: () => {
+                emu.maybeFail(ref.col, 'write');
+                emu.bumpWrite(ref.col);
+                emu.getCollectionMap(ref.col).delete(ref.id);
+              },
+            });
+          },
+        };
+        const result = await updateFn(tx);
+        for (const op of txOps) {
+          emu.maybeFail(op.col, 'write');
+        }
+        for (const op of txOps) op.run();
+        return result;
+      };
+      const next = emu.txChain.then(run, run);
+      emu.txChain = next.then(
+        () => undefined,
+        () => undefined
+      );
+      return next;
+    };
+
+    return {
+      db: {} as LazyFirestoreSdk['db'],
+      auth: {} as LazyFirestoreSdk['auth'],
+      collection: collection as unknown as LazyFirestoreSdk['collection'],
+      doc: doc as unknown as LazyFirestoreSdk['doc'],
+      getDoc: getDocImpl as unknown as LazyFirestoreSdk['getDoc'],
+      getDocFromServer: getDocImpl as unknown as LazyFirestoreSdk['getDocFromServer'],
+      getDocs: getDocsImpl as unknown as LazyFirestoreSdk['getDocs'],
+      getDocsFromServer: getDocsImpl as unknown as LazyFirestoreSdk['getDocsFromServer'],
+      getCountFromServer: getCountFromServer as unknown as LazyFirestoreSdk['getCountFromServer'],
+      query: query as unknown as LazyFirestoreSdk['query'],
+      where: where as unknown as LazyFirestoreSdk['where'],
+      orderBy: orderBy as unknown as LazyFirestoreSdk['orderBy'],
+      startAfter: startAfter as unknown as LazyFirestoreSdk['startAfter'],
+      limit: limit as unknown as LazyFirestoreSdk['limit'],
+      documentId: documentId as unknown as LazyFirestoreSdk['documentId'],
+      setDoc: setDoc as unknown as LazyFirestoreSdk['setDoc'],
+      updateDoc: updateDoc as unknown as LazyFirestoreSdk['updateDoc'],
+      deleteDoc: deleteDoc as unknown as LazyFirestoreSdk['deleteDoc'],
+      writeBatch: writeBatch as unknown as LazyFirestoreSdk['writeBatch'],
+      runTransaction: runTransaction as unknown as LazyFirestoreSdk['runTransaction'],
+      deleteField: deleteField as unknown as LazyFirestoreSdk['deleteField'],
+      serverTimestamp: serverTimestamp as unknown as LazyFirestoreSdk['serverTimestamp'],
+      Timestamp: {
+        fromMillis: (ms: number) => ({
+          toMillis: () => ms,
+          toDate: () => new Date(ms),
+          seconds: Math.floor(ms / 1000),
+          nanoseconds: (ms % 1000) * 1_000_000,
+        }),
+      } as unknown as LazyFirestoreSdk['Timestamp'],
+    };
+  }
+}
+
+// Helper for calling real Vercel API handlers (api/orders.ts, api/catalog.ts)
+function createMockApiRes() {
+  const headers: Record<string, string> = {};
+  let statusCode = 200;
+  let body: unknown = undefined;
+  return {
+    res: {
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(payload: unknown) {
+        body = payload;
+        return this;
+      },
+      send(payload: unknown) {
+        if (typeof payload === 'string') {
+          try {
+            body = JSON.parse(payload);
+          } catch {
+            body = payload;
+          }
+        } else {
+          body = payload;
+        }
+        return this;
+      },
+      setHeader(name: string, value: string) {
+        headers[name.toLowerCase()] = value;
+      },
+      end() {
+        return this;
+      },
+    },
+    getStatus: () => statusCode,
+    getBody: () => body as Record<string, unknown>,
+    getHeaders: () => headers,
+  };
+}
+
+function makeOrderDoc(
+  id: string,
+  overrides?: Partial<Record<string, unknown>>
+): Record<string, unknown> {
+  const now = new Date().toISOString();
   return {
     id,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    status: 'pendiente',
+    createdAt: now,
+    updatedAt: now,
     customer: {
-      fullName: 'Valentina Gómez',
-      phone: '3001234567',
-      city: 'Barranquilla',
+      fullName: 'Sofia Restrepo',
+      phone: '3101234567',
       department: 'Atlántico',
+      city: 'Barranquilla',
+      address: 'Calle 85 #50-20',
       neighborhood: 'Alto Prado',
-      address: 'Cra 51B # 80-45',
-      notes: 'Portería',
     },
-    items,
-    subtotal,
-    shippingCost,
-    total: subtotal + shippingCost,
+    items: [
+      {
+        productId: 'prod-1',
+        name: 'Labial Gloss Dulzara',
+        price: 35000,
+        quantity: 2,
+        imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/sample.jpg',
+        source: 'nuestro_stock',
+      },
+    ],
+    subtotal: 70000,
+    shippingCost: 6000,
+    total: 76000,
+    status: 'pendiente',
     whatsappSent: false,
+    ...overrides,
   };
 }
 
-function makeMemoryStorage(): StorageLike {
-  const map = new Map<string, string>();
-  return {
-    getItem: (k) => (map.has(k) ? map.get(k)! : null),
-    setItem: (k, v) => {
-      map.set(k, String(v));
-    },
-    removeItem: (k) => {
-      map.delete(k);
-    },
+// ---------------------------------------------------------------------------
+// 3. Test Runner
+// ---------------------------------------------------------------------------
+
+async function run() {
+  // Dynamically import REAL project modules AFTER globals are shimmed
+  const { setFirestoreSdkForTesting } = await import('../src/services/lazyFirestore');
+  const { authService } = await import('../src/services/authService');
+  const {
+    PendingOrderQueue,
+    pendingOrderQueue,
+    getUtf8ByteLength,
+    FLUSH_LOCK_STORAGE_KEY,
+  } = await import('../src/services/pendingOrderQueue');
+  const {
+    storeService,
+    getEffectiveOrderTrustStatus,
+    sanitizeForFirestore,
+  } = await import('../src/services/storeService');
+  const {
+    createSafeWhatsAppOrderLink,
+    buildWhatsAppMessage,
+    buildCompactWhatsAppMessage,
+  } = await import('../src/utils/formatters');
+  const {
+    evaluateCatalogBackupCandidate,
+    computeCatalogChecksum,
+  } = await import('../api/_lib/backupValidation');
+  const {
+    fetchAllCollectionDocs,
+    loadServerCatalog,
+    getFirestoreBackoffStateForTesting,
+    resetServerCatalogCacheForTesting,
+  } = await import('../api/_lib/catalogCore');
+  const {
+    verifyOrderIntegrity,
+    signOrderIntegrity,
+    getOrderIntegritySecret,
+    isOrderIntegritySecretConfigured,
+  } = await import('../api/_lib/orderIntegrity');
+  const {
+    default: ordersHandler,
+    resetOrderIntakeStateForTesting,
+  } = await import('../api/orders');
+  const {
+    default: verifyOrdersHandler,
+  } = await import('../api/verify-orders');
+  const {
+    default: catalogHandler,
+  } = await import('../api/catalog');
+  const realFirestoreSdk = await import('firebase/firestore');
+
+  const emulator = new InMemoryFirestoreEmulator();
+  setFirestoreSdkForTesting(emulator.toSdk());
+
+  const adminUser = {
+    uid: 'admin-test-uid',
+    email: 'dulzara.bq@gmail.com',
+    name: 'Dulzara Admin',
+    role: 'superadmin' as const,
+    lastLogin: new Date().toISOString(),
   };
-}
 
-const originalFetch = globalThis.fetch;
-function setMockFetch(
-  impl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
-) {
-  globalThis.fetch = impl as typeof globalThis.fetch;
-}
+  // Load real static backup from disk for offline/API tests (read-only!)
+  const staticBackupPath = path.join(process.cwd(), 'public', 'catalog-backup.json');
+  const realStaticBackupRaw = fs.readFileSync(staticBackupPath, 'utf8');
+  const realStaticBackup = JSON.parse(realStaticBackupRaw) as {
+    version: number;
+    generatedAt: string;
+    checksum: string;
+    products: Array<Record<string, unknown>>;
+    brands: Array<Record<string, unknown>>;
+    categories: Array<Record<string, unknown>>;
+    settings: Record<string, unknown>;
+  };
 
-// Load real local static backup (read-only from disk)
-const realBackupPath = path.join(process.cwd(), 'public', 'catalog-backup.json');
-const realBackupRaw = JSON.parse(fs.readFileSync(realBackupPath, 'utf8'));
+  // Pick a real available product (no required shades) from public/catalog-backup.json for read-only API tests
+  const validSimpleProduct =
+    realStaticBackup.products.find((p) => {
+      const shades = Array.isArray(p.shades) ? p.shades : [];
+      const available =
+        p.catalogAvailability === 'available' ||
+        (typeof p.stock === 'number' && p.stock > 0);
+      return available && shades.length === 0 && typeof p.price === 'number' && p.price > 0;
+    }) || realStaticBackup.products[0];
 
-async function main() {
-  console.log('\n🧪 Ejecutando suite local/emulada de 15 pruebas (0 tráfico a Firebase en producción)...\n');
+  const results: { name: string; pass: boolean; detail: string }[] = [];
 
-  // Verify static backup baseline integrity up front
-  const validatedBackup = validateCatalogBackup(realBackupRaw);
-  assert.ok(validatedBackup, 'public/catalog-backup.json must pass integrity & checksum validation');
-  assert.equal(JSON.stringify(validatedBackup).includes('data:image/'), false, 'public/catalog-backup.json must not contain Base64');
-  for (const prod of validatedBackup.products) {
-    for (const priv of PRIVATE_PRODUCT_FIELDS) {
-      assert.equal(priv in prod, false, `Private field ${priv} leaked into public backup!`);
+  async function test(name: string, fn: () => Promise<void> | void) {
+    try {
+      await fn();
+      results.push({ name, pass: true, detail: 'OK' });
+    } catch (err) {
+      results.push({
+        name,
+        pass: false,
+        detail: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
-  // Verify responsive Cloudinary image URL transform
-  const respCard = getResponsiveCloudinaryImage(
-    'https://res.cloudinary.com/zthp0ulb/image/upload/f_auto,q_auto/v177/dulzara/test.jpg',
-    'card'
-  );
-  assert.ok(respCard.src.includes('f_auto,q_auto:eco,c_limit,w_480/v177/dulzara/test.jpg'));
-  assert.ok(!respCard.src.includes('f_auto,q_auto/f_auto'), 'Must not duplicate Cloudinary transforms');
-  assert.ok(respCard.srcSet?.includes('w_320') && respCard.srcSet?.includes('w_640'));
-
-  // =========================================================================
-  // TEST 1: Firebase reads exhausted (429 RESOURCE_EXHAUSTED)
-  // =========================================================================
-  await runTest(1, 'Firebase sin lecturas (429 RESOURCE_EXHAUSTED)', async () => {
-    resetServerCatalogCacheForTesting();
-    setMockFetch(async () =>
-      new Response(
-        JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED' } }),
-        { status: 429 }
-      )
-    );
-
-    const res = createMockApiRes();
-    await catalogHandler({ method: 'GET', headers: {} }, res);
-    const { statusCode, jsonBody, headers } = res.getState();
-    const payload = jsonBody as {
-      products: unknown[];
-      source: string;
-      checksum: string;
-    };
-    assert.equal(statusCode, 200);
-    assert.ok(payload.products.length >= 100, `Expected full backup catalog, got ${payload.products.length}`);
-    assert.ok(headers['etag'], 'ETag header must be present');
-
-    // Second request with matching If-None-Match returns 304 Not Modified
-    const res304 = createMockApiRes();
-    await catalogHandler({ method: 'GET', headers: { 'if-none-match': headers['etag'] } }, res304);
-    assert.equal(res304.getState().statusCode, 304);
-    return `HTTP 200 desde ${payload.source} (${payload.products.length} productos) + ETag 304 validado`;
-  });
-
-  // =========================================================================
-  // TEST 2: Firebase writes exhausted (429) -> WhatsApp instant + quota cooldown (no storm)
-  // =========================================================================
-  await runTest(2, 'Firebase sin escrituras (429) + pausa global de reintentos', async () => {
-    let fakeNow = Date.now();
-    const queue = new PendingOrderQueue({
-      storage: makeMemoryStorage(),
-      nowFn: () => fakeNow,
-    });
-    const order = makeMockOrder('DLZ-2026-QUOTA01', 2);
-
-    // WhatsApp link is built synchronously before any backend call
-    const wa = createSafeWhatsAppOrderLink('573001234567', order);
-    assert.ok(wa.whatsappUrl.startsWith('https://wa.me/573001234567?text='));
-
-    // Classify 429 quota error and enqueue
-    const errKind = classifyOrderError('resource-exhausted', 429, 'Quota exceeded');
-    assert.equal(errKind, 'quota');
-    queue.enqueue(order, undefined, { kind: errKind, code: 'resource-exhausted', message: 'Quota exceeded' });
-
-    assert.equal(queue.isWriteQuotaCooldownActive(), true, 'Global write-quota cooldown must activate');
-    assert.equal(queue.getDueEntries().length, 0, 'No retry storm while quota cooldown is active');
-    assert.equal(queue.readEntries().length, 1, 'Order preserved safely in queue');
-
-    // Advance clock past cooldown -> entry becomes eligible again
-    fakeNow += 31 * 60 * 1000;
-    assert.equal(queue.isWriteQuotaCooldownActive(), false);
-    assert.equal(queue.getDueEntries().length, 1);
-    return 'WhatsApp inmediato + cooldown de cuota activado (0 reintentos durante pausa, reanuda al expirar)';
-  });
-
-  // =========================================================================
-  // TEST 3: Firebase completely unreachable (network failure)
-  // =========================================================================
-  await runTest(3, 'Firebase totalmente caído (error de red)', async () => {
-    resetServerCatalogCacheForTesting();
-    setMockFetch(async () => {
-      throw new TypeError('fetch failed: ECONNREFUSED');
-    });
-
-    const catalog = await loadServerCatalog();
-    assert.ok(catalog, 'loadServerCatalog must return static backup when Firestore is unreachable');
-    assert.ok(
-      catalog.source === 'static-backup' || catalog.source === 'external-backup',
-      `Unexpected backup source: ${catalog.source}`
-    );
-    assert.equal(catalog.products.length, realBackupRaw.products.length);
-    assert.equal(catalog.brands.length, realBackupRaw.brands.length);
-    assert.equal(catalog.categories.length, realBackupRaw.categories.length);
-    return `Catálogo íntegro servido desde backup (${catalog.products.length} productos, ${catalog.brands.length} marcas)`;
-  });
-
-  // =========================================================================
-  // TEST 4: Firebase slow (10s simulated latency) -> WhatsApp opens in <50ms
-  // =========================================================================
-  await runTest(4, 'Firebase lento (latencia 10s simulada) -> compra instantánea', async () => {
-    const order = makeMockOrder('DLZ-2026-SLOW001', 4);
-    const t0 = performance.now();
-    const wa = createSafeWhatsAppOrderLink('573001234567', order);
-    const elapsedMs = performance.now() - t0;
-
-    let bgSettled = false;
-    const bgPromise = new Promise<void>((resolve) => {
-      setTimeout(() => {
-        bgSettled = true;
-        resolve();
-      }, 30);
-    });
-    assert.equal(bgSettled, false, 'WhatsApp link must complete before slow background request');
-    assert.ok(elapsedMs < 50, `Expected <50ms, took ${elapsedMs.toFixed(2)}ms`);
-    assert.ok(wa.whatsappUrl.includes('DLZ-2026-SLOW001'));
-    await bgPromise;
-    return `Enlace WhatsApp generado síncronamente en ${elapsedMs.toFixed(2)} ms sin esperar al servidor`;
-  });
-
-  // =========================================================================
-  // TEST 5: First visit without cache/localStorage
-  // =========================================================================
-  await runTest(5, 'Primera visita sin caché ni localStorage', async () => {
-    resetServerCatalogCacheForTesting();
-    setMockFetch(async () => new Response('Unavailable', { status: 503 }));
-    const res = createMockApiRes();
-    await catalogHandler({ method: 'GET', headers: {} }, res);
-    const { statusCode, jsonBody, headers } = res.getState();
-    const payload = jsonBody as { products: unknown[]; settings: StoreSettings };
-    assert.equal(statusCode, 200);
-    assert.ok(payload.products.length > 0);
-    assert.ok(payload.settings.whatsappNumber.length > 5);
-    assert.ok(headers['cache-control']?.includes('stale-while-revalidate'));
-    return `Visitante frío recibe ${payload.products.length} productos y ajustes en 1 petición HTTP (0 SDK Firebase)`;
-  });
-
-  // =========================================================================
-  // TEST 6: Empty Vercel serverless RAM + Firestore unavailable
-  // =========================================================================
-  await runTest(6, 'Caché temporal de Vercel vacía + Firestore no disponible', async () => {
-    resetServerCatalogCacheForTesting();
-    setMockFetch(async () => new Response('Service Unavailable', { status: 503 }));
-
-    const backup = await loadStaticOrExternalBackup();
-    assert.ok(backup, 'Must load persistent backup from public/catalog-backup.json');
-    assert.equal(backup.products.length, realBackupRaw.products.length);
-
-    // Corrupt or empty backups must NEVER replace valid backup
-    const emptyCheck = validateCatalogBackup({
-      schemaVersion: 2,
-      products: [],
-      brands: [],
-      categories: [],
-      settings: {},
-    });
-    assert.equal(emptyCheck, null, 'Empty catalog backup must be rejected by integrity validator');
-
-    const tamperedCheck = validateCatalogBackup({
-      ...realBackupRaw,
-      checksum: '0000000000000000',
-    });
-    assert.equal(tamperedCheck, null, 'Checksum mismatch must be rejected');
-    return `Cold-start recupera ${backup.products.length} productos con SHA-256 verificado y rechaza respaldos corruptos/vacíos`;
-  });
-
-  // =========================================================================
-  // TEST 7: Browser with blocked localStorage (SecurityError on every call)
-  // =========================================================================
-  await runTest(7, 'Navegador con localStorage bloqueado (SecurityError)', async () => {
-    const throwingStorage: StorageLike = {
-      getItem: () => {
-        throw new DOMException('Access denied', 'SecurityError');
-      },
-      setItem: () => {
-        throw new DOMException('Access denied', 'SecurityError');
-      },
-      removeItem: () => {
-        throw new DOMException('Access denied', 'SecurityError');
-      },
-    };
-    const safe = new SafeStorage(throwingStorage);
-    safe.setItem('test_key', 'valor_en_memoria');
-    assert.equal(safe.getItem('test_key'), 'valor_en_memoria');
-
-    const queue = new PendingOrderQueue({ storage: throwingStorage });
-    const order = makeMockOrder('DLZ-2026-NOSTOR1', 1);
-    queue.enqueue(order);
-    assert.equal(queue.readEntries().length, 1);
-    const wa = createSafeWhatsAppOrderLink('573001234567', order);
-    assert.ok(wa.whatsappUrl.includes('DLZ-2026-NOSTOR1'));
-    return 'SafeStorage degrada a memoria sin lanzar excepciones; cola y checkout siguen operativos';
-  });
-
-  // =========================================================================
-  // TEST 8: Immediate tab closure after WhatsApp opens (keepalive request)
-  // =========================================================================
-  await runTest(8, 'Cierre inmediato de pestaña tras abrir WhatsApp (fetch keepalive)', async () => {
-    let capturedKeepalive = false;
-    let capturedUrl = '';
-    setMockFetch(async (url, init) => {
-      capturedUrl = String(url);
-      capturedKeepalive = Boolean(init?.keepalive);
-      return new Response(JSON.stringify({ ok: true, orderId: 'DLZ-2026-KEEP01' }), { status: 201 });
-    });
-
-    const response = await fetch('/api/orders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orderId: 'DLZ-2026-KEEP01' }),
-      keepalive: true,
-    });
-    assert.equal(response.status, 201);
-    assert.equal(capturedUrl, '/api/orders');
-    assert.equal(capturedKeepalive, true, 'Order request must use keepalive: true');
-    return 'Solicitud POST /api/orders enviada con keepalive: true para sobrevivir al cierre inmediato';
-  });
-
-  // =========================================================================
-  // TEST 9: Pending order recovery (backoff, dedup, permanent_error kept, 72h TTL, purge on sync)
-  // =========================================================================
-  await runTest(9, 'Recuperación de pedidos pendientes (backoff, dedup, TTL 72h y purga)', async () => {
-    let fakeNow = Date.now();
-    const memStorage = makeMemoryStorage();
-    const queue = new PendingOrderQueue({ storage: memStorage, nowFn: () => fakeNow });
-
-    const oTransient = makeMockOrder('DLZ-2026-REC001', 1);
-    const oPerm = makeMockOrder('DLZ-2026-REC002', 1);
-    const oDup = makeMockOrder('DLZ-2026-REC003', 1);
-
-    // 1. Idempotent enqueue (duplicate enqueue does not duplicate entry)
-    queue.enqueue(oTransient);
-    queue.enqueue(oTransient);
-    queue.enqueue(oPerm);
-    queue.enqueue(oDup);
-    assert.equal(queue.readEntries().length, 3);
-
-    // 2. Record transient failure -> exponential backoff scheduled
-    queue.recordAttemptFailure(oTransient.id, { kind: 'transient', code: 'unavailable', message: 'Temp down' });
-    // Record permanent failure -> retained with permanent_error status (NEVER silently discarded!)
-    queue.recordAttemptFailure(oPerm.id, { kind: 'permanent', code: 'invalid-argument', message: 'Out of stock' });
-    // Synced/deduplicated order -> purged immediately from storage
-    assert.equal(queue.remove(oDup.id), true);
-
-    const after = queue.readEntries();
-    assert.equal(after.length, 2);
-    const permEntry = after.find((e) => e.order.id === oPerm.id);
-    const transEntry = after.find((e) => e.order.id === oTransient.id);
-    assert.equal(permEntry?.status, 'permanent_error');
-    assert.equal(queue.getPermanentErrorEntries().length, 1);
-    assert.ok((transEntry?.nextRetryAt ?? 0) > fakeNow, 'Exponential backoff scheduled');
-    assert.equal(queue.getDueEntries().length, 0, 'Neither backed-off nor permanent_error entries are due immediately');
-
-    // 3. Inject an expired >72h entry and confirm automatic PII TTL purge on readEntries()
-    const expired: PendingOrderEntry = {
-      order: makeMockOrder('DLZ-2026-OLD72H', 1),
-      rawItems: [],
-      createdAt: fakeNow - PENDING_ORDER_TTL_MS - 60_000,
-      attempts: 2,
-      nextRetryAt: 0,
-      status: 'pending',
-    };
-    memStorage.setItem(PENDING_ORDERS_STORAGE_KEY, JSON.stringify([...after, expired]));
-    const afterPurge = queue.readEntries();
-    assert.equal(afterPurge.some((e) => e.order.id === 'DLZ-2026-OLD72H'), false, 'Expired >72h PII order must be purged automatically');
-    assert.equal(afterPurge.length, 2);
-    return 'Dedup idempotente + backoff exponencial + retención de error permanente + purga PII >72h verificados';
-  });
-
-  // =========================================================================
-  // TEST 10: Large orders (120 items) + WhatsApp URL cap + 0 Base64 + doc size < 850 KiB
-  // =========================================================================
-  await runTest(10, 'Pedidos grandes (120 ítems), URL segura WhatsApp y límite de documento', async () => {
-    const hugeOrder = makeMockOrder('DLZ-2026-HUGE120', 120);
-    const wa = createSafeWhatsAppOrderLink('573001234567', hugeOrder);
-    assert.equal(wa.isCompact, true, '120-item order must switch to compact WhatsApp message');
-    assert.ok(
-      wa.whatsappUrl.length <= MAX_SAFE_WHATSAPP_URL_LENGTH,
-      `WhatsApp URL too long: ${wa.whatsappUrl.length}`
-    );
-    assert.ok(wa.fullMessage.includes('Rubor Líquido Dulzara Tono 120'), 'Full copyable message retains all 120 items');
-
+  // Helper to reset all real service/emulator/storage state between tests
+  const resetAll = () => {
+    emulator.reset();
+    mockLocalStorage.clear();
+    pendingOrderQueue.clearAll();
+    storeService.__resetForTesting();
+    authService.__setTestAdminUserForTesting(adminUser);
     resetServerCatalogCacheForTesting();
     resetOrderIntakeStateForTesting();
-    const sampleProducts = realBackupRaw.products
-      .filter((p: { active?: boolean; stock?: number }) => p.active !== false && (p.stock ?? 0) > 0)
-      .slice(0, 60);
-    assert.ok(sampleProducts.length >= 20);
+    delete process.env.ORDER_BACKUP_WEBHOOK_URL;
+    delete process.env.ORDER_BACKUP_WEBHOOK_SECRET;
+    delete process.env.ORDER_INTEGRITY_SECRET;
+  };
 
-    let writtenDocJson = '';
-    setMockFetch(async (url, init) => {
-      const urlStr = String(url);
-      if (urlStr.includes('/orders?documentId=')) {
-        writtenDocJson = String(init?.body || '');
-        return new Response(JSON.stringify({ name: 'orders/DLZ-2026-LARGEAPI' }), { status: 200 });
+  // =========================================================================
+  // TEST 1: Simultaneous delete A + create C (count stays 2) & pure KPIs
+  // =========================================================================
+  await test(
+    '1. Sincronización incremental detecta eliminación A + creación C (conteo constante) y no mezcla pedidos locales',
+    async () => {
+      resetAll();
+      const tOld = '2026-10-01T09:00:00.000Z';
+      const t0 = '2026-10-01T10:00:00.000Z';
+      const t1 = '2026-10-01T10:05:00.000Z';
+      const t2 = '2026-10-01T10:10:00.000Z';
+
+      // Seed 10 historical orders outside the 60s overlap window + ORD-A and ORD-B
+      for (let i = 0; i < 10; i++) {
+        const oldId = `ORD-OLD-${i}`;
+        emulator.seed('orders', oldId, makeOrderDoc(oldId, { createdAt: tOld, updatedAt: tOld }));
       }
-      return new Response('Unavailable', { status: 503 });
-    });
+      emulator.seed('orders', 'ORD-A', makeOrderDoc('ORD-A', { createdAt: t0, updatedAt: t0 }));
+      emulator.seed('orders', 'ORD-B', makeOrderDoc('ORD-B', { createdAt: t0, updatedAt: t0 }));
 
-    const itemsPayload = sampleProducts.map(
-      (p: { id: string; shades?: { id: string; stock?: number; supplierStatus?: string }[] }) => {
-        const availShade = Array.isArray(p.shades)
-          ? p.shades.find((s) => (s.stock ?? 1) > 0 && s.supplierStatus !== 'agotado')
-          : undefined;
+      // Initial load -> 12 orders
+      const first = await storeService.loadAdminOrders({ forceRefresh: true });
+      assert.equal(first.length, 12);
+      assert.equal(storeService.getOrdersSyncMeta().status, 'loaded');
+
+      // Enqueue a local pending order -> MUST NOT appear in storeService.getOrders()
+      pendingOrderQueue.enqueue(
+        makeOrderDoc('ORD-LOCAL-ONLY') as never,
+        [{ productId: 'prod-1', quantity: 1 }]
+      );
+
+      // Simulate another admin device deleting ORD-A (writing tombstone) AND creating ORD-C (total count stays 12!)
+      emulator.deleteDirect('orders', 'ORD-A');
+      emulator.seed('order_deletions', 'ORD-A', {
+        orderId: 'ORD-A',
+        deletedAt: t1,
+        deletedBy: 'other-admin@dulzara.com',
+      });
+      emulator.seed('orders', 'ORD-C', makeOrderDoc('ORD-C', { createdAt: t1, updatedAt: t1 }));
+
+      emulator.resetCounters();
+      const second = await storeService.loadAdminOrders({ forceRefresh: true, skipCooldown: true });
+      const secondIds = new Set(second.map((o) => o.id));
+      const meta2 = storeService.getOrdersSyncMeta();
+
+      assert.equal(second.length, 12, `Total debe mantenerse en 12, obtenido ${second.length}`);
+      assert.equal(secondIds.has('ORD-A'), false, 'ORD-A eliminada debe desaparecer');
+      assert.equal(secondIds.has('ORD-B'), true, 'ORD-B debe conservarse');
+      assert.equal(secondIds.has('ORD-C'), true, 'ORD-C nueva debe aparecer');
+      assert.equal(meta2.lastMode, 'incremental');
+      assert.equal(meta2.lastDeletedCount, 1);
+      assert.equal(meta2.pendingLocalCount, 1);
+      assert.equal(
+        secondIds.has('ORD-LOCAL-ONLY'),
+        false,
+        'Pedidos locales pendientes nunca deben mezclarse en facturas del servidor'
+      );
+      // Only ORD-B (within 60s overlap window) + new ORD-C read — all 10 historical orders skipped!
+      assert.equal(
+        emulator.getReads('orders'),
+        2,
+        'Incremental debe omitir los 10 pedidos históricos y leer solo la ventana de delta'
+      );
+
+      // Scenario 1b: Out-of-band Firebase Console deletion of ORD-B (NO tombstone!) + create ORD-D (count stays 12)
+      emulator.deleteDirect('orders', 'ORD-B');
+      emulator.seed('orders', 'ORD-D', makeOrderDoc('ORD-D', { createdAt: t2, updatedAt: t2 }));
+
+      const third = await storeService.loadAdminOrders({ forceRefresh: true, skipCooldown: true });
+      const thirdIds = new Set(third.map((o) => o.id));
+      assert.equal(third.length, 12);
+      assert.equal(
+        thirdIds.has('ORD-B'),
+        false,
+        'Incluso sin tombstone (borrado en consola), debe reconciliar y eliminar ORD-B'
+      );
+      assert.equal(thirdIds.has('ORD-C'), true);
+      assert.equal(thirdIds.has('ORD-D'), true);
+    }
+  );
+
+  // =========================================================================
+  // TEST 2: Eliminate silent limits (12,501 invoices + fetchAllCollectionDocs)
+  // =========================================================================
+  await test(
+    '2. Sin topes silenciosos: 12.501 facturas se descargan completas y maxPages reporta truncated explícitamente',
+    async () => {
+      resetAll();
+      const TOTAL = 12_501;
+      const baseMs = Date.parse('2026-01-01T00:00:00.000Z');
+      for (let i = 0; i < TOTAL; i++) {
+        const id = `ORD-${String(i).padStart(6, '0')}`;
+        const iso = new Date(baseMs + i * 1000).toISOString();
+        emulator.seed('orders', id, makeOrderDoc(id, { createdAt: iso, updatedAt: iso }));
+      }
+
+      const loaded = await storeService.loadAdminOrders({ forceRefresh: true, fullResync: true });
+      const meta = storeService.getOrdersSyncMeta();
+      assert.equal(loaded.length, TOTAL, `Esperado ${TOTAL} facturas, obtenido ${loaded.length}`);
+      assert.equal(meta.totalLoaded, TOTAL);
+      assert.equal(meta.truncated, false);
+      assert.equal(meta.status, 'loaded');
+
+      // Verify fetchAllCollectionDocs explicitly reports complete: false, truncated: true when maxPages is hit
+      const origFetch = globalThis.fetch;
+      let pageCalls = 0;
+      globalThis.fetch = (async () => {
+        pageCalls += 1;
         return {
-          productId: p.id,
-          shadeId: availShade?.id,
-          quantity: 1,
-          imageUrl: 'data:image/jpeg;base64,' + 'A'.repeat(2000),
-        };
+          ok: true,
+          status: 200,
+          json: async () => [
+            {
+              document: {
+                name: `projects/p/databases/d/documents/products/p-${pageCalls}-a`,
+                fields: { name: { stringValue: `P${pageCalls}A` } },
+              },
+            },
+            {
+              document: {
+                name: `projects/p/databases/d/documents/products/p-${pageCalls}-b`,
+                fields: { name: { stringValue: `P${pageCalls}B` } },
+              },
+            },
+          ],
+        } as unknown as Response;
+      }) as typeof fetch;
+
+      try {
+        const res = await fetchAllCollectionDocs('products', { pageSize: 2, maxPages: 2 });
+        assert.equal(res.docs.length, 4);
+        assert.equal(res.complete, false, 'Nunca debe marcar complete=true al agotar maxPages');
+        assert.equal(res.truncated, true, 'Debe marcar truncated=true al alcanzar maxPages');
+      } finally {
+        globalThis.fetch = origFetch;
       }
-    );
+    }
+  );
 
-    const reqRes = createMockApiRes();
-    await ordersHandler(
-      {
-        method: 'POST',
-        headers: { 'x-forwarded-for': '198.51.100.10', origin: 'https://dulzara.vercel.app' },
-        body: {
-          orderId: 'DLZ-2026-LARGEAPI',
-          customer: {
-            fullName: 'Camila Torres',
-            phone: '3015551234',
-            city: 'Barranquilla',
+  // =========================================================================
+  // TEST 3: Admin error states — no false 0, preserve prior data, no quota full reload
+  // =========================================================================
+  await test(
+    '3. Errores en Admin Orders: nunca muestra 0 falso, preserva datos previos y no dispara full-resync ante cuota',
+    async () => {
+      resetAll();
+      for (let i = 0; i < 25; i++) {
+        const id = `ORD-E-${String(i).padStart(3, '0')}`;
+        emulator.seed('orders', id, makeOrderDoc(id));
+      }
+
+      // 3a: First load fails with quota error -> MUST stay hasLoaded=false, status='error'
+      emulator.failure = {
+        code: 'resource-exhausted',
+        message: 'Quota exceeded.',
+        collections: ['orders'],
+      };
+      await storeService.loadAdminOrders({ forceRefresh: true });
+      const metaFirstErr = storeService.getOrdersSyncMeta();
+      assert.equal(metaFirstErr.status, 'error');
+      assert.equal(metaFirstErr.hasLoaded, false, 'Error inicial nunca debe marcar hasLoaded=true');
+      assert.equal(metaFirstErr.errorKind, 'quota');
+      assert.ok(metaFirstErr.errorMessage && metaFirstErr.errorMessage.length > 0);
+
+      // 3b: Clear failure -> initial load succeeds (25 orders)
+      emulator.failure = null;
+      const loaded = await storeService.loadAdminOrders({ forceRefresh: true });
+      assert.equal(loaded.length, 25);
+      assert.equal(storeService.getOrdersSyncMeta().status, 'loaded');
+
+      // 3c: Incremental refresh fails with quota error -> MUST transition to stale_error,
+      // preserve all 25 prior orders, and NOT trigger a full-history download!
+      emulator.resetCounters();
+      emulator.failure = {
+        code: 'resource-exhausted',
+        message: 'Quota exceeded on incremental sync.',
+        collections: ['orders'],
+      };
+      const afterQuota = await storeService.loadAdminOrders({ forceRefresh: true, skipCooldown: true });
+      const metaStaleErr = storeService.getOrdersSyncMeta();
+      assert.equal(metaStaleErr.status, 'stale_error');
+      assert.equal(metaStaleErr.hasLoaded, true);
+      assert.equal(metaStaleErr.errorKind, 'quota');
+      assert.equal(afterQuota.length, 25, 'Debe conservar las 25 facturas previas');
+      assert.equal(
+        emulator.getQueries('orders'),
+        0,
+        'Fallo de cuota en incremental no debe intentar consulta completa de respaldo'
+      );
+    }
+  );
+
+  // =========================================================================
+  // TEST 4: Unified /api/orders HTTP 503 (quota) & HTTP 202 (remote backup)
+  // =========================================================================
+  await test(
+    '4. Contrato unificado /api/orders: HTTP 503 errorKind=quota activa cooldown y HTTP 202 respeta respaldo remoto',
+    async () => {
+      resetAll();
+      const sampleProduct = validSimpleProduct;
+      const productId = String(sampleProduct.id);
+      const productPrice = Number(sampleProduct.price);
+
+      const origFetch = globalThis.fetch;
+      let webhookCalls = 0;
+
+      const buildMockFetch = (webhookOk: boolean) =>
+        (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.includes('firestore.googleapis.com') && url.includes('/settings/store')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                name: 'projects/p/databases/d/documents/settings/store',
+                fields: {
+                  catalogVersion: { integerValue: String(realStaticBackup.version) },
+                },
+              }),
+            } as unknown as Response;
+          }
+          if (
+            url.includes('firestore.googleapis.com') &&
+            (url.includes(':commit') || url.includes('/orders?documentId='))
+          ) {
+            return {
+              ok: false,
+              status: 429,
+              text: async () =>
+                JSON.stringify({
+                  error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded' },
+                }),
+            } as unknown as Response;
+          }
+          if (url.includes('backup-webhook.example')) {
+            webhookCalls += 1;
+            return {
+              ok: webhookOk,
+              status: webhookOk ? 200 : 500,
+              text: async () => 'ok',
+            } as unknown as Response;
+          }
+          throw new Error(`Unexpected fetch URL in Test 4: ${url} (${init?.method || 'GET'})`);
+        }) as typeof fetch;
+
+      try {
+        // 4a: Firestore 429 WITHOUT remote backup -> HTTP 503 + errorKind: 'quota'
+        globalThis.fetch = buildMockFetch(false);
+        const { res: res503, getStatus: getStatus503, getBody: getBody503 } = createMockApiRes();
+        await ordersHandler(
+          {
+            method: 'POST',
+            headers: { 'x-forwarded-for': '198.51.100.10' },
+            body: {
+              orderId: 'DLZ-2026-QUOTA503',
+              customer: {
+                fullName: 'Camila Gomez',
+                phone: '3001112233',
+                city: 'Barranquilla',
+                department: 'Atlántico',
+                address: 'Cra 45 #70-10',
+                neighborhood: 'El Prado',
+              },
+              items: [{ productId, quantity: 1 }],
+              clientQuotedSubtotal: productPrice,
+              clientQuotedTotal: productPrice + 6000,
+            },
+          },
+          res503
+        );
+
+        assert.equal(getStatus503(), 503);
+        const body503 = getBody503();
+        assert.equal(body503.ok, false);
+        assert.equal(body503.persisted, false);
+        assert.equal(body503.remoteBackupSent, false);
+        assert.equal(body503.errorKind, 'quota');
+        assert.equal(body503.firestoreErrorKind, 'quota');
+        assert.equal(body503.errorCode, 'resource-exhausted');
+
+        // 4b: Feed that exact HTTP 503 payload into REAL storeService.submitOrderInBackground()
+        globalThis.fetch = (async () =>
+          ({
+            ok: false,
+            status: 503,
+            json: async () => body503,
+            headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+          }) as unknown as Response) as typeof fetch;
+
+        const clientOrder = makeOrderDoc('DLZ-2026-QUOTA503') as never;
+        const clientRes = await storeService.submitOrderInBackground(
+          clientOrder,
+          [{ productId, quantity: 1 }],
+          ''
+        );
+        assert.equal(clientRes.synced, false);
+        assert.equal(clientRes.errorKind, 'quota');
+        assert.equal(
+          pendingOrderQueue.isWriteQuotaCooldownActive(),
+          true,
+          'HTTP 503 + errorKind=quota DEBE activar cooldown global de escritura'
+        );
+
+        // 4c: With remote webhook configured -> Firestore 429 STILL returns HTTP 202 + remoteBackupSent=true
+        resetOrderIntakeStateForTesting();
+        process.env.ORDER_BACKUP_WEBHOOK_URL = 'https://backup-webhook.example/dulzara';
+        globalThis.fetch = buildMockFetch(true);
+        const { res: res202, getStatus: getStatus202, getBody: getBody202 } = createMockApiRes();
+        await ordersHandler(
+          {
+            method: 'POST',
+            headers: { 'x-forwarded-for': '198.51.100.11' },
+            body: {
+              orderId: 'DLZ-2026-BACKUP202',
+              customer: {
+                fullName: 'Valentina Ruiz',
+                phone: '3004445566',
+                city: 'Soledad',
+                department: 'Atlántico',
+                address: 'Calle 30 #12-40',
+                neighborhood: 'Los Robles',
+              },
+              items: [{ productId, quantity: 2 }],
+            },
+          },
+          res202
+        );
+
+        assert.equal(getStatus202(), 202);
+        const body202 = getBody202();
+        assert.equal(body202.ok, true);
+        assert.equal(body202.persisted, false);
+        assert.equal(body202.remoteBackupSent, true);
+        assert.equal(body202.firestoreErrorKind, 'quota');
+        assert.equal(webhookCalls, 1, 'El respaldo remoto independiente debe ejecutarse aunque Firestore falle');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 5: Zero retry storms in cooldown + cross-tab lock + instant WhatsApp
+  // =========================================================================
+  await test(
+    '5. Cero tormentas de reintentos en cooldown, bloqueo entre pestañas y WhatsApp instantáneo (<5ms)',
+    async () => {
+      resetAll();
+      pendingOrderQueue.enqueue(
+        makeOrderDoc('DLZ-CD-1') as never,
+        [{ productId: 'p1', quantity: 1 }]
+      );
+      pendingOrderQueue.setWriteQuotaCooldown(60_000);
+
+      const origFetch = globalThis.fetch;
+      let fetchCalls = 0;
+      globalThis.fetch = (async () => {
+        fetchCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, persisted: true }),
+          headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+        } as unknown as Response;
+      }) as typeof fetch;
+
+      try {
+        // Under active cooldown -> 0 network calls
+        await storeService.flushPendingOrders();
+        assert.equal(fetchCalls, 0, 'Durante cooldown no debe disparar reintentos a /api/orders');
+
+        // Clear cooldown, but hold cross-tab lock from another tab
+        pendingOrderQueue.clearWriteQuotaCooldown();
+        mockLocalStorage.setItem(
+          FLUSH_LOCK_STORAGE_KEY,
+          JSON.stringify({ tabId: 'tab-other-browser-tab', expiresAt: Date.now() + 20_000 })
+        );
+        await storeService.flushPendingOrders();
+        assert.equal(fetchCalls, 0, 'Si otra pestaña posee el lock, esta pestaña no debe duplicar flushes');
+
+        // WhatsApp link generation must be synchronous (<5ms) and whatsappSent stays false
+        emulator.seed('products', String(validSimpleProduct.id), validSimpleProduct);
+        await storeService.syncAdminTab('productos');
+        const tStart = performance.now();
+        const instantOrder = storeService.prepareOrderInstant(
+          {
+            fullName: 'Laura Diaz',
+            phone: '3129998877',
             department: 'Atlántico',
-            neighborhood: 'El Prado',
-            address: 'Calle 72 # 43-20',
+            city: 'Barranquilla',
+            address: 'Calle 72 #41-10',
+            neighborhood: 'Boston',
           },
-          items: itemsPayload,
-          paymentMethod: 'Nequi',
+          [{ productId: String(validSimpleProduct.id), quantity: 1 }]
+        );
+        const wa = createSafeWhatsAppOrderLink('573026897100', instantOrder);
+        const elapsed = performance.now() - tStart;
+
+        assert.ok(elapsed < 20, `WhatsApp debe abrir instantáneamente, tardó ${elapsed.toFixed(2)}ms`);
+        assert.ok(wa.whatsappUrl.startsWith('https://wa.me/573026897100?text='));
+        assert.equal(
+          instantOrder.whatsappSent,
+          false,
+          'whatsappSent no debe marcarse true solo por abrir el enlace'
+        );
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 6: Immediate tab close + REAL UTF-8 byte keepalive check
+  // =========================================================================
+  await test(
+    '6. Keepalive usa bytes UTF-8 reales (evita descarte silencioso con emojis/acentos > 60 KB)',
+    async () => {
+      resetAll();
+      const origFetch = globalThis.fetch;
+      const capturedKeepalive: Array<boolean | undefined> = [];
+
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        capturedKeepalive.push(init?.keepalive);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, persisted: true }),
+          headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+        } as unknown as Response;
+      }) as typeof fetch;
+
+      try {
+        // 6a: Normal order -> keepalive MUST be true
+        await storeService.submitOrderInBackground(
+          makeOrderDoc('DLZ-KEEP-SMALL') as never,
+          [{ productId: 'p1', quantity: 1 }],
+          ''
+        );
+        assert.equal(capturedKeepalive[0], true, 'Pedido normal debe usar keepalive: true');
+
+        // 6b: Payload with 20,000 4-byte emojis in rawCartItems:
+        // JS string `.length` ≈ 40,000 (< 60,000) BUT real UTF-8 bytes ≈ 80,000 (> 60,000)!
+        const emojiShade = '💖'.repeat(20_000);
+        assert.ok(emojiShade.length < 60_000, 'La longitud en code units JS debe ser < 60.000');
+        assert.ok(
+          getUtf8ByteLength(emojiShade) > 60_000,
+          'El tamaño real en bytes UTF-8 debe superar 60.000'
+        );
+
+        await storeService.submitOrderInBackground(
+          makeOrderDoc('DLZ-KEEP-UTF8') as never,
+          [
+            {
+              productId: 'p1',
+              quantity: 1,
+              selectedShade: { id: 's1', name: emojiShade, colorHex: '#E88CA5', finish: 'glossy' },
+            },
+          ],
+          ''
+        );
+        assert.equal(
+          Boolean(capturedKeepalive[1]),
+          false,
+          'Cuando UTF-8 > 60 KB, keepalive debe omitirse/desactivarse para evitar fallo silencioso del navegador'
+        );
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 7: Recovery without page reload (0 timers when empty) & >25 pending orders
+  // =========================================================================
+  await test(
+    '7. Cola local retiene >25 pedidos sin truncar y recupera automáticamente sin recargar (0 timers si está vacía)',
+    async () => {
+      resetAll();
+      // 7a: Empty queue -> no scheduled due timestamp (0 polling)
+      assert.equal(pendingOrderQueue.getNextDueTimestamp(), null);
+
+      // 7b: Enqueue 32 unsynced orders -> ALL 32 must be preserved (no silent 25 cap)
+      const q = new PendingOrderQueue({ storage: mockLocalStorage });
+      for (let i = 0; i < 32; i++) {
+        q.enqueue(makeOrderDoc(`DLZ-QUEUE-${i}`) as never, [{ productId: 'p1', quantity: 1 }]);
+      }
+      assert.equal(q.readEntries().length, 32, 'No debe descartar pedidos silenciosamente al pasar de 25');
+
+      // 7c: Automatic recovery on open page without reload, purging PII on sync
+      resetAll();
+      const origFetch = globalThis.fetch;
+      let attemptCount = 0;
+      globalThis.fetch = (async () => {
+        attemptCount += 1;
+        if (attemptCount === 1) {
+          return {
+            ok: false,
+            status: 503,
+            json: async () => ({ ok: false, persisted: false, errorKind: 'transient' }),
+            headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+          } as unknown as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, persisted: true }),
+          headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+        } as unknown as Response;
+      }) as typeof fetch;
+
+      try {
+        // First submit fails transiently -> enqueued in pendingOrderQueue
+        await storeService.submitOrderInBackground(
+          makeOrderDoc('DLZ-AUTO-RECOVER') as never,
+          [{ productId: 'p1', quantity: 1 }],
+          ''
+        );
+        assert.equal(pendingOrderQueue.readEntries().length, 1);
+
+        // Set nextRetryAt to now so scheduled open-page timer (min 250ms) fires automatically without page reload
+        const rawEntries = JSON.parse(
+          mockLocalStorage.getItem('dulzara_pending_orders_v1') || '[]'
+        ) as Array<Record<string, unknown>>;
+        rawEntries[0].nextRetryAt = Date.now() + 20;
+        mockLocalStorage.setItem('dulzara_pending_orders_v1', JSON.stringify(rawEntries));
+
+        // Re-schedule open-page timer (simulating page staying open — zero reload!)
+        storeService.scheduleNextPendingOrderFlush();
+        await new Promise((r) => setTimeout(r, 380));
+
+        assert.equal(
+          pendingOrderQueue.readEntries().length,
+          0,
+          'El pedido debe recuperarse automáticamente sin recargar y purgar la PII local'
+        );
+        assert.equal(
+          mockLocalStorage.getItem('dulzara_pending_orders_v1'),
+          null,
+          'Al vaciarse la cola, la clave con PII debe eliminarse de localStorage'
+        );
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 8: Reject stale/emergency/older backups & never fabricate Date.now()
+  // =========================================================================
+  await test(
+    '8. Respaldo de catálogo rechaza stale:true, fuentes de emergencia, versiones antiguas y fechas faltantes',
+    async () => {
+      resetAll();
+      const existing = {
+        ...realStaticBackup,
+        source: 'firestore',
+        stale: false,
+      };
+
+      // 8a: stale: true MUST be rejected for primary backup publish
+      const evalStale = evaluateCatalogBackupCandidate(
+        { ...existing, version: existing.version + 1000, stale: true },
+        existing,
+        { requireFreshPrimary: true }
+      );
+      assert.equal(evalStale.accepted, false);
+      assert.equal(evalStale.reason, 'stale_response');
+
+      // 8b: emergency source (static-backup) MUST be rejected for primary backup publish
+      const evalEmergency = evaluateCatalogBackupCandidate(
+        { ...existing, version: existing.version + 1000, source: 'static-backup', stale: false },
+        existing,
+        { requireFreshPrimary: true }
+      );
+      assert.equal(evalEmergency.accepted, false);
+      assert.equal(evalEmergency.reason, 'emergency_source');
+
+      // 8c: older version MUST be rejected
+      const evalOlder = evaluateCatalogBackupCandidate(
+        { ...existing, version: existing.version - 1 },
+        existing,
+        { requireFreshPrimary: true }
+      );
+      assert.equal(evalOlder.accepted, false);
+      assert.equal(evalOlder.reason, 'version_regression');
+
+      // 8d: missing version/generatedAt MUST be rejected (never fabricate Date.now())
+      const evalNoVersion = evaluateCatalogBackupCandidate(
+        {
+          products: existing.products,
+          brands: existing.brands,
+          categories: existing.categories,
+          settings: existing.settings,
+          source: 'firestore',
+          stale: false,
         },
-      },
-      reqRes
-    );
+        existing,
+        { requireFreshPrimary: true }
+      );
+      assert.equal(evalNoVersion.accepted, false);
+      assert.equal(evalNoVersion.reason, 'missing_version');
 
-    const state = reqRes.getState();
-    assert.ok(
-      state.statusCode === 200 || state.statusCode === 201,
-      `Expected 200/201, got ${state.statusCode}`
-    );
-    assert.equal(writtenDocJson.includes('data:image/'), false, 'Base64 must never be written to Firestore order');
-    const docBytes = Buffer.byteLength(writtenDocJson, 'utf8');
-    assert.ok(docBytes < 850 * 1024, `Order doc too large: ${docBytes} bytes`);
-    return `URL WhatsApp compacta (${wa.whatsappUrl.length} chars <= ${MAX_SAFE_WHATSAPP_URL_LENGTH}), 0 Base64, doc ${Math.round(docBytes / 1024)} KiB (${itemsPayload.length} ítems)`;
-  });
+      // 8e: drastic shrink (>40% drop) MUST be rejected
+      const shrunkProducts = existing.products.slice(0, 30);
+      const evalShrink = evaluateCatalogBackupCandidate(
+        {
+          ...existing,
+          version: existing.version + 1000,
+          products: shrunkProducts,
+          checksum: computeCatalogChecksum({
+            products: shrunkProducts,
+            brands: existing.brands,
+            categories: existing.categories,
+            settings: existing.settings,
+          }),
+        },
+        existing,
+        { requireFreshPrimary: true }
+      );
+      assert.equal(evalShrink.accepted, false);
+      assert.equal(evalShrink.reason, 'unexpected_shrink');
+
+      // 8f: valid newer Firestore snapshot MUST be accepted and preserve original version/generatedAt
+      const validNextVersion = existing.version + 5000;
+      const validNextIso = new Date(validNextVersion).toISOString();
+      const evalValid = evaluateCatalogBackupCandidate(
+        {
+          ...existing,
+          version: validNextVersion,
+          generatedAt: validNextIso,
+          source: 'firestore',
+          stale: false,
+        },
+        existing,
+        { requireFreshPrimary: true }
+      );
+      assert.equal(evalValid.accepted, true);
+      assert.equal(evalValid.envelope?.version, validNextVersion);
+      assert.equal(evalValid.envelope?.generatedAt, validNextIso);
+    }
+  );
 
   // =========================================================================
-  // TEST 11: >500 products (1,200) and >500 invoices (1,150) — zero silent truncation
+  // TEST 9: Zero invoice reads on admin entry / non-Pedidos tabs & cooldown
   // =========================================================================
-  await runTest(11, 'Más de 500 productos (1.200) y más de 500 facturas (1.150) sin truncamiento', async () => {
-    const totalProducts = 1200;
-    const allProductIds = Array.from({ length: totalProducts }, (_, i) => `p-${String(i).padStart(4, '0')}`);
+  await test(
+    '9. Cero lecturas de facturas al entrar al admin o refrescar otras pestañas; cooldown evita lecturas repetidas',
+    async () => {
+      resetAll();
+      emulator.seed('products', 'p1', { name: 'Rubor', price: 25000, stock: 5, category: 'Rostro' });
+      emulator.seed('brands', 'b1', { name: 'Ani-K', slug: 'ani-k', logoUrl: 'https://example.com/b.png' });
+      emulator.seed('categories', 'c1', { name: 'Rostro', slug: 'rostro', order: 0, subcategories: [] });
+      emulator.seed('settings', 'store', { whatsappNumber: '573026897100', freeShippingThreshold: 80000 });
+      emulator.seed('orders', 'ORD-1', makeOrderDoc('ORD-1'));
 
-    let productPageCalls = 0;
-    setMockFetch(async (_url, init) => {
-      productPageCalls++;
-      const parsed = JSON.parse(String(init?.body || '{}'));
-      const startRef: string | undefined = parsed?.structuredQuery?.startAt?.values?.[0]?.referenceValue;
-      const startIdx = startRef ? allProductIds.indexOf(startRef.split('/').pop()!) + 1 : 0;
-      const pageIds = allProductIds.slice(startIdx, startIdx + 500);
-      const rows = pageIds.map((id) => ({
-        document: {
-          name: `projects/turing-valor-007pf/databases/ai-studio-dulzaratiendadem-a5afeb1e-af60-4534-9811-a82e4d0c9908/documents/products/${id}`,
-          fields: {
-            name: { stringValue: `Producto ${id}` },
-            price: { integerValue: '25000' },
+      emulator.resetCounters();
+      await storeService.syncAdminData(true);
+      await storeService.syncAdminTab('productos');
+      await storeService.syncAdminTab('marcas');
+      await storeService.syncAdminTab('categorias');
+      await storeService.syncAdminTab('configuracion');
+
+      assert.equal(emulator.getReads('orders'), 0, 'Entrar al admin y refrescar otras pestañas = 0 lecturas de facturas');
+      assert.equal(emulator.getQueries('orders'), 0);
+      assert.equal(emulator.getReads('order_deletions'), 0);
+      assert.equal(storeService.getOrdersSyncMeta().status, 'idle');
+
+      // Now explicitly load orders once, then immediately press refresh without forceRefresh (3s cooldown)
+      await storeService.loadAdminOrders({ forceRefresh: true });
+      assert.equal(storeService.getOrders().length, 1);
+
+      emulator.resetCounters();
+      await storeService.loadAdminOrders({ forceRefresh: false });
+      assert.equal(emulator.getQueries('orders'), 0, 'Pulsación repetida dentro del cooldown = 0 consultas');
+    }
+  );
+
+  // =========================================================================
+  // TEST 10: Concurrency — two admins simultaneously confirming same order
+  // =========================================================================
+  await test(
+    '10. Concurrencia: dos admins confirmando el mismo pedido descuentan stock UNA sola vez (5 → 3)',
+    async () => {
+      resetAll();
+      emulator.seed('products', 'prod-race', {
+        id: 'prod-race',
+        name: 'Base Líquida Dulzara',
+        price: 45000,
+        stock: 5,
+        category: 'Rostro',
+        imageUrl: 'https://example.com/base.jpg',
+      });
+      emulator.seed('product_inventory', 'prod-race', {
+        productId: 'prod-race',
+        source: 'nuestro_stock',
+        updatedAt: new Date().toISOString(),
+      });
+      emulator.seed(
+        'orders',
+        'ORD-RACE-1',
+        makeOrderDoc('ORD-RACE-1', {
+          items: [
+            {
+              productId: 'prod-race',
+              name: 'Base Líquida Dulzara',
+              price: 45000,
+              quantity: 2,
+              imageUrl: 'https://example.com/base.jpg',
+              source: 'nuestro_stock',
+            },
+          ],
+          status: 'pendiente',
+          stockDeducted: false,
+        })
+      );
+
+      await storeService.syncAdminTab('productos');
+      await storeService.loadAdminOrders({ forceRefresh: true });
+
+      // Fire two concurrent confirmations
+      await Promise.all([
+        storeService.updateOrderStatus('ORD-RACE-1', 'confirmado'),
+        storeService.updateOrderStatus('ORD-RACE-1', 'confirmado'),
+      ]);
+
+      const finalProd = emulator.getCollectionMap('products').get('prod-race');
+      const finalOrder = emulator.getCollectionMap('orders').get('ORD-RACE-1');
+      assert.equal(finalProd?.stock, 3, `Stock debe descontarse 1 sola vez (5→3), obtenido ${finalProd?.stock}`);
+      assert.equal(finalOrder?.stockDeducted, true);
+      assert.equal(finalOrder?.status, 'confirmado');
+    }
+  );
+
+  // =========================================================================
+  // TEST 11: Full Firebase outage (0 SDK calls in prod) + price mismatch flagging
+  // =========================================================================
+  await test(
+    '11. Caída total de Firebase: clienta carga 137 productos desde respaldo (0 SDK) y discrepancia de precio se marca explícitamente',
+    async () => {
+      resetAll();
+      authService.__setTestAdminUserForTesting(null);
+      emulator.failure = {
+        code: 'resource-exhausted',
+        message: 'Firestore completely exhausted',
+      };
+
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/catalog') {
+          return { ok: false, status: 503, json: async () => ({ error: 'down' }) } as unknown as Response;
+        }
+        if (url === '/catalog-backup.json') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => realStaticBackup,
+          } as unknown as Response;
+        }
+        throw new Error(`Unexpected URL in Test 11a: ${url}`);
+      }) as typeof fetch;
+
+      try {
+        await storeService.syncPublicCatalog();
+        assert.equal(
+          storeService.getProducts().length,
+          realStaticBackup.products.length,
+          `Debe hidratar todos los ${realStaticBackup.products.length} productos desde respaldo`
+        );
+        assert.equal(
+          emulator.getQueries('products'),
+          0,
+          'En producción pública no debe activar fallback directo del SDK de Firestore'
+        );
+
+        // 11b: Price mismatch handling in REAL api/orders.ts
+        const sampleProd = validSimpleProduct;
+        const realPrice = Number(sampleProd.price);
+        const tamperedQuotedTotal = 1000;
+
+        globalThis.fetch = (async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.includes('/settings/store')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                name: 'projects/p/databases/d/documents/settings/store',
+                fields: { catalogVersion: { integerValue: String(realStaticBackup.version) } },
+              }),
+            } as unknown as Response;
+          }
+          if (url.includes(':commit') || url.includes('/orders?documentId=')) {
+            return { ok: true, status: 200, text: async () => '{}' } as unknown as Response;
+          }
+          throw new Error(`Unexpected URL in Test 11b: ${url}`);
+        }) as typeof fetch;
+
+        const { res, getStatus, getBody } = createMockApiRes();
+        await ordersHandler(
+          {
+            method: 'POST',
+            headers: { 'x-forwarded-for': '198.51.100.55' },
+            body: {
+              orderId: 'DLZ-2026-MISMATCH',
+              customer: {
+                fullName: 'Daniela Perez',
+                phone: '3157778899',
+                city: 'Barranquilla',
+                department: 'Atlántico',
+                address: 'Cra 52 #80-15',
+                neighborhood: 'Alto Prado',
+              },
+              items: [{ productId: String(sampleProd.id), quantity: 1 }],
+              clientQuotedSubtotal: tamperedQuotedTotal,
+              clientQuotedTotal: tamperedQuotedTotal,
+            },
           },
+          res
+        );
+
+        assert.equal(getStatus(), 200);
+        const body = getBody();
+        assert.equal(body.ok, true);
+        assert.equal(body.persisted, true);
+        assert.equal(body.priceMismatch, true, 'Debe marcar priceMismatch=true cuando difiere del catálogo oficial');
+        assert.equal(body.clientQuotedTotal, tamperedQuotedTotal);
+        assert.ok(Number(body.serverTotal) >= realPrice);
+        const persistedOrder = body.order as Record<string, unknown>;
+        assert.equal(persistedOrder.status, 'pendiente');
+        assert.equal(persistedOrder.priceMismatch, true);
+        assert.ok(
+          String(persistedOrder.statusNotes || '').includes('Diferencia de precio'),
+          'statusNotes debe documentar claramente la discrepancia de precio'
+        );
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 12: Cold-start api/orders.ts uses backup + 1 settings check (0 full scans!)
+  // =========================================================================
+  await test(
+    '12. Arranque en frío de /api/orders consulta respaldo + 1 lectura de settings/store (0 escaneos de productos/marcas/categorías)',
+    async () => {
+      resetAll();
+      process.env.ORDER_INTEGRITY_SECRET = 'dulzara-test-coldstart-integrity-secret-2026';
+      const origFetch = globalThis.fetch;
+      const requestedUrls: string[] = [];
+
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.includes('/settings/store')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              name: 'projects/p/databases/d/documents/settings/store',
+              fields: {
+                catalogVersion: { integerValue: String(realStaticBackup.version) },
+                shippingCostBarranquilla: { integerValue: '6000' },
+                freeShippingThreshold: { integerValue: '80000' },
+              },
+            }),
+          } as unknown as Response;
+        }
+        if (url.includes(':commit') || url.includes('/orders?documentId=')) {
+          return { ok: true, status: 200, text: async () => '{}' } as unknown as Response;
+        }
+        throw new Error(`Unexpected full collection scan in cold-start /api/orders: ${url}`);
+      }) as typeof fetch;
+
+      try {
+        const sampleProd = validSimpleProduct;
+        const { res, getStatus, getBody } = createMockApiRes();
+        await ordersHandler(
+          {
+            method: 'POST',
+            headers: { 'x-forwarded-for': '198.51.100.99' },
+            body: {
+              orderId: 'DLZ-2026-COLDSTART',
+              customer: {
+                fullName: 'Mariana Torres',
+                phone: '3112223344',
+                city: 'Barranquilla',
+                department: 'Atlántico',
+                address: 'Cra 58 #75-20',
+                neighborhood: 'El Prado',
+              },
+              items: [{ productId: String(sampleProd.id), quantity: 1 }],
+            },
+          },
+          res
+        );
+
+        assert.equal(getStatus(), 200);
+        assert.equal(getBody().persisted, true);
+        assert.equal(getBody().verificationStatus, 'backup_verified');
+        assert.ok(String((getBody().order as Record<string, unknown>).integrityTag || '').startsWith('v2:'));
+
+        const collectionScans = requestedUrls.filter(
+          (u) =>
+            u.includes('/documents/products') ||
+            u.includes('/documents/brands') ||
+            u.includes('/documents/categories')
+        );
+        assert.equal(
+          collectionScans.length,
+          0,
+          `Arranque en frío de /api/orders hizo ${collectionScans.length} escaneos innecesarios de colecciones`
+        );
+        const settingsChecks = requestedUrls.filter((u) => u.includes('/settings/store'));
+        assert.equal(settingsChecks.length, 1, 'Debe hacer exactamente 1 verificación liviana de settings/store');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 13: Insufficient stock (1 available, 2 requested) aborts atomically
+  // =========================================================================
+  await test(
+    '13. Inventario insuficiente: confirmar 2 unidades con 1 disponible cancela atómicamente, no modifica stock y mantiene pendiente',
+    async () => {
+      resetAll();
+      emulator.seed('products', 'prod-low', {
+        id: 'prod-low',
+        name: 'Polvo Translúcido Dulzara',
+        price: 38000,
+        stock: 1,
+        category: 'Rostro',
+        imageUrl: 'https://example.com/polvo.jpg',
+      });
+      emulator.seed('product_inventory', 'prod-low', {
+        productId: 'prod-low',
+        source: 'nuestro_stock',
+        updatedAt: new Date().toISOString(),
+      });
+      emulator.seed(
+        'orders',
+        'ORD-LOW-1',
+        makeOrderDoc('ORD-LOW-1', {
+          items: [
+            {
+              productId: 'prod-low',
+              name: 'Polvo Translúcido Dulzara',
+              price: 38000,
+              quantity: 2,
+              imageUrl: 'https://example.com/polvo.jpg',
+              source: 'nuestro_stock',
+            },
+          ],
+          status: 'pendiente',
+          stockDeducted: false,
+        })
+      );
+
+      await storeService.syncAdminTab('productos');
+      await storeService.loadAdminOrders({ forceRefresh: true });
+
+      let caughtErr: Error | null = null;
+      try {
+        await storeService.updateOrderStatus('ORD-LOW-1', 'confirmado');
+      } catch (err) {
+        caughtErr = err as Error;
+      }
+
+      assert.ok(caughtErr, 'Debe rechazar la confirmación por inventario insuficiente');
+      assert.ok(
+        caughtErr.message.includes('Polvo Translúcido Dulzara') &&
+          caughtErr.message.includes('faltan 1'),
+        `El error debe detallar producto y faltante real. Recibido: ${caughtErr.message}`
+      );
+
+      const prodAfter = emulator.getCollectionMap('products').get('prod-low');
+      const orderAfter = emulator.getCollectionMap('orders').get('ORD-LOW-1');
+      assert.equal(prodAfter?.stock, 1, 'El stock debe permanecer intacto en 1');
+      assert.equal(orderAfter?.status, 'pendiente', 'El pedido debe permanecer pendiente');
+      assert.equal(orderAfter?.stockDeducted, false);
+    }
+  );
+
+  // =========================================================================
+  // TEST 14: Restoring inventory returns exact originally deducted quantity
+  // =========================================================================
+  await test(
+    '14. Restauración de inventario: revertir confirmado → pendiente devuelve exactamente lo descontado (5 → 3 → 5, cero fantasmas)',
+    async () => {
+      resetAll();
+      emulator.seed('products', 'prod-restore', {
+        id: 'prod-restore',
+        name: 'Corrector Cremoso',
+        price: 29000,
+        stock: 5,
+        category: 'Rostro',
+        imageUrl: 'https://example.com/corrector.jpg',
+      });
+      emulator.seed('product_inventory', 'prod-restore', {
+        productId: 'prod-restore',
+        source: 'nuestro_stock',
+        updatedAt: new Date().toISOString(),
+      });
+      emulator.seed(
+        'orders',
+        'ORD-RESTORE-1',
+        makeOrderDoc('ORD-RESTORE-1', {
+          items: [
+            {
+              productId: 'prod-restore',
+              name: 'Corrector Cremoso',
+              price: 29000,
+              quantity: 2,
+              imageUrl: 'https://example.com/corrector.jpg',
+              source: 'nuestro_stock',
+            },
+          ],
+          status: 'pendiente',
+          stockDeducted: false,
+        })
+      );
+
+      await storeService.syncAdminTab('productos');
+      await storeService.loadAdminOrders({ forceRefresh: true });
+
+      await storeService.updateOrderStatus('ORD-RESTORE-1', 'confirmado');
+      assert.equal(emulator.getCollectionMap('products').get('prod-restore')?.stock, 3);
+      const confirmedOrder = emulator.getCollectionMap('orders').get('ORD-RESTORE-1');
+      assert.equal(confirmedOrder?.stockDeducted, true);
+      assert.ok(Array.isArray(confirmedOrder?.stockDeductionLedger));
+      assert.equal((confirmedOrder?.stockDeductionLedger as Array<{ quantity: number }>)[0].quantity, 2);
+
+      await storeService.updateOrderStatus('ORD-RESTORE-1', 'pendiente');
+      assert.equal(emulator.getCollectionMap('products').get('prod-restore')?.stock, 5);
+      const revertedOrder = emulator.getCollectionMap('orders').get('ORD-RESTORE-1');
+      assert.equal(revertedOrder?.status, 'pendiente');
+      assert.equal(revertedOrder?.stockDeducted, false);
+      assert.deepEqual(revertedOrder?.stockDeductionLedger, []);
+    }
+  );
+
+  // =========================================================================
+  // TEST 15: Deleted shade / variant NEVER falls back to shade index 0
+  // =========================================================================
+  await test(
+    '15. Tono eliminado: confirmar pedido con tono inexistente aborta atómicamente sin descontar otro tono',
+    async () => {
+      resetAll();
+      emulator.seed('products', 'prod-shades', {
+        id: 'prod-shades',
+        name: 'Labial Velvet Dulzara',
+        price: 32000,
+        stock: 4,
+        category: 'Labios',
+        imageUrl: 'https://example.com/labial.jpg',
+        variantType: 'tono',
+        shades: [
+          { id: 'shade-rosa', name: 'Rosa Cuarzo', colorHex: '#E88CA5', stock: 4, finish: 'matte' },
+        ],
+      });
+      emulator.seed('product_inventory', 'prod-shades', {
+        productId: 'prod-shades',
+        source: 'nuestro_stock',
+        updatedAt: new Date().toISOString(),
+      });
+      emulator.seed(
+        'orders',
+        'ORD-DEL-SHADE',
+        makeOrderDoc('ORD-DEL-SHADE', {
+          items: [
+            {
+              productId: 'prod-shades',
+              name: 'Labial Velvet Dulzara',
+              price: 32000,
+              quantity: 1,
+              imageUrl: 'https://example.com/labial.jpg',
+              source: 'nuestro_stock',
+              selectedShade: {
+                id: 'shade-eliminado',
+                name: 'Cereza Antigua',
+                colorHex: '#A8243B',
+                finish: 'matte',
+              },
+            },
+          ],
+          status: 'pendiente',
+          stockDeducted: false,
+        })
+      );
+
+      await storeService.syncAdminTab('productos');
+      await storeService.loadAdminOrders({ forceRefresh: true });
+
+      let caughtErr: Error | null = null;
+      try {
+        await storeService.updateOrderStatus('ORD-DEL-SHADE', 'confirmado');
+      } catch (err) {
+        caughtErr = err as Error;
+      }
+
+      assert.ok(caughtErr, 'Debe rechazar la confirmación cuando el tono ya no existe');
+      assert.ok(
+        caughtErr.message.includes('Cereza Antigua') || caughtErr.message.includes('ya no existe'),
+        `Error debe indicar que el tono ya no existe. Recibido: ${caughtErr.message}`
+      );
+
+      const prodAfter = emulator.getCollectionMap('products').get('prod-shades');
+      const shadesAfter = prodAfter?.shades as Array<{ id: string; stock: number }>;
+      assert.equal(
+        shadesAfter[0].stock,
+        4,
+        'El tono existente (índice 0) NUNCA debe descontarse por fallback'
+      );
+      assert.equal(prodAfter?.stock, 4);
+      assert.equal(emulator.getCollectionMap('orders').get('ORD-DEL-SHADE')?.status, 'pendiente');
+    }
+  );
+
+  // =========================================================================
+  // TEST 16: Two different orders competing concurrently for last unit
+  // =========================================================================
+  await test(
+    '16. Concurrencia por última unidad: dos pedidos distintos compitiendo por stock 1 → exactamente 1 confirma y 1 falla limpio',
+    async () => {
+      resetAll();
+      emulator.seed('products', 'prod-last', {
+        id: 'prod-last',
+        name: 'Iluminador Perla',
+        price: 42000,
+        stock: 1,
+        category: 'Rostro',
+        imageUrl: 'https://example.com/ilum.jpg',
+      });
+      emulator.seed('product_inventory', 'prod-last', {
+        productId: 'prod-last',
+        source: 'nuestro_stock',
+        updatedAt: new Date().toISOString(),
+      });
+      for (const id of ['ORD-LAST-1', 'ORD-LAST-2']) {
+        emulator.seed(
+          'orders',
+          id,
+          makeOrderDoc(id, {
+            items: [
+              {
+                productId: 'prod-last',
+                name: 'Iluminador Perla',
+                price: 42000,
+                quantity: 1,
+                imageUrl: 'https://example.com/ilum.jpg',
+                source: 'nuestro_stock',
+              },
+            ],
+            status: 'pendiente',
+            stockDeducted: false,
+          })
+        );
+      }
+
+      await storeService.syncAdminTab('productos');
+      await storeService.loadAdminOrders({ forceRefresh: true });
+
+      const outcomes = await Promise.allSettled([
+        storeService.updateOrderStatus('ORD-LAST-1', 'confirmado'),
+        storeService.updateOrderStatus('ORD-LAST-2', 'confirmado'),
+      ]);
+
+      const fulfilled = outcomes.filter((o) => o.status === 'fulfilled');
+      const rejected = outcomes.filter((o) => o.status === 'rejected');
+      assert.equal(fulfilled.length, 1, 'Exactamente 1 pedido debe confirmar');
+      assert.equal(rejected.length, 1, 'El segundo pedido debe fallar limpiamente por stock agotado');
+      assert.equal(emulator.getCollectionMap('products').get('prod-last')?.stock, 0);
+
+      const st1 = emulator.getCollectionMap('orders').get('ORD-LAST-1')?.status;
+      const st2 = emulator.getCollectionMap('orders').get('ORD-LAST-2')?.status;
+      assert.deepEqual([st1, st2].sort(), ['confirmado', 'pendiente']);
+    }
+  );
+
+  // =========================================================================
+  // TEST 17: Multiple lines of the same product & same shade in one order
+  // =========================================================================
+  await test(
+    '17. Varias líneas del mismo producto y tono en un pedido: valida demanda acumulada atómicamente',
+    async () => {
+      resetAll();
+      emulator.seed('products', 'prod-dup', {
+        id: 'prod-dup',
+        name: 'Tinta de Labios',
+        price: 26000,
+        stock: 3,
+        category: 'Labios',
+        imageUrl: 'https://example.com/tinta.jpg',
+        variantType: 'tono',
+        shades: [
+          { id: 'sh-fresa', name: 'Fresa', colorHex: '#D94E6A', stock: 3, finish: 'glossy' },
+        ],
+      });
+      emulator.seed('product_inventory', 'prod-dup', {
+        productId: 'prod-dup',
+        source: 'nuestro_stock',
+        updatedAt: new Date().toISOString(),
+      });
+      emulator.seed(
+        'orders',
+        'ORD-DUP-LINES',
+        makeOrderDoc('ORD-DUP-LINES', {
+          items: [
+            {
+              productId: 'prod-dup',
+              name: 'Tinta de Labios',
+              price: 26000,
+              quantity: 2,
+              imageUrl: 'https://example.com/tinta.jpg',
+              source: 'nuestro_stock',
+              selectedShade: { id: 'sh-fresa', name: 'Fresa', colorHex: '#D94E6A', finish: 'glossy' },
+            },
+            {
+              productId: 'prod-dup',
+              name: 'Tinta de Labios',
+              price: 26000,
+              quantity: 2,
+              imageUrl: 'https://example.com/tinta.jpg',
+              source: 'nuestro_stock',
+              selectedShade: { id: 'sh-fresa', name: 'Fresa', colorHex: '#D94E6A', finish: 'glossy' },
+            },
+          ],
+          status: 'pendiente',
+          stockDeducted: false,
+        })
+      );
+
+      await storeService.syncAdminTab('productos');
+      await storeService.loadAdminOrders({ forceRefresh: true });
+
+      // 17a: Total requested = 4 > stock 3 -> MUST abort atomically
+      let errShortage: Error | null = null;
+      try {
+        await storeService.updateOrderStatus('ORD-DUP-LINES', 'confirmado');
+      } catch (err) {
+        errShortage = err as Error;
+      }
+      assert.ok(errShortage, 'Debe sumar las dos líneas (2+2=4) y detectar faltante de 1 unidad');
+      assert.ok(errShortage.message.includes('faltan 1'));
+      assert.equal(
+        (emulator.getCollectionMap('products').get('prod-dup')?.shades as Array<{ stock: number }>)[0].stock,
+        3
+      );
+
+      // 17b: Raise shade stock to 5 -> confirms cleanly leaving 1, revert restores 5
+      emulator.seed('products', 'prod-dup', {
+        ...(emulator.getCollectionMap('products').get('prod-dup') || {}),
+        stock: 5,
+        shades: [{ id: 'sh-fresa', name: 'Fresa', colorHex: '#D94E6A', stock: 5, finish: 'glossy' }],
+      });
+      await storeService.updateOrderStatus('ORD-DUP-LINES', 'confirmado');
+      assert.equal(
+        (emulator.getCollectionMap('products').get('prod-dup')?.shades as Array<{ stock: number }>)[0].stock,
+        1
+      );
+      await storeService.updateOrderStatus('ORD-DUP-LINES', 'pendiente');
+      assert.equal(
+        (emulator.getCollectionMap('products').get('prod-dup')?.shades as Array<{ stock: number }>)[0].stock,
+        5
+      );
+    }
+  );
+
+  // =========================================================================
+  // TEST 18: Provenance change (nuestro_stock <-> la_cosmetics) after confirm
+  // =========================================================================
+  await test(
+    '18. Cambio de procedencia tras confirmar (nuestro_stock ↔ L.A. Cosmetics): restaura exactamente lo descontado originalmente',
+    async () => {
+      resetAll();
+      // 18a: Confirmed as nuestro_stock (5 -> 3), later changed to la_cosmetics, then reverted -> restores 2 to physicalStockBackup (3 -> 5)
+      emulator.seed('products', 'prod-prov-a', {
+        id: 'prod-prov-a',
+        name: 'Rubor Mineral',
+        price: 30000,
+        stock: 5,
+        category: 'Rostro',
+        imageUrl: 'https://example.com/rubor.jpg',
+      });
+      emulator.seed('product_inventory', 'prod-prov-a', {
+        productId: 'prod-prov-a',
+        source: 'nuestro_stock',
+        updatedAt: new Date().toISOString(),
+      });
+      emulator.seed(
+        'orders',
+        'ORD-PROV-A',
+        makeOrderDoc('ORD-PROV-A', {
+          items: [
+            {
+              productId: 'prod-prov-a',
+              name: 'Rubor Mineral',
+              price: 30000,
+              quantity: 2,
+              imageUrl: 'https://example.com/rubor.jpg',
+              source: 'nuestro_stock',
+            },
+          ],
+          status: 'pendiente',
+          stockDeducted: false,
+        })
+      );
+
+      // 18b: Confirmed as la_cosmetics (0 deducted), later changed to nuestro_stock (stock 5), then reverted -> stock MUST stay 5 (0 phantom units!)
+      emulator.seed('products', 'prod-prov-b', {
+        id: 'prod-prov-b',
+        name: 'Pestañina Waterproof',
+        price: 28000,
+        stock: 0,
+        category: 'Ojos',
+        imageUrl: 'https://example.com/pest.jpg',
+      });
+      emulator.seed('product_inventory', 'prod-prov-b', {
+        productId: 'prod-prov-b',
+        source: 'la_cosmetics',
+        supplierStatus: 'disponible',
+        updatedAt: new Date().toISOString(),
+      });
+      emulator.seed(
+        'orders',
+        'ORD-PROV-B',
+        makeOrderDoc('ORD-PROV-B', {
+          items: [
+            {
+              productId: 'prod-prov-b',
+              name: 'Pestañina Waterproof',
+              price: 28000,
+              quantity: 3,
+              imageUrl: 'https://example.com/pest.jpg',
+              source: 'la_cosmetics',
+            },
+          ],
+          status: 'pendiente',
+          stockDeducted: false,
+        })
+      );
+
+      await storeService.syncAdminTab('productos');
+      await storeService.loadAdminOrders({ forceRefresh: true });
+
+      // Confirm both
+      await storeService.updateOrderStatus('ORD-PROV-A', 'confirmado');
+      await storeService.updateOrderStatus('ORD-PROV-B', 'confirmado');
+      assert.equal(emulator.getCollectionMap('products').get('prod-prov-a')?.stock, 3);
+      assert.deepEqual(
+        emulator.getCollectionMap('orders').get('ORD-PROV-B')?.stockDeductionLedger,
+        [],
+        'Pedido 100% L.A. Cosmetics no descuenta bodega propia'
+      );
+
+      // Flip provenance on both products
+      emulator.seed('products', 'prod-prov-a', {
+        ...(emulator.getCollectionMap('products').get('prod-prov-a') || {}),
+        stock: 0,
+      });
+      emulator.seed('product_inventory', 'prod-prov-a', {
+        productId: 'prod-prov-a',
+        source: 'la_cosmetics',
+        supplierStatus: 'disponible',
+        physicalStockBackup: 3,
+        updatedAt: new Date().toISOString(),
+      });
+
+      emulator.seed('products', 'prod-prov-b', {
+        ...(emulator.getCollectionMap('products').get('prod-prov-b') || {}),
+        stock: 5,
+      });
+      emulator.seed('product_inventory', 'prod-prov-b', {
+        productId: 'prod-prov-b',
+        source: 'nuestro_stock',
+        updatedAt: new Date().toISOString(),
+      });
+
+      // Revert both orders to pendiente
+      await storeService.updateOrderStatus('ORD-PROV-A', 'pendiente');
+      await storeService.updateOrderStatus('ORD-PROV-B', 'pendiente');
+
+      const invA = emulator.getCollectionMap('product_inventory').get('prod-prov-a');
+      assert.equal(
+        invA?.physicalStockBackup,
+        5,
+        'Debe restaurar las 2 unidades originalmente descontadas al respaldo de stock físico (3 → 5)'
+      );
+      const prodB = emulator.getCollectionMap('products').get('prod-prov-b');
+      assert.equal(
+        prodB?.stock,
+        5,
+        'Pedido confirmado como L.A. Cosmetics nunca debe inyectar unidades fantasma al cambiar a nuestro_stock'
+      );
+    }
+  );
+
+  // =========================================================================
+  // TEST 19: Clock-skewed devices (past & future) + atomic tombstone deletion
+  // =========================================================================
+  await test(
+    '19. Relojes desfasados (pasado y futuro) + eliminación atómica con tombstone usan marca temporal de servidor',
+    async () => {
+      resetAll();
+      const baseServerMs = emulator.getServerNowMs();
+      const makeTs = (ms: number) => ({
+        toMillis: () => ms,
+        toDate: () => new Date(ms),
+        seconds: Math.floor(ms / 1000),
+        nanoseconds: (ms % 1000) * 1_000_000,
+      });
+
+      // Seed 2 initial orders with serverUpdatedAt = baseServerMs
+      emulator.seed(
+        'orders',
+        'ORD-SKEW-1',
+        makeOrderDoc('ORD-SKEW-1', {
+          createdAt: new Date(baseServerMs - 60_000).toISOString(),
+          updatedAt: new Date(baseServerMs).toISOString(),
+          serverUpdatedAt: makeTs(baseServerMs),
+          status: 'pendiente',
+        })
+      );
+      emulator.seed(
+        'orders',
+        'ORD-SKEW-2',
+        makeOrderDoc('ORD-SKEW-2', {
+          createdAt: new Date(baseServerMs - 30_000).toISOString(),
+          updatedAt: new Date(baseServerMs).toISOString(),
+          serverUpdatedAt: makeTs(baseServerMs),
+          status: 'pendiente',
+        })
+      );
+
+      // Initial load establishes server watermark = baseServerMs
+      const initial = await storeService.loadAdminOrders({ forceRefresh: true });
+      assert.equal(initial.length, 2);
+
+      // Device A has clock 3 HOURS IN THE PAST, updates ORD-SKEW-1 -> Firestore serverUpdatedAt = base + 10s
+      const pastClockIso = new Date(baseServerMs - 3 * 60 * 60 * 1000).toISOString();
+      emulator.seed(
+        'orders',
+        'ORD-SKEW-1',
+        makeOrderDoc('ORD-SKEW-1', {
+          createdAt: new Date(baseServerMs - 60_000).toISOString(),
+          updatedAt: pastClockIso,
+          serverUpdatedAt: makeTs(baseServerMs + 10_000),
+          status: 'preparando',
+        })
+      );
+
+      // Device B has clock 3 HOURS IN THE FUTURE, updates ORD-SKEW-2 -> Firestore serverUpdatedAt = base + 20s
+      const futureClockIso = new Date(baseServerMs + 3 * 60 * 60 * 1000).toISOString();
+      emulator.seed(
+        'orders',
+        'ORD-SKEW-2',
+        makeOrderDoc('ORD-SKEW-2', {
+          createdAt: new Date(baseServerMs - 30_000).toISOString(),
+          updatedAt: futureClockIso,
+          serverUpdatedAt: makeTs(baseServerMs + 20_000),
+          status: 'enviado',
+        })
+      );
+
+      const afterSkewSync = await storeService.loadAdminOrders({ forceRefresh: true, skipCooldown: true });
+      assert.equal(afterSkewSync.find((o) => o.id === 'ORD-SKEW-1')?.status, 'preparando');
+      assert.equal(afterSkewSync.find((o) => o.id === 'ORD-SKEW-2')?.status, 'enviado');
+
+      // Device C with normal clock updates ORD-SKEW-1 at base + 30s (STILL far earlier than Device B's +3h future clock!)
+      emulator.seed(
+        'orders',
+        'ORD-SKEW-1',
+        makeOrderDoc('ORD-SKEW-1', {
+          createdAt: new Date(baseServerMs - 60_000).toISOString(),
+          updatedAt: new Date(baseServerMs + 30_000).toISOString(),
+          serverUpdatedAt: makeTs(baseServerMs + 30_000),
+          status: 'entregado',
+        })
+      );
+
+      const afterThirdSync = await storeService.loadAdminOrders({ forceRefresh: true, skipCooldown: true });
+      assert.equal(
+        afterThirdSync.find((o) => o.id === 'ORD-SKEW-1')?.status,
+        'entregado',
+        'El reloj adelantado de Device B NO debe contaminar el cursor ni ocultar cambios posteriores'
+      );
+
+      // Atomic tombstone deletion via writeBatch
+      const batchBefore = emulator.writeBatchCommitCount;
+      await storeService.deleteOrder('ORD-SKEW-2');
+      assert.equal(
+        emulator.writeBatchCommitCount,
+        batchBefore + 1,
+        'deleteOrder debe ejecutar eliminación + tombstone en un único writeBatch atómico'
+      );
+      assert.equal(emulator.getCollectionMap('orders').has('ORD-SKEW-2'), false);
+      const tombstone = emulator.getCollectionMap('order_deletions').get('ORD-SKEW-2');
+      assert.ok(tombstone, 'Debe escribir tombstone en order_deletions/{id}');
+      assert.ok(tombstone?.serverDeletedAt, 'El tombstone debe incluir serverDeletedAt de servidor');
+    }
+  );
+
+  // =========================================================================
+  // TEST 20: Calling hideAdminOrders() while loadAdminOrders() is in flight
+  // =========================================================================
+  await test(
+    '20. Ocultar facturas con consulta en curso descarta la respuesta tardía y no repuebla datos',
+    async () => {
+      resetAll();
+      emulator.seed('orders', 'ORD-FLIGHT-1', makeOrderDoc('ORD-FLIGHT-1'));
+      emulator.seed('orders', 'ORD-FLIGHT-2', makeOrderDoc('ORD-FLIGHT-2'));
+
+      let releaseQuery!: () => void;
+      const queryEntered = new Promise<void>((resolve) => {
+        emulator.beforeGetDocsHook = async (col) => {
+          if (col === 'orders') {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseQuery = r;
+            });
+          }
+        };
+      });
+
+      const inFlightPromise = storeService.loadAdminOrders({ forceRefresh: true });
+      await queryEntered;
+
+      // User clicks "Ocultar facturas" while the Firestore query is still in flight
+      storeService.hideAdminOrders();
+      releaseQuery();
+      await inFlightPromise;
+
+      assert.equal(storeService.getOrders().length, 0, 'Respuesta tardía tras ocultar NO debe repoblar facturas');
+      assert.equal(storeService.getOrdersSyncMeta().status, 'idle');
+      assert.equal(storeService.getOrdersSyncMeta().hasLoaded, false);
+    }
+  );
+
+  // =========================================================================
+  // TEST 21: Logout / admin switch while loadAdminOrders() is in flight
+  // =========================================================================
+  await test(
+    '21. Cerrar sesión o cambiar de administrador durante consulta en curso descarta respuesta obsoleta',
+    async () => {
+      resetAll();
+      emulator.seed('orders', 'ORD-AUTH-1', makeOrderDoc('ORD-AUTH-1'));
+
+      // 21a: Logout mid-flight
+      let releaseLogoutQuery!: () => void;
+      const enteredLogout = new Promise<void>((resolve) => {
+        emulator.beforeGetDocsHook = async (col) => {
+          if (col === 'orders') {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseLogoutQuery = r;
+            });
+          }
+        };
+      });
+
+      const promiseLogout = storeService.loadAdminOrders({ forceRefresh: true });
+      await enteredLogout;
+
+      authService.__setTestAdminUserForTesting(null);
+      releaseLogoutQuery();
+      await promiseLogout;
+
+      assert.equal(
+        storeService.getOrders().length,
+        0,
+        'Cerrar sesión en vuelo no debe permitir que la respuesta tardía repueble datos privados'
+      );
+      assert.equal(storeService.getOrdersSyncMeta().status, 'idle');
+
+      // 21b: Admin switch mid-flight (admin-1 -> admin-2)
+      resetAll();
+      emulator.seed('orders', 'ORD-SWITCH-1', makeOrderDoc('ORD-SWITCH-1'));
+      let releaseSwitchQuery!: () => void;
+      const enteredSwitch = new Promise<void>((resolve) => {
+        emulator.beforeGetDocsHook = async (col) => {
+          if (col === 'orders') {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseSwitchQuery = r;
+            });
+          }
+        };
+      });
+
+      const promiseSwitch = storeService.loadAdminOrders({ forceRefresh: true });
+      await enteredSwitch;
+
+      authService.__setTestAdminUserForTesting({
+        ...adminUser,
+        uid: 'admin-second-uid',
+        email: 'rosalessanjuancristian@gmail.com',
+      });
+      releaseSwitchQuery();
+      await promiseSwitch;
+
+      assert.equal(
+        storeService.getOrders().length,
+        0,
+        'Cambiar de administrador en vuelo debe descartar la respuesta de la sesión anterior'
+      );
+    }
+  );
+
+  // =========================================================================
+  // TEST 22: Immediate catalogVersion sentinel update (tab-close resilient)
+  // =========================================================================
+  await test(
+    '22. Edición administrativa actualiza catalogVersion inmediatamente en settings/store (sin esperar 8s)',
+    async () => {
+      resetAll();
+      const origVersion = 1_700_000_000_000;
+      emulator.seed('settings', 'store', {
+        whatsappNumber: '573026897100',
+        freeShippingThreshold: 80000,
+        catalogVersion: origVersion,
+      });
+      emulator.seed('products', 'prod-ver', {
+        id: 'prod-ver',
+        name: 'Brillo Labial',
+        price: 20000,
+        stock: 8,
+        category: 'Labios',
+        imageUrl: 'https://example.com/brillo.jpg',
+      });
+
+      const origFetch = globalThis.fetch;
+      const revalidateCalls: Array<{ url: string; keepalive?: boolean }> = [];
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        revalidateCalls.push({ url: String(input), keepalive: init?.keepalive });
+        return { ok: true, status: 200, json: async () => ({ ok: true }) } as unknown as Response;
+      }) as typeof fetch;
+
+      try {
+        await storeService.syncAdminTab('configuracion');
+        await storeService.syncAdminTab('productos');
+
+        const prod = storeService.getProducts().find((p) => p.id === 'prod-ver')!;
+        await storeService.updateProduct(prod.id, { price: 24000 });
+
+        // Check IMMEDIATELY (0ms elapsed — simulating immediate tab close!)
+        const settingsDoc = emulator.getCollectionMap('settings').get('store');
+        assert.ok(
+          Number(settingsDoc?.catalogVersion || 0) > origVersion,
+          `settings/store.catalogVersion debe avanzar inmediatamente sin esperar 8s (antes ${origVersion}, ahora ${settingsDoc?.catalogVersion})`
+        );
+        assert.ok(
+          typeof settingsDoc?.catalogUpdatedAt === 'string' && settingsDoc.catalogUpdatedAt.length > 0,
+          'settings/store.catalogUpdatedAt debe persistirse inmediatamente'
+        );
+
+        // Heavy backup rebuild is still debounced (0 immediate calls), then flushes with keepalive:true on pagehide
+        assert.equal(
+          revalidateCalls.length,
+          0,
+          'La reconstrucción pesada del respaldo sigue con debounce de 8s para agrupar ediciones rápidas'
+        );
+
+        // Simulate pagehide (tab close)
+        const pagehideHandlers = windowListeners.get('pagehide');
+        assert.ok(pagehideHandlers && pagehideHandlers.size > 0, 'Debe registrar listener de pagehide');
+        for (const fn of pagehideHandlers) fn();
+        await new Promise((r) => setTimeout(r, 20));
+
+        assert.equal(revalidateCalls.length, 1, 'Al cerrar pestaña (pagehide) debe disparar revalidación pendiente');
+        assert.equal(revalidateCalls[0].url, '/api/catalog-revalidate');
+        assert.equal(revalidateCalls[0].keepalive, true, 'La revalidación en pagehide debe usar keepalive: true');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 23: WhatsApp TOTAL ESTIMADO copy (normal & compact)
+  // =========================================================================
+  await test(
+    '23. Mensaje de WhatsApp indica TOTAL ESTIMADO y aclaración natural en modo normal y compacto (nunca TOTAL A PAGAR)',
+    () => {
+      resetAll();
+      const customer = {
+        fullName: 'Paola Mendoza',
+        phone: '3009998877',
+        department: 'Atlántico',
+        city: 'Barranquilla',
+        address: 'Calle 84 #47-12',
+        neighborhood: 'Alto Prado',
+      };
+      const items = [
+        {
+          productId: 'p1',
+          name: 'Sérum Facial',
+          price: 48000,
+          quantity: 1,
+          imageUrl: 'https://example.com/serum.jpg',
+        },
+      ];
+
+      const fullMsg = buildWhatsAppMessage('DLZ-2026-EST1', customer, items, 48000, 6000, 54000);
+      assert.ok(fullMsg.includes('*TOTAL ESTIMADO:*'), 'Mensaje normal debe incluir TOTAL ESTIMADO');
+      assert.equal(fullMsg.includes('TOTAL A PAGAR'), false, 'Nunca debe decir TOTAL A PAGAR');
+      assert.ok(
+        fullMsg.includes('confirmará disponibilidad, precio final y entrega'),
+        'Debe aclarar de forma natural que Dulzara confirmará disponibilidad, precio final y entrega'
+      );
+
+      const compactMsg = buildCompactWhatsAppMessage('DLZ-2026-EST2', customer, items, 48000, 6000, 54000, 1);
+      assert.ok(compactMsg.includes('*TOTAL ESTIMADO:*'), 'Mensaje compacto debe incluir TOTAL ESTIMADO');
+      assert.equal(compactMsg.includes('TOTAL A PAGAR'), false, 'Mensaje compacto nunca debe decir TOTAL A PAGAR');
+      assert.ok(compactMsg.includes('confirmará disponibilidad, precio final y entrega'));
+    }
+  );
+
+  // =========================================================================
+  // TEST 24: Order integrity security — unsigned pending_manual_review & HMAC verification
+  // =========================================================================
+  await test(
+    '24. Seguridad e integridad de pedidos: sin secreto → pending_manual_review; con secreto → HMAC v2 detecta alteraciones y exige admin',
+    async () => {
+      resetAll();
+      const origFetch = globalThis.fetch;
+      const sampleProd = validSimpleProduct;
+
+      const mockCatalogAndWriteFetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/settings/store')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              name: 'projects/p/databases/d/documents/settings/store',
+              fields: { catalogVersion: { integerValue: String(realStaticBackup.version) } },
+            }),
+          } as unknown as Response;
+        }
+        if (url.includes(':commit') || url.includes('/orders?documentId=')) {
+          return { ok: true, status: 200, text: async () => '{}' } as unknown as Response;
+        }
+        if (url.includes('identitytoolkit.googleapis.com/v1/accounts:lookup')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              users: [{ localId: 'admin-uid-1', email: 'dulzara.bq@gmail.com', emailVerified: true }],
+            }),
+          } as unknown as Response;
+        }
+        throw new Error(`Unexpected URL in Test 24: ${url}`);
+      }) as typeof fetch;
+
+      globalThis.fetch = mockCatalogAndWriteFetch;
+
+      try {
+        // 24a: WITHOUT ORDER_INTEGRITY_SECRET -> MUST classify as 'pending_manual_review' even if client attempts spoof
+        const { res: resUnsigned, getStatus: statusUnsigned, getBody: bodyUnsigned } = createMockApiRes();
+        await ordersHandler(
+          {
+            method: 'POST',
+            headers: { 'x-forwarded-for': '198.51.100.120' },
+            body: {
+              orderId: 'DLZ-2026-UNSIGNED',
+              verificationStatus: 'server_verified', // Attempted client spoof
+              customer: {
+                fullName: 'Andrea Castro',
+                phone: '3145556677',
+                city: 'Barranquilla',
+                department: 'Atlántico',
+                address: 'Cra 50 #76-22',
+                neighborhood: 'Alto Prado',
+              },
+              items: [{ productId: String(sampleProd.id), quantity: 1 }],
+            },
+          },
+          resUnsigned
+        );
+
+        assert.equal(statusUnsigned(), 200);
+        const unsignedOrder = bodyUnsigned().order as Record<string, unknown>;
+        assert.equal(
+          bodyUnsigned().verificationStatus,
+          'pending_manual_review',
+          'Sin ORDER_INTEGRITY_SECRET el servidor DEBE clasificar como pending_manual_review'
+        );
+        assert.equal(unsignedOrder.verificationStatus, 'pending_manual_review');
+        assert.equal(
+          getEffectiveOrderTrustStatus(unsignedOrder as never),
+          'pending_manual_review',
+          'El panel admin jamás debe confiar en pedidos sin verificación criptográfica del servidor'
+        );
+
+        // 24b: WITH ORDER_INTEGRITY_SECRET -> signs canonical v2 HMAC over ALL fields & detects tampering
+        resetOrderIntakeStateForTesting();
+        process.env.ORDER_INTEGRITY_SECRET = 'dulzara-super-secret-hmac-key-for-testing-2026';
+
+        const { res: resSigned, getStatus: statusSigned, getBody: bodySigned } = createMockApiRes();
+        await ordersHandler(
+          {
+            method: 'POST',
+            headers: { 'x-forwarded-for': '198.51.100.121' },
+            body: {
+              orderId: 'DLZ-2026-SIGNED',
+              customer: {
+                fullName: 'Juliana Morales',
+                phone: '3189990011',
+                city: 'Barranquilla',
+                department: 'Atlántico',
+                address: 'Calle 90 #46-18',
+                neighborhood: 'Riomar',
+              },
+              items: [{ productId: String(sampleProd.id), quantity: 2 }],
+            },
+          },
+          resSigned
+        );
+
+        assert.equal(statusSigned(), 200);
+        const signedOrder = bodySigned().order as Record<string, unknown>;
+        assert.ok(String(signedOrder.integrityTag).startsWith('v2:'));
+        assert.equal(verifyOrderIntegrity(signedOrder as never).status, 'verified');
+
+        // Tamper item price -> MUST detect 'tampered'
+        const tamperedPriceOrder = structuredClone(signedOrder);
+        (tamperedPriceOrder.items as Array<Record<string, unknown>>)[0].price = 1000;
+        assert.equal(
+          verifyOrderIntegrity(tamperedPriceOrder as never).status,
+          'tampered',
+          'Alterar el precio de un ítem debe invalidar la firma HMAC v2'
+        );
+
+        // Tamper delivery city -> MUST detect 'tampered'
+        const tamperedCityOrder = structuredClone(signedOrder);
+        (tamperedCityOrder.customer as Record<string, unknown>).city = 'Soledad';
+        assert.equal(
+          verifyOrderIntegrity(tamperedCityOrder as never).status,
+          'tampered',
+          'Alterar la ciudad de entrega debe invalidar la firma HMAC v2'
+        );
+
+        // 24c: /api/verify-orders rejects unauthenticated requests with 401
+        const { res: resUnauth, getStatus: statusUnauth } = createMockApiRes();
+        await verifyOrdersHandler(
+          { method: 'POST', headers: {}, body: { orders: [signedOrder] } },
+          resUnauth
+        );
+        assert.equal(statusUnauth(), 401, '/api/verify-orders debe exigir token de administrador');
+
+        // 24d: /api/verify-orders verifies batch for authenticated admin
+        const { res: resVerify, getStatus: statusVerify, getBody: bodyVerify } = createMockApiRes();
+        await verifyOrdersHandler(
+          {
+            method: 'POST',
+            headers: { authorization: 'Bearer valid-admin-id-token' },
+            body: {
+              orders: [signedOrder, unsignedOrder],
+            },
+          },
+          resVerify
+        );
+        assert.equal(statusVerify(), 200);
+        const verifiedResults = bodyVerify().results as Record<string, { status: string }>;
+        assert.equal(verifiedResults['DLZ-2026-SIGNED']?.status, 'verified');
+        assert.equal(verifiedResults['DLZ-2026-UNSIGNED']?.status, 'pending_manual_review');
+
+        const { res: resVerifyTampered, getBody: bodyVerifyTampered } = createMockApiRes();
+        await verifyOrdersHandler(
+          {
+            method: 'POST',
+            headers: { authorization: 'Bearer valid-admin-id-token' },
+            body: { orders: [tamperedPriceOrder] },
+          },
+          resVerifyTampered
+        );
+        const tamperedResults = bodyVerifyTampered().results as Record<string, { status: string }>;
+        assert.equal(tamperedResults['DLZ-2026-SIGNED']?.status, 'tampered');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 25 (4A): sanitizeForFirestore preserves REAL Firebase SDK FieldValue / Timestamp & no legacyCompatMode
+  // =========================================================================
+  await test(
+    '25. [4A] sanitizeForFirestore conserva tipos reales del SDK Firebase (FieldValue/Timestamp/Date) y updateOrderStatus no oculta permission-denied',
+    async () => {
+      resetAll();
+      const realServerTs = realFirestoreSdk.serverTimestamp();
+      const realDelField = realFirestoreSdk.deleteField();
+      const realIncr = realFirestoreSdk.increment(3);
+      const realTs = realFirestoreSdk.Timestamp.fromMillis(1_770_000_000_000);
+      const realDate = new Date('2026-08-01T12:00:00.000Z');
+
+      const sanitized = sanitizeForFirestore({
+        name: 'Rubor Dulzara',
+        emptyField: undefined,
+        serverUpdatedAt: realServerTs,
+        removedField: realDelField,
+        counter: realIncr,
+        exactTs: realTs,
+        createdDate: realDate,
+        nested: {
+          keep: 42,
+          drop: undefined,
+          innerTs: realServerTs,
+        },
+        list: ['a', undefined, realTs, { ok: true, skip: undefined }],
+      });
+
+      assert.equal('emptyField' in sanitized, false, 'Debe eliminar propiedades undefined de objetos planos');
+      assert.equal(sanitized.serverUpdatedAt, realServerTs, 'Debe preservar exactamente la instancia real de serverTimestamp()');
+      assert.equal(
+        Object.getPrototypeOf(sanitized.serverUpdatedAt),
+        Object.getPrototypeOf(realServerTs),
+        'Debe conservar el prototipo FieldValue de serverTimestamp()'
+      );
+      assert.equal(sanitized.removedField, realDelField, 'Debe preservar exactamente deleteField()');
+      assert.equal(sanitized.counter, realIncr, 'Debe preservar exactamente increment()');
+      assert.equal(sanitized.exactTs, realTs, 'Debe preservar exactamente Timestamp');
+      assert.equal(sanitized.createdDate, realDate, 'Debe preservar exactamente Date');
+      assert.equal((sanitized.nested as Record<string, unknown>).innerTs, realServerTs);
+      assert.equal('drop' in (sanitized.nested as Record<string, unknown>), false);
+      assert.deepEqual((sanitized.list as unknown[]).length, 3);
+      assert.equal((sanitized.list as unknown[])[1], realTs);
+      assert.equal('skip' in ((sanitized.list as unknown[])[2] as Record<string, unknown>), false);
+
+      // Verify updateOrderStatus NEVER swallows permission-denied via legacyCompatMode
+      // and ALWAYS writes stockDeductionLedger + serverUpdatedAt when permitted
+      emulator.seed('products', 'p-4a', {
+        id: 'p-4a',
+        name: 'Labial Satinado',
+        category: 'Labios',
+        price: 30000,
+        stock: 5,
+        catalogAvailability: 'in_stock',
+        imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/a.jpg',
+        createdAt: '2026-06-01T10:00:00.000Z',
+        updatedAt: '2026-06-01T10:00:00.000Z',
+      });
+      emulator.seed('orders', 'DLZ-4A-PERM', {
+        ...makeOrderDoc('DLZ-4A-PERM', {
+          items: [
+            {
+              productId: 'p-4a',
+              name: 'Labial Satinado',
+              price: 30000,
+              quantity: 1,
+              imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/a.jpg',
+              source: 'nuestro_stock',
+            },
+          ],
+          subtotal: 30000,
+          total: 36000,
+        }),
+      });
+      await storeService.syncAdminTab('productos');
+      await storeService.loadAdminOrders();
+
+      // Inject permission-denied on orders write -> MUST throw cleanly, NOT retry without stockDeductionLedger/serverUpdatedAt
+      emulator.failure = {
+        code: 'permission-denied',
+        message: 'Missing or insufficient permissions.',
+        collections: ['orders'],
+        operations: ['write'],
+      };
+      let permErrCaught = false;
+      try {
+        await storeService.updateOrderStatus('DLZ-4A-PERM', 'confirmado');
+      } catch (e) {
+        permErrCaught = true;
+        assert.ok(
+          e instanceof Error && e.message.toLowerCase().includes('permisos'),
+          'Debe propagar error claro de permisos en lugar de ocultarlo con legacyCompatMode'
+        );
+      }
+      assert.equal(permErrCaught, true, 'updateOrderStatus debe rechazar cuando Firestore devuelve permission-denied');
+      assert.equal(emulator.getDocRaw('orders', 'DLZ-4A-PERM')?.status, 'pendiente');
+      assert.equal(emulator.getDocRaw('products', 'p-4a')?.stock, 5, 'Stock intacto tras error de permisos');
+
+      // Now permit writes -> confirm writes stockDeductionLedger AND serverUpdatedAt
+      emulator.failure = null;
+      await storeService.updateOrderStatus('DLZ-4A-PERM', 'confirmado');
+      const saved = emulator.getDocRaw('orders', 'DLZ-4A-PERM');
+      assert.equal(saved?.status, 'confirmado');
+      assert.ok(Array.isArray(saved?.stockDeductionLedger), 'Siempre debe guardar stockDeductionLedger');
+      assert.equal((saved?.stockDeductionLedger as Array<{ quantity: number }>)[0]?.quantity, 1);
+      assert.ok(
+        saved?.serverUpdatedAt && typeof (saved.serverUpdatedAt as { toMillis?: () => number }).toMillis === 'function',
+        'Siempre debe guardar serverUpdatedAt real del servidor'
+      );
+    }
+  );
+
+  // =========================================================================
+  // TEST 26 (4B): Mixed legacy + modern orders preserve authoritative serverUpdatedAt sync under clock skew
+  // =========================================================================
+  await test(
+    '26. [4B] Historial mixto (antiguas sin serverUpdatedAt + nuevas con serverUpdatedAt) mantiene sincronización incremental autoritativa incluso con relojes desfasados',
+    async () => {
+      resetAll();
+      const baseServerMs = Date.now() - 10 * 60 * 1000;
+
+      // Seed 15 legacy orders without serverUpdatedAt or updatedAt
+      for (let i = 1; i <= 15; i++) {
+        const id = `DLZ-LEG-NOUPD-${String(i).padStart(2, '0')}`;
+        const doc = makeOrderDoc(id, {
+          createdAt: '2025-11-01T10:00:00.000Z',
+        });
+        delete doc.updatedAt;
+        emulator.seed('orders', id, doc);
+      }
+      // Seed 15 legacy orders with updatedAt ISO only (no serverUpdatedAt)
+      for (let i = 1; i <= 15; i++) {
+        const id = `DLZ-LEG-ISO-${String(i).padStart(2, '0')}`;
+        emulator.seed('orders', id, makeOrderDoc(id, {
+          createdAt: '2026-01-10T10:00:00.000Z',
+          updatedAt: '2026-01-10T10:05:00.000Z',
+        }));
+      }
+      // Seed 10 historical modern orders spaced 5 minutes apart with authoritative serverUpdatedAt
+      for (let i = 1; i <= 10; i++) {
+        const id = `DLZ-MOD-${String(i).padStart(2, '0')}`;
+        const tsMs = baseServerMs - (10 - i) * 5 * 60 * 1000;
+        emulator.seed('orders', id, makeOrderDoc(id, {
+          createdAt: new Date(tsMs).toISOString(),
+          updatedAt: new Date(tsMs).toISOString(),
+          serverUpdatedAt: {
+            toMillis: () => tsMs,
+            toDate: () => new Date(tsMs),
+            seconds: Math.floor(tsMs / 1000),
+            nanoseconds: 0,
+          },
+        }));
+      }
+
+      // 1. Initial full load -> 40 orders
+      const firstLoad = await storeService.loadAdminOrders();
+      assert.equal(storeService.getOrdersSyncMeta().lastMode, 'full');
+      assert.equal(firstLoad.length, 40);
+
+      // 2. Device A has clock 3 HOURS BEHIND (-3h), updates a modern order -> server timestamp advances normally!
+      emulator.resetCounters();
+      const serverT1 = baseServerMs + 20_000;
+      const skewedBehindIso = new Date(serverT1 - 3 * 60 * 60 * 1000).toISOString();
+      emulator.seed('orders', 'DLZ-MOD-02', makeOrderDoc('DLZ-MOD-02', {
+        status: 'confirmado',
+        updatedAt: skewedBehindIso,
+        serverUpdatedAt: {
+          toMillis: () => serverT1,
+          toDate: () => new Date(serverT1),
+          seconds: Math.floor(serverT1 / 1000),
+          nanoseconds: 0,
         },
       }));
-      return new Response(JSON.stringify(rows), { status: 200 });
-    });
 
-    const fetchedRes = await fetchAllCollectionDocs('products');
-    assert.equal(fetchedRes.ok, true);
-    assert.equal(fetchedRes.docs.length, totalProducts, `Expected ${totalProducts}, got ${fetchedRes.docs.length}`);
-    assert.equal(productPageCalls, 3, 'Expected exactly 3 paginated query calls for 1,200 docs');
-
-    const totalOrders = 1150;
-    const allOrders = Array.from({ length: totalOrders }, (_, i) => ({
-      id: `DLZ-2026-${String(i).padStart(5, '0')}`,
-      createdAt: new Date(Date.now() - i * 60_000).toISOString(),
-      updatedAt: new Date(Date.now() - i * 60_000).toISOString(),
-    }));
-    const collectedOrders: typeof allOrders = [];
-    let cursor = 0;
-    let orderPages = 0;
-    while (cursor < allOrders.length) {
-      orderPages++;
-      const batch = allOrders.slice(cursor, cursor + 500);
-      collectedOrders.push(...batch);
-      cursor += batch.length;
-      if (batch.length < 500) break;
-    }
-    assert.equal(collectedOrders.length, totalOrders);
-    assert.equal(orderPages, 3);
-    return `Paginación por cursor recuperó ${fetchedRes.docs.length}/1200 productos (${productPageCalls} páginas) y ${collectedOrders.length}/1150 facturas (${orderPages} páginas)`;
-  });
-
-  // =========================================================================
-  // TEST 12: Repeated Admin refresh without changes -> 0 updated docs + cooldown protection
-  // =========================================================================
-  await runTest(12, 'Actualizaciones repetidas en Admin sin cambios (incremental + anti-spam)', async () => {
-    const loadedOrders = [
-      { id: 'DLZ-2026-001', updatedAt: '2026-05-01T10:00:00.000Z' },
-      { id: 'DLZ-2026-002', updatedAt: '2026-05-01T11:00:00.000Z' },
-    ];
-    const watermark = '2026-05-01T11:00:00.000Z';
-    let lastSyncAt = Date.now();
-    let firestoreCountChecks = 0;
-    let firestoreDocReads = 0;
-
-    async function incrementalRefresh(nowMs: number, serverDocs: typeof loadedOrders) {
-      if (nowMs - lastSyncAt < 3000) {
-        return { skippedByCooldown: true, delta: 0 };
-      }
-      firestoreCountChecks++;
-      const lowerBound = new Date(Date.parse(watermark) + 1).toISOString();
-      const changed = serverDocs.filter((d) => d.updatedAt >= lowerBound);
-      firestoreDocReads += changed.length;
-      lastSyncAt = nowMs;
-      return { skippedByCooldown: false, delta: changed.length };
-    }
-
-    const rapidClick = await incrementalRefresh(lastSyncAt + 500, loadedOrders);
-    assert.equal(rapidClick.skippedByCooldown, true);
-    assert.equal(firestoreCountChecks, 0);
-    assert.equal(firestoreDocReads, 0);
-
-    const idleRefresh = await incrementalRefresh(lastSyncAt + 4000, loadedOrders);
-    assert.equal(idleRefresh.skippedByCooldown, false);
-    assert.equal(idleRefresh.delta, 0);
-    assert.equal(firestoreCountChecks, 1);
-    assert.equal(firestoreDocReads, 0);
-    return 'Doble clic bloqueado en <3s (0 lecturas); refresco sin cambios consumió 0 docs + 1 conteo (1 RU)';
-  });
-
-  // =========================================================================
-  // TEST 13: Arrival of 1 single new invoice between refreshes
-  // =========================================================================
-  await runTest(13, 'Llegada de 1 sola factura nueva entre actualizaciones', async () => {
-    const realisticExisting = Array.from({ length: 600 }, (_, i) => ({
-      id: `DLZ-2026-R${String(i).padStart(4, '0')}`,
-      updatedAt: new Date(Date.parse('2026-05-01T00:00:00.000Z') + i * 5 * 60_000).toISOString(),
-    }));
-    const realisticWatermark = realisticExisting[realisticExisting.length - 1].updatedAt;
-    const realisticNew = {
-      id: 'DLZ-2026-NEW9999',
-      updatedAt: new Date(Date.parse(realisticWatermark) + 5 * 60_000).toISOString(),
-    };
-    const realisticServer = [...realisticExisting, realisticNew];
-    const queryLowerBound = new Date(Date.parse(realisticWatermark) - 60_000).toISOString();
-    const deltaDocs = realisticServer.filter((d) => d.updatedAt >= queryLowerBound);
-
-    const map = new Map(realisticExisting.map((d) => [d.id, d]));
-    for (const d of deltaDocs) map.set(d.id, d);
-
-    assert.equal(deltaDocs.length, 2, 'Overlap window reads only watermark anchor + 1 new doc');
-    assert.equal(map.size, 601);
-    assert.ok(map.has('DLZ-2026-NEW9999'));
-    return `De 601 facturas totales, actualización incremental descargó solo ${deltaDocs.length} docs (99.7% ahorro) y deduplicó por ID`;
-  });
-
-  // =========================================================================
-  // TEST 14: Price & availability changes (server-side price/stock verification)
-  // =========================================================================
-  await runTest(14, 'Cambios de precio y disponibilidad (validación autoritativa en servidor)', async () => {
-    resetServerCatalogCacheForTesting();
-    resetOrderIntakeStateForTesting();
-
-    const targetProduct = realBackupRaw.products.find(
-      (p: { active?: boolean; stock?: number; shades?: unknown[]; price?: number }) =>
-        p.active !== false && (p.stock ?? 0) >= 2 && (!p.shades || p.shades.length === 0) && (p.price ?? 0) > 1000
-    );
-    assert.ok(targetProduct, 'Need a simple active product from backup');
-
-    let persistedPayload: Record<string, unknown> | null = null;
-    setMockFetch(async (url, init) => {
-      const u = String(url);
-      if (u.includes('/orders?documentId=')) {
-        persistedPayload = JSON.parse(String(init?.body || '{}'));
-        return new Response(JSON.stringify({ name: 'orders/DLZ-2026-PRICE1' }), { status: 200 });
-      }
-      return new Response('Unavailable', { status: 503 });
-    });
-
-    const res1 = createMockApiRes();
-    await ordersHandler(
-      {
-        method: 'POST',
-        headers: { 'x-forwarded-for': '198.51.100.20', origin: 'https://dulzara.vercel.app' },
-        body: {
-          orderId: 'DLZ-2026-PRICE1',
-          customer: {
-            fullName: 'Laura Méndez',
-            phone: '3009876543',
-            city: 'Barranquilla',
-            department: 'Atlántico',
-            neighborhood: 'Riomar',
-            address: 'Cra 46 # 84-10',
-          },
-          items: [{ productId: targetProduct.id, quantity: 2, price: 1 }],
-          subtotal: 2,
-          shippingCost: 0,
-          total: 2,
-          paymentMethod: 'Nequi',
+      // Device B has clock 3 HOURS AHEAD (+3h), updates a legacy order (which now receives serverUpdatedAt)
+      const serverT2 = baseServerMs + 25_000;
+      const skewedAheadIso = new Date(serverT2 + 3 * 60 * 60 * 1000).toISOString();
+      emulator.seed('orders', 'DLZ-LEG-NOUPD-01', makeOrderDoc('DLZ-LEG-NOUPD-01', {
+        status: 'enviado',
+        updatedAt: skewedAheadIso,
+        serverUpdatedAt: {
+          toMillis: () => serverT2,
+          toDate: () => new Date(serverT2),
+          seconds: Math.floor(serverT2 / 1000),
+          nanoseconds: 0,
         },
-      },
-      res1
-    );
+      }));
 
-    const s1 = res1.getState();
-    assert.ok(s1.statusCode === 200 || s1.statusCode === 201);
-    const respBody = s1.jsonBody as {
-      ok: boolean;
-      order: { subtotal: number; shippingCost: number; total: number };
-    };
-    const expectedSubtotal = targetProduct.price * 2;
-    assert.equal(respBody.order.subtotal, expectedSubtotal, 'Server must override tampered client price');
-    assert.ok(persistedPayload, 'Order must be written with authoritative totals');
+      // Refresh #1: MUST stay incremental (NEVER forced full reload despite 30 legacy docs!)
+      const inc1 = await storeService.loadAdminOrders({ skipCooldown: true });
+      assert.equal(
+        storeService.getOrdersSyncMeta().lastMode,
+        'incremental',
+        'Historial mixto jamás debe desactivar la sincronización incremental'
+      );
+      assert.equal(inc1.length, 40);
+      assert.equal(
+        inc1.find((o) => o.id === 'DLZ-MOD-02')?.status,
+        'confirmado',
+        'Debe detectar cambio de dispositivo con reloj 3h atrasado usando serverUpdatedAt'
+      );
+      assert.equal(
+        inc1.find((o) => o.id === 'DLZ-LEG-NOUPD-01')?.status,
+        'enviado',
+        'Debe detectar cambio en factura antigua cuando recibe serverUpdatedAt'
+      );
+      assert.ok(
+        emulator.getReads('orders') < 20,
+        `No debe re-descargar las 40 facturas históricas (leyó ${emulator.getReads('orders')})`
+      );
 
-    const res2 = createMockApiRes();
-    await ordersHandler(
-      {
-        method: 'POST',
-        headers: { 'x-forwarded-for': '198.51.100.21', origin: 'https://dulzara.vercel.app' },
-        body: {
-          orderId: 'DLZ-2026-BADPROD',
-          customer: {
-            fullName: 'Laura Méndez',
-            phone: '3009876543',
-            city: 'Barranquilla',
-            department: 'Atlántico',
-            neighborhood: 'Riomar',
-            address: 'Cra 46 # 84-10',
-          },
-          items: [{ productId: 'prod-inexistente-999', quantity: 1 }],
-          paymentMethod: 'Nequi',
+      // 3. Subsequent update from normal-clock device -> MUST NOT be skipped by the +3h skewed client ISO!
+      emulator.resetCounters();
+      const serverT3 = baseServerMs + 35_000;
+      emulator.seed('orders', 'DLZ-MOD-05', makeOrderDoc('DLZ-MOD-05', {
+        status: 'entregado',
+        updatedAt: new Date(serverT3).toISOString(),
+        serverUpdatedAt: {
+          toMillis: () => serverT3,
+          toDate: () => new Date(serverT3),
+          seconds: Math.floor(serverT3 / 1000),
+          nanoseconds: 0,
         },
-      },
-      res2
-    );
-    assert.equal(res2.getState().statusCode, 409);
-    return `Precio manipulado ($1) corregido por servidor a $${expectedSubtotal.toLocaleString('es-CO')}; producto no disponible rechazado (HTTP 409 Conflict)`;
-  });
+      }));
 
-  // =========================================================================
-  // TEST 15: Simultaneous confirmation of the same order -> transactional single stock deduction
-  // =========================================================================
-  await runTest(15, 'Confirmación simultánea del mismo pedido (transacción atómica de stock)', async () => {
-    let dbOrder = { id: 'DLZ-2026-RACE01', status: 'pendiente', stockDeducted: false, version: 1 };
-    let dbProduct = { id: 'prod-race-1', stock: 5, version: 1 };
-    let lock = Promise.resolve();
-
-    async function emulatedRunTransaction<T>(fn: () => Promise<T>): Promise<T> {
-      const prev = lock;
-      let release!: () => void;
-      lock = new Promise<void>((r) => {
-        release = r;
-      });
-      await prev;
-      try {
-        return await fn();
-      } finally {
-        release();
-      }
+      const inc2 = await storeService.loadAdminOrders({ skipCooldown: true });
+      assert.equal(storeService.getOrdersSyncMeta().lastMode, 'incremental');
+      assert.equal(
+        inc2.find((o) => o.id === 'DLZ-MOD-05')?.status,
+        'entregado',
+        'Un reloj adelantado +3h jamás debe envenenar el watermark autoritativo de serverUpdatedAt'
+      );
     }
+  );
 
-    let deductionsExecuted = 0;
-    const confirmOrder = () =>
-      emulatedRunTransaction(async () => {
-        const currentOrder = { ...dbOrder };
-        const currentProd = { ...dbProduct };
-        const shouldDeduct = !currentOrder.stockDeducted;
-        if (shouldDeduct) {
-          currentProd.stock = Math.max(0, currentProd.stock - 2);
-          currentOrder.stockDeducted = true;
-          deductionsExecuted++;
+  // =========================================================================
+  // TEST 27 (4C-a): verifyLoadedOrdersIntegrity batches >500 orders (601 & 1,500) & reuses cache
+  // =========================================================================
+  await test(
+    '27. [4C] verifyLoadedOrdersIntegrity verifica 601 y 1.500 pedidos en lotes (sin tope de 500) y reutiliza caché sin reenviar intactos',
+    async () => {
+      resetAll();
+      process.env.ORDER_INTEGRITY_SECRET = 'dulzara-test-secret-batching-2026';
+      const origFetch = globalThis.fetch;
+
+      let identityLookups = 0;
+      const verifyBatchSizes: number[] = [];
+      const verifyBatchBytes: number[] = [];
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('identitytoolkit.googleapis.com/v1/accounts:lookup')) {
+          identityLookups += 1;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              users: [{ localId: 'admin-test-uid', email: 'dulzara.bq@gmail.com', emailVerified: true }],
+            }),
+          } as unknown as Response;
         }
-        currentOrder.status = 'confirmado';
-        dbProduct = { ...currentProd, version: currentProd.version + 1 };
-        dbOrder = { ...currentOrder, version: currentOrder.version + 1 };
-        return shouldDeduct;
-      });
+        if (url === '/api/verify-orders') {
+          const bodyStr = String(init?.body || '{}');
+          const parsed = JSON.parse(bodyStr) as { orders?: unknown[] };
+          verifyBatchSizes.push(Array.isArray(parsed.orders) ? parsed.orders.length : 0);
+          verifyBatchBytes.push(Buffer.byteLength(bodyStr, 'utf8'));
 
-    const [adminA, adminB] = await Promise.all([confirmOrder(), confirmOrder()]);
+          const { res, getStatus, getBody } = createMockApiRes();
+          await verifyOrdersHandler(
+            {
+              method: 'POST',
+              headers: {
+                authorization:
+                  ((init?.headers as Record<string, string>)?.Authorization ||
+                    (init?.headers as Record<string, string>)?.authorization ||
+                    ''),
+              },
+              body: parsed,
+            },
+            res
+          );
+          return {
+            ok: getStatus() >= 200 && getStatus() < 300,
+            status: getStatus(),
+            json: async () => getBody(),
+          } as unknown as Response;
+        }
+        throw new Error(`Unexpected fetch in Test 27: ${url}`);
+      }) as typeof fetch;
 
-    assert.equal(deductionsExecuted, 1, 'Stock must be deducted ONCE, never twice!');
-    assert.equal(dbProduct.stock, 3, 'Initial stock 5 - 2 units = 3 (not 1!)');
-    assert.equal(dbOrder.stockDeducted, true);
-    assert.notEqual(adminA, adminB, 'Exactly one concurrent admin commits the stock deduction');
-    return `2 confirmaciones concurrentes: stock pasó de 5 → ${dbProduct.stock} (1 descuento atómico, 0 descuentos duplicados)`;
-  });
+      try {
+        // Part A: 601 signed orders -> MUST verify ALL 601 across 4 batches (never truncated at 500!)
+        for (let i = 1; i <= 601; i++) {
+          const id = `DLZ-B601-${String(i).padStart(4, '0')}`;
+          const base = makeOrderDoc(id);
+          const tag = signOrderIntegrity(base as never);
+          assert.ok(tag, 'Debe generar firma HMAC v2');
+          emulator.seed('orders', id, { ...base, integrityTag: tag, verificationStatus: 'server_verified' });
+        }
 
-  globalThis.fetch = originalFetch;
+        await storeService.loadAdminOrders();
+        const map601 = await storeService.verifyLoadedOrdersIntegrity();
 
-  const passedCount = results.filter((r) => r.passed).length;
-  console.log(`\n📊 Resultado final: ${passedCount}/${results.length} pruebas superadas.\n`);
-  if (passedCount !== results.length) {
+        assert.equal(Object.keys(map601).length, 601, 'Debe verificar los 601 pedidos completos sin tope de 500');
+        assert.equal(map601['DLZ-B601-0601']?.status, 'verified', 'El pedido #601 debe quedar verificado');
+        assert.equal(verifyBatchSizes.length, 4, '601 pedidos en lotes de max 200 debe generar 4 lotes (200+200+200+1)');
+        assert.ok(verifyBatchSizes.every((n) => n <= 200), 'Ningún lote debe exceder 200 pedidos');
+        assert.ok(verifyBatchBytes.every((b) => b <= 240_000), 'Ningún lote debe exceder 240 KiB');
+        assert.equal(
+          identityLookups,
+          1,
+          'El caché corto de verifyAdminFirebaseToken debe reducir 4 lotes a 1 sola consulta a Identity Toolkit'
+        );
+
+        // Re-running with zero changes -> 0 network requests!
+        const beforeReuse = verifyBatchSizes.length;
+        await storeService.verifyLoadedOrdersIntegrity();
+        assert.equal(verifyBatchSizes.length, beforeReuse, 'Pedidos intactos en caché deben generar 0 llamadas de red');
+
+        // Part B: 1,500 mixed orders (1,000 signed + 500 unsigned legacy)
+        resetAll();
+        process.env.ORDER_INTEGRITY_SECRET = 'dulzara-test-secret-batching-2026';
+        verifyBatchSizes.length = 0;
+        verifyBatchBytes.length = 0;
+        identityLookups = 0;
+
+        for (let i = 1; i <= 1000; i++) {
+          const id = `DLZ-M1500-S-${String(i).padStart(4, '0')}`;
+          const base = makeOrderDoc(id);
+          const tag = signOrderIntegrity(base as never);
+          emulator.seed('orders', id, { ...base, integrityTag: tag, verificationStatus: 'server_verified' });
+        }
+        for (let i = 1; i <= 500; i++) {
+          const id = `DLZ-M1500-L-${String(i).padStart(4, '0')}`;
+          emulator.seed('orders', id, makeOrderDoc(id)); // unsigned legacy
+        }
+
+        await storeService.loadAdminOrders();
+        const map1500 = await storeService.verifyLoadedOrdersIntegrity();
+        assert.equal(Object.keys(map1500).length, 1500, 'Debe clasificar los 1.500 pedidos');
+        assert.equal(map1500['DLZ-M1500-S-1000']?.status, 'verified');
+        assert.equal(map1500['DLZ-M1500-L-0500']?.status, 'pending_manual_review');
+        assert.equal(
+          verifyBatchSizes.reduce((acc, n) => acc + n, 0),
+          1000,
+          'Los 500 pedidos legacy sin firma se resuelven localmente sin enviarse a /api/verify-orders'
+        );
+        assert.equal(verifyBatchSizes.length, 5, '1.000 pedidos firmados en lotes de 200 = 5 lotes');
+        assert.equal(identityLookups, 1, '5 lotes deben consumir 1 sola verificación de token en Identity Toolkit');
+
+        // Modify 1 single signed order and re-verify -> sends ONLY that 1 order!
+        const target = storeService.getOrders().find((o) => o.id === 'DLZ-M1500-S-0420')!;
+        const modifiedTarget = { ...target, total: 999999 };
+        verifyBatchSizes.length = 0;
+        const mapAfterSingleEdit = await storeService.verifyLoadedOrdersIntegrity([
+          ...storeService.getOrders().filter((o) => o.id !== 'DLZ-M1500-S-0420'),
+          modifiedTarget,
+        ]);
+        assert.deepEqual(
+          verifyBatchSizes,
+          [1],
+          'Modificar 1 solo pedido debe re-verificar únicamente ese pedido (lote de 1)'
+        );
+        assert.equal(mapAfterSingleEdit['DLZ-M1500-S-0420']?.status, 'tampered');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 28 (4C-b): Tampered order BLOCKS automatic confirmation until explicit manual override; legacy allows confirmation
+  // =========================================================================
+  await test(
+    '28. [4C] Firma inválida bloquea confirmación y descuento de stock hasta revisión manual explícita; legacy sin firma sigue confirmándose normalmente',
+    async () => {
+      resetAll();
+      process.env.ORDER_INTEGRITY_SECRET = 'dulzara-test-secret-override-2026';
+      const origFetch = globalThis.fetch;
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('identitytoolkit.googleapis.com/v1/accounts:lookup')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              users: [{ localId: 'admin-test-uid', email: 'dulzara.bq@gmail.com', emailVerified: true }],
+            }),
+          } as unknown as Response;
+        }
+        if (url === '/api/verify-orders') {
+          const parsed = JSON.parse(String(init?.body || '{}'));
+          const { res, getStatus, getBody } = createMockApiRes();
+          await verifyOrdersHandler(
+            {
+              method: 'POST',
+              headers: {
+                authorization:
+                  ((init?.headers as Record<string, string>)?.Authorization ||
+                    (init?.headers as Record<string, string>)?.authorization ||
+                    ''),
+              },
+              body: parsed,
+            },
+            res
+          );
+          return {
+            ok: getStatus() >= 200 && getStatus() < 300,
+            status: getStatus(),
+            json: async () => getBody(),
+          } as unknown as Response;
+        }
+        throw new Error(`Unexpected fetch in Test 28: ${url}`);
+      }) as typeof fetch;
+
+      try {
+        emulator.seed('products', 'prod-sec', {
+          id: 'prod-sec',
+          name: 'Corrector Líquido',
+          category: 'Rostro',
+          price: 35000,
+          stock: 10,
+          catalogAvailability: 'in_stock',
+          imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/c.jpg',
+          createdAt: '2026-06-01T10:00:00.000Z',
+          updatedAt: '2026-06-01T10:00:00.000Z',
+        });
+
+        // 1. Signed order whose total was tampered with after signing
+        const baseSigned = makeOrderDoc('DLZ-TAMPERED-01', {
+          items: [
+            {
+              productId: 'prod-sec',
+              name: 'Corrector Líquido',
+              price: 35000,
+              quantity: 2,
+              imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/c.jpg',
+              source: 'nuestro_stock',
+            },
+          ],
+          subtotal: 70000,
+          shippingCost: 6000,
+          total: 76000,
+        });
+        const originalTag = signOrderIntegrity(baseSigned as never);
+        emulator.seed('orders', 'DLZ-TAMPERED-01', {
+          ...baseSigned,
+          total: 10000, // Tampered!
+          integrityTag: originalTag,
+          verificationStatus: 'server_verified',
+        });
+
+        // 2. Legacy unsigned order (no integrityTag)
+        emulator.seed(
+          'orders',
+          'DLZ-LEGACY-01',
+          makeOrderDoc('DLZ-LEGACY-01', {
+            items: [
+              {
+                productId: 'prod-sec',
+                name: 'Corrector Líquido',
+                price: 35000,
+                quantity: 1,
+                imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/c.jpg',
+                source: 'nuestro_stock',
+              },
+            ],
+            subtotal: 35000,
+            shippingCost: 6000,
+            total: 41000,
+          })
+        );
+
+        await storeService.syncAdminTab('productos');
+        await storeService.loadAdminOrders();
+
+        // Attempt normal confirmation on tampered order -> MUST BLOCK with code 'integrity-tampered' & 0 stock change!
+        let blockedCode = '';
+        try {
+          await storeService.updateOrderStatus('DLZ-TAMPERED-01', 'confirmado');
+        } catch (err) {
+          blockedCode = (err as { code?: string })?.code || '';
+        }
+        assert.equal(blockedCode, 'integrity-tampered', 'Debe bloquear confirmación automática de pedido tampered');
+        assert.equal(emulator.getDocRaw('orders', 'DLZ-TAMPERED-01')?.status, 'pendiente');
+        assert.equal(emulator.getDocRaw('products', 'prod-sec')?.stock, 10, 'Stock NO debe descontarse si la firma es inválida');
+
+        // Explicit manual override -> MUST succeed, deduct stock, and record audit trail in statusNotes
+        const overridden = await storeService.updateOrderStatus('DLZ-TAMPERED-01', 'confirmado', undefined, {
+          allowTamperedOverride: true,
+          manualReviewReason: 'Total validado directamente por WhatsApp',
+        });
+        assert.equal(overridden.status, 'confirmado');
+        assert.equal(emulator.getDocRaw('products', 'prod-sec')?.stock, 8, 'Tras override manual explícito debe descontar 2 unidades');
+        assert.ok(
+          String(overridden.statusNotes || '').includes('Total validado directamente por WhatsApp'),
+          'Debe registrar la nota de revisión manual en statusNotes'
+        );
+
+        // Unsigned legacy order -> confirms normally without requiring tampered override
+        const legacyConfirmed = await storeService.updateOrderStatus('DLZ-LEGACY-01', 'confirmado');
+        assert.equal(legacyConfirmed.status, 'confirmado');
+        assert.equal(emulator.getDocRaw('products', 'prod-sec')?.stock, 7, 'Pedido legacy sin firma debe confirmar y descontar 1 unidad');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 29: 25 concurrent visitors hit shared server cache (1 Firestore read total) + cold new shopper without cache
+  // =========================================================================
+  await test(
+    '29. 25 visitantes simultáneas comparten caché (1 lectura a settings/store, 0 escaneos de colección) y clienta nueva sin localStorage hidrata todo el catálogo',
+    async () => {
+      resetAll();
+      const origFetch = globalThis.fetch;
+
+      let settingsReads = 0;
+      let runQueryCalls = 0;
+      let catalogApiHits = 0;
+
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/settings/store')) {
+          settingsReads += 1;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              name: 'projects/p/databases/d/documents/settings/store',
+              fields: { catalogVersion: { integerValue: String(realStaticBackup.version) } },
+            }),
+          } as unknown as Response;
+        }
+        if (url.includes(':runQuery')) {
+          runQueryCalls += 1;
+          throw new Error('No debe escanear colecciones si el respaldo persistente está al día');
+        }
+        if (url === '/api/catalog') {
+          catalogApiHits += 1;
+          const { res, getStatus, getBody, getHeaders } = createMockApiRes();
+          await catalogHandler({ method: 'GET', headers: {} }, res);
+          return {
+            ok: getStatus() === 200,
+            status: getStatus(),
+            headers: new Headers(getHeaders()),
+            json: async () => getBody(),
+          } as unknown as Response;
+        }
+        throw new Error(`Unexpected fetch in Test 29: ${url}`);
+      }) as typeof fetch;
+
+      try {
+        // 25 simultaneous visitors hitting /api/catalog on a cold container
+        const responses = await Promise.all(
+          Array.from({ length: 25 }, async () => {
+            const { res, getStatus, getBody, getHeaders } = createMockApiRes();
+            await catalogHandler({ method: 'GET', headers: {} }, res);
+            return { status: getStatus(), body: getBody(), headers: getHeaders() };
+          })
+        );
+
+        assert.ok(responses.every((r) => r.status === 200));
+        assert.ok(
+          responses.every(
+            (r) =>
+              Array.isArray(r.body.products) &&
+              (r.body.products as unknown[]).length === realStaticBackup.products.length
+          )
+        );
+        assert.equal(settingsReads, 1, '25 solicitudes simultáneas deben coalescer en 1 sola lectura de settings/store');
+        assert.equal(runQueryCalls, 0, 'Con respaldo al día en arranque frío, debe ejecutar 0 escaneos de productos/marcas/categorías');
+        assert.ok(
+          String(responses[0].headers['cache-control'] || '').includes('stale-if-error=86400'),
+          '/api/catalog debe incluir stale-if-error=86400 en Cache-Control'
+        );
+
+        // Brand-new shopper with completely empty localStorage & 0 Firestore SDK calls
+        mockLocalStorage.clear();
+        storeService.__resetForTesting();
+        authService.__setTestAdminUserForTesting(null);
+        emulator.resetCounters();
+
+        await storeService.syncPublicCatalog();
+        assert.equal(catalogApiHits, 1, 'Clienta nueva debe hidratar desde /api/catalog');
+        assert.equal(
+          storeService.getProducts().length,
+          realStaticBackup.products.length,
+          'Clienta nueva debe ver todos los productos del catálogo'
+        );
+        assert.equal(
+          emulator.totalReads(),
+          0,
+          'Navegación de clienta nueva debe generar 0 lecturas directas al SDK de Firestore'
+        );
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 30: Quota exhaustion (HTTP 429) progressive backoff + full outage WhatsApp + automatic recovery
+  // =========================================================================
+  await test(
+    '30. Agotamiento total de cuota (HTTP 429) activa pausa progresiva (0 reintentos masivos), mantiene catálogo + WhatsApp y se recupera automáticamente',
+    async () => {
+      resetAll();
+      authService.__setTestAdminUserForTesting(null);
+      const origFetch = globalThis.fetch;
+
+      let firestoreHttpAttempts = 0;
+      let simulateOutage = true;
+      let orderApiWrites = 0;
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('firestore.googleapis.com')) {
+          firestoreHttpAttempts += 1;
+          if (simulateOutage) {
+            return {
+              ok: false,
+              status: 429,
+              text: async () => 'RESOURCE_EXHAUSTED',
+              json: async () => ({ error: { code: 429, status: 'RESOURCE_EXHAUSTED' } }),
+            } as unknown as Response;
+          }
+          if (url.includes('/settings/store')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                name: 'projects/p/databases/d/documents/settings/store',
+                fields: { catalogVersion: { integerValue: String(realStaticBackup.version) } },
+              }),
+            } as unknown as Response;
+          }
+          return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) } as unknown as Response;
+        }
+        if (url === '/api/catalog') {
+          const { res, getStatus, getBody, getHeaders } = createMockApiRes();
+          await catalogHandler({ method: 'GET', headers: {} }, res);
+          return {
+            ok: getStatus() === 200,
+            status: getStatus(),
+            headers: new Headers(getHeaders()),
+            json: async () => getBody(),
+          } as unknown as Response;
+        }
+        if (url === '/api/orders') {
+          if (simulateOutage) {
+            return {
+              ok: false,
+              status: 503,
+              headers: new Headers({ 'content-type': 'application/json' }),
+              json: async () => ({
+                ok: false,
+                errorKind: 'quota',
+                error: 'Firestore quota exhausted',
+              }),
+            } as unknown as Response;
+          }
+          orderApiWrites += 1;
+          const body = JSON.parse(String(init?.body || '{}')) as {
+            orderId?: string;
+            customer?: Record<string, unknown>;
+            items?: unknown[];
+          };
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({
+              ok: true,
+              persisted: true,
+              orderId: body.orderId,
+              verificationStatus: 'pending_manual_review',
+              order: {
+                id: body.orderId,
+                createdAt: new Date().toISOString(),
+                customer: body.customer,
+                items: body.items || [],
+                subtotal: Number(validSimpleProduct.price),
+                shippingCost: 6000,
+                total: Number(validSimpleProduct.price) + 6000,
+                status: 'pendiente',
+                whatsappSent: false,
+              },
+            }),
+          } as unknown as Response;
+        }
+        throw new Error(`Unexpected fetch in Test 30: ${url}`);
+      }) as typeof fetch;
+
+      try {
+        // 1. First request hits Firestore 429 -> serves validated persistent backup (stale: true) & activates backoff!
+        const first = await loadServerCatalog({ preferSharedBackupOnColdStart: true });
+        assert.ok(first && first.products.length === realStaticBackup.products.length);
+        assert.equal(first.stale, true);
+        assert.equal(firestoreHttpAttempts, 1);
+        const backoff = getFirestoreBackoffStateForTesting();
+        assert.ok(backoff.blockedUntilMs > Date.now(), 'HTTP 429 debe activar pausa progresiva');
+        assert.equal(backoff.consecutiveFailures, 1);
+
+        // 2. Next 10 calls during backoff MUST make ZERO Firestore HTTP attempts!
+        for (let i = 0; i < 10; i++) {
+          const served = await loadServerCatalog({ preferSharedBackupOnColdStart: true });
+          assert.ok(served && served.products.length === realStaticBackup.products.length);
+          assert.equal(served.stale, true);
+        }
+        assert.equal(
+          firestoreHttpAttempts,
+          1,
+          'Durante la pausa progresiva tras 429 no debe haber reintentos masivos contra Firestore'
+        );
+
+        // 3. Cold shopper enters during outage, hydrates catalog from /api/catalog (0 extra Firestore calls),
+        //    opens WhatsApp immediately, and queues order locally on 503 quota!
+        await storeService.syncPublicCatalog();
+        assert.equal(firestoreHttpAttempts, 1, 'Clienta nueva durante backoff no dispara llamadas a Firestore');
+        assert.equal(storeService.getProducts().length, realStaticBackup.products.length);
+
+        const customer = {
+          fullName: 'Camila Navarro',
+          phone: '3014445566',
+          department: 'Atlántico',
+          city: 'Barranquilla',
+          address: 'Calle 79 #52-10',
+          neighborhood: 'Alto Prado',
+        };
+        const rawItems = [{ productId: String(validSimpleProduct.id), quantity: 1 }];
+        const prepared = storeService.prepareOrderInstant(customer, rawItems);
+        const wa = createSafeWhatsAppOrderLink('573026897100', prepared);
+        assert.ok(
+          wa.whatsappUrl.startsWith('https://wa.me/573026897100?text='),
+          'Enlace de WhatsApp debe generarse inmediatamente durante caída total'
+        );
+
+        const queuedRes = await storeService.submitOrderInBackground(prepared, rawItems);
+        assert.equal(queuedRes.synced, false);
+        assert.equal(pendingOrderQueue.readEntries().length, 1);
+
+        // 4. Service restores -> forceRefresh recovers catalog cleanly & pending queue flushes exactly once!
+        simulateOutage = false;
+        resetServerCatalogCacheForTesting();
+        const recovered = await loadServerCatalog({ preferSharedBackupOnColdStart: true });
+        assert.ok(recovered && recovered.stale === false, 'Al restablecerse Firestore el catálogo debe volver a estado fresco');
+        assert.equal(getFirestoreBackoffStateForTesting().consecutiveFailures, 0);
+
+        await storeService.flushPendingOrders({ ignoreCooldown: true });
+        assert.equal(pendingOrderQueue.readEntries().length, 0, 'Al restablecerse el servicio el pedido pendiente debe recuperarse automáticamente');
+        assert.equal(orderApiWrites, 1);
+
+        // Second flush must NOT duplicate!
+        await storeService.flushPendingOrders({ ignoreCooldown: true });
+        assert.equal(orderApiWrites, 1, 'No debe duplicar pedidos al re-ejecutar sincronización');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 31: Verifier unavailability (503 / timeout / malformed), 4-state differentiation,
+  //          no stale cache reuse on modified commercial data, and automatic recovery
+  // =========================================================================
+  await test(
+    '31. Indisponibilidad/timeout del verificador exige revisión explícita, diferencia los 4 estados, invalida caché ante cambios comerciales y se recupera automáticamente',
+    async () => {
+      resetAll();
+      process.env.ORDER_INTEGRITY_SECRET = 'dulzara-test-secret-verifier-fail-2026';
+      const origFetch = globalThis.fetch;
+
+      let verifierMode: 'http_503' | 'timeout' | 'malformed' | 'healthy' = 'http_503';
+      let verifyCalls = 0;
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('identitytoolkit.googleapis.com/v1/accounts:lookup')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              users: [{ localId: 'admin-test-uid', email: 'dulzara.bq@gmail.com', emailVerified: true }],
+            }),
+          } as unknown as Response;
+        }
+        if (url === '/api/verify-orders') {
+          verifyCalls += 1;
+          if (verifierMode === 'http_503') {
+            return {
+              ok: false,
+              status: 503,
+              json: async () => ({ ok: false, error: 'Verifier temporarily down' }),
+            } as unknown as Response;
+          }
+          if (verifierMode === 'timeout') {
+            return await new Promise<Response>((_resolve, reject) => {
+              const signal = init?.signal;
+              if (signal) {
+                signal.addEventListener('abort', () => {
+                  const abortErr = new Error('The operation was aborted.');
+                  abortErr.name = 'AbortError';
+                  reject(abortErr);
+                });
+              }
+            });
+          }
+          if (verifierMode === 'malformed') {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({ ok: true, secretConfigured: true, results: {} }), // omits signed order!
+            } as unknown as Response;
+          }
+          const parsed = JSON.parse(String(init?.body || '{}'));
+          const { res, getStatus, getBody } = createMockApiRes();
+          await verifyOrdersHandler(
+            {
+              method: 'POST',
+              headers: {
+                authorization:
+                  ((init?.headers as Record<string, string>)?.Authorization ||
+                    (init?.headers as Record<string, string>)?.authorization ||
+                    ''),
+              },
+              body: parsed,
+            },
+            res
+          );
+          return {
+            ok: getStatus() >= 200 && getStatus() < 300,
+            status: getStatus(),
+            json: async () => getBody(),
+          } as unknown as Response;
+        }
+        throw new Error(`Unexpected fetch in Test 31: ${url}`);
+      }) as typeof fetch;
+
+      try {
+        emulator.seed('products', 'prod-31', {
+          id: 'prod-31',
+          name: 'Polvo Compacto Silk',
+          category: 'Rostro',
+          price: 40000,
+          stock: 10,
+          catalogAvailability: 'in_stock',
+          imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/p31.jpg',
+          createdAt: '2026-06-01T10:00:00.000Z',
+          updatedAt: '2026-06-01T10:00:00.000Z',
+        });
+
+        // Seed 4 orders: valid signed #1, valid signed #2 (for recovery), valid signed #3 (for live tamper), unsigned legacy #4
+        const makeSigned = (id: string, qty = 1) => {
+          const base = makeOrderDoc(id, {
+            items: [
+              {
+                productId: 'prod-31',
+                name: 'Polvo Compacto Silk',
+                price: 40000,
+                quantity: qty,
+                imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/p31.jpg',
+                source: 'nuestro_stock',
+              },
+            ],
+            subtotal: 40000 * qty,
+            shippingCost: 6000,
+            total: 40000 * qty + 6000,
+          });
+          const tag = signOrderIntegrity(base as never);
+          return { ...base, integrityTag: tag, verificationStatus: 'server_verified' };
+        };
+
+        emulator.seed('orders', 'DLZ-V31-OUTAGE', makeSigned('DLZ-V31-OUTAGE', 1));
+        emulator.seed('orders', 'DLZ-V31-RECOVER', makeSigned('DLZ-V31-RECOVER', 1));
+        emulator.seed('orders', 'DLZ-V31-MODIFIED', makeSigned('DLZ-V31-MODIFIED', 1));
+        emulator.seed(
+          'orders',
+          'DLZ-V31-LEGACY',
+          makeOrderDoc('DLZ-V31-LEGACY', {
+            items: [
+              {
+                productId: 'prod-31',
+                name: 'Polvo Compacto Silk',
+                price: 40000,
+                quantity: 1,
+                imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/p31.jpg',
+                source: 'nuestro_stock',
+              },
+            ],
+            subtotal: 40000,
+            shippingCost: 6000,
+            total: 46000,
+          })
+        );
+
+        await storeService.syncAdminTab('productos');
+        await storeService.loadAdminOrders();
+
+        // 31a. Verifier returns HTTP 503 -> signed orders MUST be 'verification_unavailable', legacy 'pending_manual_review'
+        verifierMode = 'http_503';
+        const map503 = await storeService.verifyLoadedOrdersIntegrity();
+        assert.equal(map503['DLZ-V31-OUTAGE']?.status, 'verification_unavailable');
+        assert.equal(map503['DLZ-V31-LEGACY']?.status, 'pending_manual_review');
+        assert.equal(map503['DLZ-V31-LEGACY']?.reason, 'missing_tag');
+
+        // Confirming signed order during 503 MUST BLOCK with 'integrity-verification-unavailable' & 0 stock deduction
+        let blocked503 = '';
+        try {
+          await storeService.updateOrderStatus('DLZ-V31-OUTAGE', 'confirmado');
+        } catch (err) {
+          blocked503 = (err as { code?: string })?.code || '';
+        }
+        assert.equal(blocked503, 'integrity-verification-unavailable');
+        assert.equal(emulator.getDocRaw('products', 'prod-31')?.stock, 10);
+
+        // 31b. Verifier times out (AbortError) -> MUST BLOCK with 'integrity-verification-unavailable'
+        verifierMode = 'timeout';
+        let blockedTimeout = '';
+        try {
+          await storeService.updateOrderStatus('DLZ-V31-OUTAGE', 'confirmado', undefined, {
+            verifyTimeoutMs: 60,
+          });
+        } catch (err) {
+          blockedTimeout = (err as { code?: string })?.code || '';
+        }
+        assert.equal(blockedTimeout, 'integrity-verification-unavailable');
+        assert.equal(storeService.getOrderIntegrityCheck('DLZ-V31-OUTAGE')?.reason, 'verification_timeout');
+        assert.equal(emulator.getDocRaw('products', 'prod-31')?.stock, 10);
+
+        // 31c. Verifier returns malformed/omitted verdict -> MUST BLOCK with 'integrity-verification-unavailable'
+        verifierMode = 'malformed';
+        let blockedMalformed = '';
+        try {
+          await storeService.updateOrderStatus('DLZ-V31-OUTAGE', 'confirmado');
+        } catch (err) {
+          blockedMalformed = (err as { code?: string })?.code || '';
+        }
+        assert.equal(blockedMalformed, 'integrity-verification-unavailable');
+        assert.equal(storeService.getOrderIntegrityCheck('DLZ-V31-OUTAGE')?.reason, 'missing_verdict');
+        assert.equal(emulator.getDocRaw('products', 'prod-31')?.stock, 10);
+
+        // 31d. Explicit manual review override DOES allow confirming when verifier is down, stamping audit note
+        const manualApproved = await storeService.updateOrderStatus('DLZ-V31-OUTAGE', 'confirmado', undefined, {
+          allowManualIntegrityOverride: true,
+          manualReviewReason: 'Validado manualmente por caída de verificador',
+        });
+        assert.equal(manualApproved.status, 'confirmado');
+        assert.equal(emulator.getDocRaw('products', 'prod-31')?.stock, 9);
+        assert.ok(String(manualApproved.statusNotes || '').includes('verificación remota inaccesible'));
+
+        // 31e. Subsequent recovery: verifier comes back healthy -> previously unavailable order re-verifies automatically
+        //      (was NOT locked in cache!) and confirms normally WITHOUT manual override!
+        verifierMode = 'healthy';
+        verifyCalls = 0;
+        const recoveredConfirm = await storeService.updateOrderStatus('DLZ-V31-RECOVER', 'confirmado');
+        assert.equal(recoveredConfirm.status, 'confirmado');
+        assert.equal(verifyCalls, 1, 'Debe re-verificar automáticamente tras la indisponibilidad');
+        assert.equal(storeService.getOrderIntegrityCheck('DLZ-V31-RECOVER')?.status, 'verified');
+        assert.equal(emulator.getDocRaw('products', 'prod-31')?.stock, 8);
+
+        // 31f. Commercial data modified AFTER cached 'verified' check -> MUST NEVER reuse stale cached verdict!
+        await storeService.verifyLoadedOrdersIntegrity([
+          storeService.getOrders().find((o) => o.id === 'DLZ-V31-MODIFIED')!,
+        ]);
+        assert.equal(storeService.getOrderIntegrityCheck('DLZ-V31-MODIFIED')?.status, 'verified');
+
+        // Tamper commercial data directly in Firestore AFTER it was verified & cached locally!
+        const rawMod = emulator.getDocRaw('orders', 'DLZ-V31-MODIFIED')!;
+        emulator.seed('orders', 'DLZ-V31-MODIFIED', {
+          ...rawMod,
+          total: 5000, // Modified commercial data!
+        });
+
+        let blockedStaleReuse = '';
+        try {
+          await storeService.updateOrderStatus('DLZ-V31-MODIFIED', 'confirmado');
+        } catch (err) {
+          blockedStaleReuse = (err as { code?: string })?.code || '';
+        }
+        assert.equal(
+          blockedStaleReuse,
+          'integrity-tampered',
+          'Jamás debe reutilizar un resultado verified cacheado si los datos comerciales en Firestore cambiaron'
+        );
+        assert.equal(emulator.getDocRaw('products', 'prod-31')?.stock, 8, 'Stock intacto tras detectar alteración en vivo');
+        assert.equal(storeService.getOrderIntegrityCheck('DLZ-V31-MODIFIED')?.status, 'tampered');
+
+        // 31g. getEffectiveOrderTrustStatus strictly differentiates all 4 states
+        const liveSignedOrder = storeService.getOrders().find((o) => o.id === 'DLZ-V31-RECOVER')!;
+        const legacyOrder = storeService.getOrders().find((o) => o.id === 'DLZ-V31-LEGACY')!;
+        assert.equal(
+          getEffectiveOrderTrustStatus(liveSignedOrder, storeService.getOrderIntegrityCheck('DLZ-V31-RECOVER')),
+          'verified'
+        );
+        assert.equal(
+          getEffectiveOrderTrustStatus(
+            { ...liveSignedOrder, total: 12345 }, // commercial data altered vs cached verdict
+            storeService.getOrderIntegrityCheck('DLZ-V31-RECOVER')
+          ),
+          'verification_unavailable',
+          'getEffectiveOrderTrustStatus no debe reutilizar verdict si el fingerprint comercial difiere'
+        );
+        assert.equal(
+          getEffectiveOrderTrustStatus(
+            storeService.getOrders().find((o) => o.id === 'DLZ-V31-MODIFIED')!,
+            storeService.getOrderIntegrityCheck('DLZ-V31-MODIFIED')
+          ),
+          'tampered'
+        );
+        assert.equal(getEffectiveOrderTrustStatus(legacyOrder), 'pending_manual_review');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 32: ORDER_INTEGRITY_SECRET is strictly exclusive (never falls back to ORDER_BACKUP_WEBHOOK_SECRET)
+  // =========================================================================
+  await test(
+    '32. ORDER_INTEGRITY_SECRET es exclusivo para firmas HMAC de pedidos y completamente independiente de ORDER_BACKUP_WEBHOOK_SECRET',
+    async () => {
+      resetAll();
+      const origFetch = globalThis.fetch;
+      const prevIntegrity = process.env.ORDER_INTEGRITY_SECRET;
+      const prevWebhook = process.env.ORDER_BACKUP_WEBHOOK_SECRET;
+
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/settings/store')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              name: 'projects/p/databases/d/documents/settings/store',
+              fields: { catalogVersion: { integerValue: String(realStaticBackup.version) } },
+            }),
+          } as unknown as Response;
+        }
+        if (url.includes(':commit') || url.includes('/orders?documentId=')) {
+          return { ok: true, status: 200, text: async () => '{}' } as unknown as Response;
+        }
+        throw new Error(`Unexpected URL in Test 32: ${url}`);
+      }) as typeof fetch;
+
+      try {
+        // 32a: ONLY ORDER_BACKUP_WEBHOOK_SECRET set -> MUST NOT sign or verify orders!
+        delete process.env.ORDER_INTEGRITY_SECRET;
+        process.env.ORDER_BACKUP_WEBHOOK_SECRET = 'webhook-only-secret-must-never-sign-orders';
+
+        assert.equal(getOrderIntegritySecret(), '', 'Sin ORDER_INTEGRITY_SECRET no debe usar ORDER_BACKUP_WEBHOOK_SECRET');
+        assert.equal(isOrderIntegritySecretConfigured(), false);
+        assert.equal(signOrderIntegrity(makeOrderDoc('DLZ-EXCL-1') as never), undefined);
+
+        const { res: resNoInt, getStatus: stNoInt, getBody: bodyNoInt } = createMockApiRes();
+        await ordersHandler(
+          {
+            method: 'POST',
+            headers: { 'x-forwarded-for': '198.51.100.210' },
+            body: {
+              orderId: 'DLZ-EXCL-WEBHOOK-ONLY',
+              customer: {
+                fullName: 'Laura Díaz',
+                phone: '3107778899',
+                city: 'Barranquilla',
+                department: 'Atlántico',
+                address: 'Cra 53 #80-10',
+                neighborhood: 'Alto Prado',
+              },
+              items: [{ productId: String(validSimpleProduct.id), quantity: 1 }],
+            },
+          },
+          resNoInt
+        );
+        assert.equal(stNoInt(), 200);
+        const orderWithoutSecret = bodyNoInt().order as Record<string, unknown>;
+        assert.equal(bodyNoInt().verificationStatus, 'pending_manual_review');
+        assert.equal(orderWithoutSecret.integrityTag, undefined);
+
+        // 32b: Set ORDER_INTEGRITY_SECRET independently -> signs with ORDER_INTEGRITY_SECRET only
+        process.env.ORDER_INTEGRITY_SECRET = 'exclusive-order-integrity-secret-2026';
+        assert.equal(getOrderIntegritySecret(), 'exclusive-order-integrity-secret-2026');
+        assert.equal(isOrderIntegritySecretConfigured(), true);
+
+        const sample = makeOrderDoc('DLZ-EXCL-2');
+        const tag = signOrderIntegrity(sample as never);
+        assert.ok(tag && tag.startsWith('v2:'));
+        assert.equal(verifyOrderIntegrity({ ...sample, integrityTag: tag } as never).status, 'verified');
+
+        // Changing ORDER_BACKUP_WEBHOOK_SECRET MUST NOT affect verification of existing signed order!
+        process.env.ORDER_BACKUP_WEBHOOK_SECRET = 'completely-rotated-webhook-secret';
+        assert.equal(verifyOrderIntegrity({ ...sample, integrityTag: tag } as never).status, 'verified');
+      } finally {
+        globalThis.fetch = origFetch;
+        if (prevIntegrity === undefined) delete process.env.ORDER_INTEGRITY_SECRET;
+        else process.env.ORDER_INTEGRITY_SECRET = prevIntegrity;
+        if (prevWebhook === undefined) delete process.env.ORDER_BACKUP_WEBHOOK_SECRET;
+        else process.env.ORDER_BACKUP_WEBHOOK_SECRET = prevWebhook;
+      }
+    }
+  );
+
+  // Print summary
+  const passed = results.filter((r) => r.pass).length;
+  const failed = results.filter((r) => !r.pass);
+  console.log('\n=== DULZARA STORE — VERIFICACIÓN REAL END-TO-END ===');
+  for (const r of results) {
+    console.log(`${r.pass ? '✅' : '❌'} ${r.name}${r.pass ? '' : `\n   → ${r.detail}`}`);
+  }
+  console.log(`\nResultado: ${passed}/${results.length} pruebas reales superadas.`);
+
+  setFirestoreSdkForTesting(null);
+  authService.__setTestAdminUserForTesting(null);
+
+  if (failed.length > 0) {
     process.exit(1);
   }
 }
 
-main().catch((err) => {
-  console.error(err);
+run().catch((err) => {
+  console.error('Error fatal ejecutando la suite de verificación:', err);
   process.exit(1);
 });

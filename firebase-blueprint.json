@@ -92,13 +92,29 @@
         "total": { "type": "number" },
         "status": { "type": "string", "enum": ["pendiente", "confirmado", "preparando", "enviado", "entregado"] },
         "stockDeducted": { "type": "boolean" },
+        "stockDeductionLedger": { "type": "array" },
         "statusNotes": { "type": "string", "maxLength": 1000 },
         "whatsappSent": { "type": "boolean" },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 },
-        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+        "serverUpdatedAt": { "type": "string", "format": "date-time" },
+        "verificationStatus": { "type": "string", "enum": ["server_verified", "backup_verified", "pending_manual_review", "unverified_client_fallback"] },
+        "priceMismatch": { "type": "boolean" },
+        "clientQuotedTotal": { "type": "number" },
+        "integrityTag": { "type": "string", "maxLength": 128 }
       },
       "required": ["id", "customer", "items", "subtotal", "shippingCost", "total", "status", "stockDeducted"]
+    },
+    "OrderDeletion": {
+      "title": "OrderDeletion",
+      "description": "Registro compacto de eliminación de facturas para sincronización incremental multi-dispositivo sin descargar el historial completo.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "deletedAt": { "type": "string", "maxLength": 64 },
+        "serverDeletedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "deletedAt"]
     },
     "Admin": {
       "title": "Admin",
@@ -160,6 +176,10 @@
     "/orders/{orderId}": {
       "schema": "Order",
       "description": "Colección de pedidos creados por clientes y gestionados exclusivamente por administradores."
+    },
+    "/order_deletions/{orderId}": {
+      "schema": "OrderDeletion",
+      "description": "Registro compacto exclusivo de administradores con tombstones de facturas eliminadas para sincronización incremental fiable."
     },
     "/admins/{adminId}": {
       "schema": "Admin",

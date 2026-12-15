@@ -16,17 +16,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fetch and validate public catalog backup
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Update public/catalog-backup.json if valid and changed
+      - name: Update public/catalog-backup.json only from fresh, newer, valid primary catalog
         run: |
           node -e '
           const fs = require("fs");
           const crypto = require("crypto");
           const PRIVATE = new Set(["supplierCost","supplierStatus","supplierName","source","physicalStockBackup"]);
+          const ALLOWED_PRIMARY_SOURCES = new Set(["firestore", "memory-cache"]);
           function cleanRecord(rec) {
             const out = {};
             for (const [k, v] of Object.entries(rec || {})) {
@@ -56,10 +57,29 @@ jobs:
               process.exit(0);
             }
             const data = await res.json();
-            if (!data || !data.ok || !Array.isArray(data.products) || data.products.length === 0) {
+            if (!data || data.ok !== true || !Array.isArray(data.products) || data.products.length === 0) {
               console.log("Skipping backup: invalid or empty catalog response");
               process.exit(0);
             }
+            // NEVER overwrite persistent backup with stale or emergency-fallback data
+            if (data.stale === true) {
+              console.log("Skipping backup: response is marked stale=true");
+              process.exit(0);
+            }
+            const source = typeof data.source === "string" ? data.source.trim().toLowerCase() : "";
+            if (!ALLOWED_PRIMARY_SOURCES.has(source)) {
+              console.log("Skipping backup: non-primary source:", source || "unknown");
+              process.exit(0);
+            }
+            // NEVER fabricate Date.now() to make old data appear newer
+            const incomingVersion = Number(data.version);
+            const incomingGeneratedAt = typeof data.generatedAt === "string" ? data.generatedAt.trim() : "";
+            const incomingGeneratedMs = incomingGeneratedAt ? Date.parse(incomingGeneratedAt) : NaN;
+            if (!Number.isFinite(incomingVersion) || incomingVersion <= 0 || !incomingGeneratedAt || !Number.isFinite(incomingGeneratedMs)) {
+              console.log("Skipping backup: missing authentic version or generatedAt");
+              process.exit(0);
+            }
+
             const products = data.products.map(cleanRecord).filter((p) => p.id && p.name && typeof p.price === "number");
             const brands = (Array.isArray(data.brands) ? data.brands : []).map(cleanRecord);
             const categories = (Array.isArray(data.categories) ? data.categories : []).map(cleanRecord);
@@ -71,13 +91,38 @@ jobs:
             if (fs.existsSync(targetPath)) {
               try { prev = JSON.parse(fs.readFileSync(targetPath, "utf8")); } catch {}
             }
-            if (prev && Array.isArray(prev.products) && prev.products.length >= 20 && products.length < Math.floor(prev.products.length * 0.4)) {
-              console.error("Safety abort: catalog shrank drastically from", prev.products.length, "to", products.length);
-              process.exit(0);
+            if (prev) {
+              if (typeof prev.version === "number" && incomingVersion < prev.version) {
+                console.log("Skipping backup: incoming version", incomingVersion, "is older than current", prev.version);
+                process.exit(0);
+              }
+              const prevGeneratedMs = typeof prev.generatedAt === "string" ? Date.parse(prev.generatedAt) : NaN;
+              if (Number.isFinite(prevGeneratedMs) && incomingGeneratedMs < prevGeneratedMs) {
+                console.log("Skipping backup: incoming generatedAt is older than current backup");
+                process.exit(0);
+              }
+              if (Array.isArray(prev.products) && prev.products.length >= 20 && products.length < Math.floor(prev.products.length * 0.4)) {
+                console.error("Safety abort: catalog shrank drastically from", prev.products.length, "to", products.length);
+                process.exit(0);
+              }
             }
 
             const core = { products, brands, categories, settings };
             const checksum = crypto.createHash("sha256").update(JSON.stringify(core)).digest("hex");
+            if (typeof data.checksum === "string" && /^[a-f0-9]{64}$/i.test(data.checksum.trim())) {
+              const rawCore = {
+                products: data.products,
+                brands: Array.isArray(data.brands) ? data.brands : [],
+                categories: Array.isArray(data.categories) ? data.categories : [],
+                settings: data.settings ?? null,
+              };
+              const rawChecksum = crypto.createHash("sha256").update(JSON.stringify(rawCore)).digest("hex");
+              if (rawChecksum !== data.checksum.trim().toLowerCase() && checksum !== data.checksum.trim().toLowerCase()) {
+                console.error("Safety abort: checksum mismatch");
+                process.exit(0);
+              }
+            }
+
             if (prev && prev.checksum === checksum) {
               console.log("Catalog unchanged (checksum match). No commit needed.");
               process.exit(0);
@@ -85,15 +130,15 @@ jobs:
 
             const backup = {
               schemaVersion: 2,
-              version: Date.now(),
-              generatedAt: new Date().toISOString(),
-              source: "github-actions-sync",
+              version: incomingVersion,
+              generatedAt: incomingGeneratedAt,
+              source: source,
               checksum,
               counts: { products: products.length, brands: brands.length, categories: categories.length },
               ...core,
             };
             fs.writeFileSync(targetPath, JSON.stringify(backup), "utf8");
-            console.log("Updated public/catalog-backup.json with", products.length, "products");
+            console.log("Updated public/catalog-backup.json with", products.length, "products (version", incomingVersion + ")");
           })();
           '
 

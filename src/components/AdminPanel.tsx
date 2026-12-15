@@ -39,6 +39,7 @@ import {
   RefreshCw,
   CloudUpload,
   EyeOff,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   Product,
@@ -73,6 +74,8 @@ import {
   normalizeStoreSettings,
   AdminTabKey,
   OrdersSyncMeta,
+  OrderServerIntegrityCheck,
+  getEffectiveOrderTrustStatus,
 } from '../services/storeService';
 import { AdminUser } from '../services/authService';
 import { BeautyImage } from './BeautyImage';
@@ -207,6 +210,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [orderFulfillmentFilter, setOrderFulfillmentFilter] = useState<'todos' | 'con_proveedor' | 'solo_stock'>('todos');
   const [orderSearchQuery, setOrderSearchQuery] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [orderIntegrityMap, setOrderIntegrityMap] = useState<Record<string, OrderServerIntegrityCheck>>({});
+  const [tamperedOverrideTarget, setTamperedOverrideTarget] = useState<{
+    orderId: string;
+    targetStatus: OrderStatus;
+    reasonKind: 'tampered' | 'verification_unavailable';
+  } | null>(null);
+  const [tamperedOverrideReason, setTamperedOverrideReason] = useState('');
+  const [isSubmittingTamperedOverride, setIsSubmittingTamperedOverride] = useState(false);
+
+  React.useEffect(() => {
+    if (!hasLoadedOrders || orders.length === 0) {
+      setOrderIntegrityMap({});
+      return;
+    }
+    let cancelled = false;
+    void storeService.verifyLoadedOrdersIntegrity(orders).then((results) => {
+      if (!cancelled) {
+        setOrderIntegrityMap(results);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasLoadedOrders, orders]);
 
   // Products filter, provenance organization & batch selection
   const [productSourceFilter, setProductSourceFilter] = useState<'todos' | ProductSource>('todos');
@@ -747,7 +774,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   // Status Change handler
-  const handleStatusChange = async (orderId: string, newStatus: OrderStatus) => {
+  const handleStatusChange = async (
+    orderId: string,
+    newStatus: OrderStatus,
+    overrideOptions?: {
+      allowTamperedOverride?: boolean;
+      allowManualIntegrityOverride?: boolean;
+      manualReviewReason?: string;
+    }
+  ) => {
     try {
       const prevOrder = orders.find((o) => o.id === orderId);
       const prevStatus = prevOrder?.status || 'pendiente';
@@ -758,14 +793,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const willBeDeducted = newStatus !== 'pendiente';
       const summary = prevOrder ? getOrderSourceSummary(prevOrder) : null;
 
-      await storeService.updateOrderStatus(orderId, newStatus);
+      await storeService.updateOrderStatus(orderId, newStatus, undefined, overrideOptions);
+      if (tamperedOverrideTarget?.orderId === orderId) {
+        setTamperedOverrideTarget(null);
+        setTamperedOverrideReason('');
+      }
       onRefreshData();
       if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder({
-          ...selectedOrder,
-          status: newStatus,
-          stockDeducted: willBeDeducted,
-        });
+        const refreshed = storeService.getOrders().find((o) => o.id === orderId);
+        setSelectedOrder(
+          refreshed || {
+            ...selectedOrder,
+            status: newStatus,
+            stockDeducted: willBeDeducted,
+          }
+        );
       }
 
       let stockMsg = '';
@@ -784,6 +826,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
       showFeedback(`Pedido #${orderId} actualizado a estado "${newStatus.toUpperCase()}"${stockMsg}.`);
     } catch (e) {
+      const errCode = (e as { code?: string } | null)?.code;
+      if (
+        errCode === 'integrity-tampered' ||
+        errCode === 'integrity-verification-unavailable'
+      ) {
+        const targetOrder = orders.find((o) => o.id === orderId) || selectedOrder;
+        if (targetOrder && targetOrder.id === orderId) {
+          setSelectedOrder(targetOrder);
+        }
+        setTamperedOverrideTarget({
+          orderId,
+          targetStatus: newStatus,
+          reasonKind:
+            errCode === 'integrity-tampered' ? 'tampered' : 'verification_unavailable',
+        });
+        setTamperedOverrideReason('');
+        setOrderIntegrityMap(storeService.getOrderIntegrityMap());
+      }
       console.error('Error updating status:', e);
       showFeedback(
         e instanceof Error
@@ -1480,12 +1540,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const ordersLoadStatus = ordersSyncMeta?.status ?? (hasLoadedOrders ? 'loaded' : 'idle');
+
   const handleLoadOrdersOnly = async () => {
     if ((!onLoadOrdersOnly && !onSyncTab) || isLoadingOrdersOnly || isSyncingCloud || isFullResyncingOrders) {
       return;
     }
     const now = Date.now();
-    if (hasLoadedOrders && now - lastSyncClickAtRef.current < 3000) {
+    if (hasLoadedOrders && ordersLoadStatus !== 'stale_error' && now - lastSyncClickAtRef.current < 3000) {
       showFeedback('Espera unos segundos antes de volver a consultar facturas.');
       return;
     }
@@ -1498,11 +1560,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         await onSyncTab('pedidos');
       }
       const meta = storeService.getOrdersSyncMeta();
-      if (meta.lastMode === 'incremental') {
+      if (meta.status === 'error' || meta.status === 'stale_error') {
         showFeedback(
-          meta.lastDeltaCount > 0
-            ? `Facturas actualizadas (+${meta.lastDeltaCount} cambios recientes, ${meta.totalLoaded} en total).`
+          meta.errorMessage ||
+            'No se pudieron actualizar las facturas en este momento.'
+        );
+      } else if (meta.lastMode === 'incremental') {
+        const parts: string[] = [];
+        if (meta.lastDeltaCount > 0) parts.push(`+${meta.lastDeltaCount} cambios`);
+        if (meta.lastDeletedCount > 0) parts.push(`-${meta.lastDeletedCount} eliminadas`);
+        showFeedback(
+          parts.length > 0
+            ? `Facturas actualizadas (${parts.join(', ')}, ${meta.totalLoaded} en total).`
             : `Facturas al día (${meta.totalLoaded} cargadas, sin cambios nuevos).`
+        );
+      } else if (meta.truncated) {
+        showFeedback(
+          `Se cargaron ${meta.totalLoaded} facturas, pero el listado superó el límite de páginas por consulta.`
         );
       } else {
         showFeedback(`Historial completo cargado (${meta.totalLoaded} facturas).`);
@@ -1523,7 +1597,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       await onFullResyncOrders();
       const meta = storeService.getOrdersSyncMeta();
-      showFeedback(`Resincronización completa finalizada (${meta.totalLoaded} facturas).`);
+      if (meta.status === 'error' || meta.status === 'stale_error') {
+        showFeedback(
+          meta.errorMessage || 'No se pudo completar la resincronización de facturas.'
+        );
+      } else if (meta.truncated) {
+        showFeedback(
+          `Resincronización parcial (${meta.totalLoaded} facturas cargadas; el historial superó el tope de páginas).`
+        );
+      } else {
+        showFeedback(`Resincronización completa finalizada (${meta.totalLoaded} facturas).`);
+      }
     } catch {
       showFeedback('No se pudo completar la resincronización de facturas.');
     } finally {
@@ -1533,6 +1617,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleHideOrders = () => {
     setSelectedOrder(null);
+    setOrderIntegrityMap({});
     if (onHideOrders) {
       onHideOrders();
     }
@@ -1743,7 +1828,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
             <div className="text-[11px] text-[#382A30]/60 mt-1">
               {hasLoadedOrders
-                ? `${confirmedOrders.length} pedidos confirmados/enviados`
+                ? ordersLoadStatus === 'stale_error'
+                  ? `${confirmedOrders.length} confirmados (última actualización falló)`
+                  : `${confirmedOrders.length} pedidos confirmados/enviados`
+                : ordersLoadStatus === 'error'
+                ? 'Error al consultar facturas'
+                : ordersLoadStatus === 'loading'
+                ? 'Consultando facturas...'
                 : 'Pulsa "Actualizar" para cargar facturas'}
             </div>
           </div>
@@ -1758,7 +1849,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
             <div className="text-[11px] text-[#382A30]/60 mt-1">
               {hasLoadedOrders
-                ? `${orders.length} pedidos registrados en total`
+                ? `${orders.length} pedidos en servidor`
+                : ordersLoadStatus === 'error'
+                ? 'Reintenta en la pestaña Pedidos'
+                : ordersLoadStatus === 'loading'
+                ? 'Cargando historial...'
                 : 'Modo ahorro de lecturas activo'}
             </div>
           </div>
@@ -1958,7 +2053,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 bg-[#FFFDF9] rounded-2xl border border-[#E8BFCB]/50 text-xs">
                 <div className="flex flex-wrap items-center gap-2 text-[#382A30]/75">
                   <span className="font-medium text-[#382A30]">
-                    {orders.length} {orders.length === 1 ? 'factura cargada' : 'facturas cargadas'}
+                    {orders.length} {orders.length === 1 ? 'factura en servidor' : 'facturas en servidor'}
                   </span>
                   {ordersSyncMeta?.lastSyncAt ? (
                     <span className="text-[11px] text-[#382A30]/60">
@@ -1972,6 +2067,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         : 'Historial completo'}
                     </span>
                   ) : null}
+                  {ordersSyncMeta?.truncated && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-semibold">
+                      Listado parcial (límite de páginas)
+                    </span>
+                  )}
+                  {(ordersSyncMeta?.pendingLocalCount ?? 0) > 0 && (
+                    <span
+                      className="text-[10px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-medium"
+                      title="Pedidos guardados localmente en este navegador pendientes de subir al servidor; no se suman a las métricas oficiales"
+                    >
+                      {ordersSyncMeta!.pendingLocalCount} local{ordersSyncMeta!.pendingLocalCount === 1 ? '' : 'es'} pendiente{ordersSyncMeta!.pendingLocalCount === 1 ? '' : 's'} de subir
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -2009,9 +2117,75 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             )}
 
+            {/* Stale-Error Banner: preserve previously loaded invoices while warning about failed refresh */}
+            {hasLoadedOrders && ordersLoadStatus === 'stale_error' && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">Mostrando última carga válida (sin perder datos)</p>
+                    <p className="text-[11px] text-amber-900/90 mt-0.5">
+                      {ordersSyncMeta?.errorMessage ||
+                        'La actualización incremental falló temporalmente. Puedes reintentar en unos segundos.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLoadOrdersOnly}
+                  disabled={isLoadingOrdersOnly || isSyncingCloud}
+                  className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  Reintentar actualización
+                </button>
+              </div>
+            )}
+
             {/* Orders Table */}
             <div className="bg-white rounded-2xl border border-[#E8BFCB]/60 overflow-hidden shadow-xs">
-              {!hasLoadedOrders ? (
+              {!hasLoadedOrders && (ordersLoadStatus === 'loading' || isLoadingOrdersOnly) ? (
+                <div className="p-10 sm:p-12 text-center space-y-3">
+                  <div className="w-12 h-12 mx-auto rounded-full bg-[#F7E5E9]/70 border border-[#E8BFCB] flex items-center justify-center">
+                    <Loader2 className="w-5 h-5 text-[#B9788B] animate-spin" />
+                  </div>
+                  <div className="space-y-1 max-w-md mx-auto">
+                    <h3 className="text-sm font-semibold text-[#382A30]">
+                      Cargando facturas desde Firebase...
+                    </h3>
+                    <p className="text-xs text-[#382A30]/65">
+                      Descargando el historial paginado oficial.
+                    </p>
+                  </div>
+                </div>
+              ) : !hasLoadedOrders && ordersLoadStatus === 'error' ? (
+                <div className="p-10 sm:p-12 text-center space-y-4">
+                  <div className="w-12 h-12 mx-auto rounded-full bg-red-50 border border-red-200 flex items-center justify-center">
+                    <AlertTriangle className="w-5 h-5 text-red-600" />
+                  </div>
+                  <div className="space-y-1 max-w-md mx-auto">
+                    <h3 className="text-sm font-semibold text-[#382A30]">
+                      No se pudieron cargar las facturas
+                    </h3>
+                    <p className="text-xs text-red-700 leading-relaxed">
+                      {ordersSyncMeta?.errorMessage ||
+                        'Ocurrió un error al consultar Firebase. Esto no significa que existan 0 facturas.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleLoadOrdersOnly}
+                    disabled={isLoadingOrdersOnly || isSyncingCloud}
+                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 py-2 rounded-full bg-[#B9788B] hover:bg-[#a66679] text-white text-xs font-semibold transition-colors shadow-xs disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        isLoadingOrdersOnly || isSyncingCloud ? 'animate-spin' : ''
+                      }`}
+                    />
+                    <span>Reintentar carga de facturas</span>
+                  </button>
+                </div>
+              ) : !hasLoadedOrders ? (
                 <div className="p-10 sm:p-12 text-center space-y-4">
                   <div className="w-12 h-12 mx-auto rounded-full bg-[#F7E5E9]/70 border border-[#E8BFCB] flex items-center justify-center">
                     <ShoppingBag className="w-5 h-5 text-[#B9788B]" />
@@ -2042,6 +2216,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </span>
                   </button>
                 </div>
+              ) : orders.length === 0 ? (
+                <div className="p-12 text-center text-xs text-[#382A30]/60 space-y-2">
+                  <p>No hay facturas registradas todavía en el servidor.</p>
+                </div>
               ) : filteredOrders.length === 0 ? (
                 <div className="p-12 text-center text-xs text-[#382A30]/60 space-y-2">
                   <p>No se encontraron pedidos con los filtros seleccionados.</p>
@@ -2065,10 +2243,43 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {filteredOrders.map((order) => {
                         const totalUnits = order.items.reduce((s, it) => s + it.quantity, 0);
                         const summary = getOrderSourceSummary(order);
+                        const trustStatus = getEffectiveOrderTrustStatus(
+                          order,
+                          orderIntegrityMap[order.id] ?? storeService.getOrderIntegrityCheck(order.id)
+                        );
                         return (
                           <tr key={order.id} className="hover:bg-[#FFFDF9]/60 transition-colors">
                             <td className="py-3.5 px-4 font-mono font-semibold text-[#382A30]">
-                              #{order.id}
+                              <span className="block">#{order.id}</span>
+                              <div className="mt-1 flex flex-wrap items-center gap-1 font-sans">
+                                {order.priceMismatch && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                                    <AlertTriangle className="w-2.5 h-2.5 text-amber-600" />
+                                    Precio ajustado · Revisar
+                                  </span>
+                                )}
+                                {trustStatus === 'tampered' ? (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-red-50 text-red-800 border border-red-200">
+                                    <AlertTriangle className="w-2.5 h-2.5 text-red-600" />
+                                    Firma inválida
+                                  </span>
+                                ) : trustStatus === 'verified' ? (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                    <ShieldCheck className="w-2.5 h-2.5 text-emerald-600" />
+                                    Firma válida
+                                  </span>
+                                ) : trustStatus === 'verification_unavailable' ? (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-orange-50 text-orange-900 border border-orange-200">
+                                    <AlertTriangle className="w-2.5 h-2.5 text-orange-600" />
+                                    Verificación inaccesible
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-amber-50 text-amber-900 border border-amber-200">
+                                    <AlertTriangle className="w-2.5 h-2.5 text-amber-600" />
+                                    Sin firma · Revisión manual
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="py-3.5 px-4 text-[#382A30]/70 whitespace-nowrap">
                               {formatDateCO(order.createdAt)}
@@ -3233,7 +3444,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* Selected Order Detailed Drawer / Modal */}
       {selectedOrder && (
         <div className="fixed inset-0 z-50 overflow-hidden bg-black/40 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-          <div className="fixed inset-0" onClick={() => setSelectedOrder(null)} />
+          <div
+            className="fixed inset-0"
+            onClick={() => {
+              setSelectedOrder(null);
+              setTamperedOverrideTarget(null);
+              setTamperedOverrideReason('');
+            }}
+          />
           <div className="relative w-full max-w-xl bg-white rounded-3xl shadow-2xl overflow-hidden border border-[#E8BFCB] z-10 max-h-[90dvh] flex flex-col">
             
             <div className="p-4 sm:p-5 border-b border-[#F7E5E9] bg-[#FFFDF9] flex items-center justify-between gap-3 shrink-0">
@@ -3247,7 +3465,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedOrder(null)}
+                onClick={() => {
+                  setSelectedOrder(null);
+                  setTamperedOverrideTarget(null);
+                  setTamperedOverrideReason('');
+                }}
                 aria-label="Cerrar detalle del pedido"
                 className="p-1.5 text-[#382A30]/50 hover:text-[#382A30] hover:bg-[#F7E5E9] rounded-full cursor-pointer shrink-0"
               >
@@ -3279,6 +3501,172 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </select>
                 </div>
               </div>
+
+              {/* Price Mismatch & Integrity Review Banner */}
+              {(() => {
+                const selectedIntegrityCheck =
+                  orderIntegrityMap[selectedOrder.id] ??
+                  storeService.getOrderIntegrityCheck(selectedOrder.id);
+                const selectedTrustStatus = getEffectiveOrderTrustStatus(
+                  selectedOrder,
+                  selectedIntegrityCheck
+                );
+                const needsWarning =
+                  selectedOrder.priceMismatch ||
+                  selectedTrustStatus !== 'verified' ||
+                  Boolean(selectedOrder.statusNotes);
+
+                if (!needsWarning) {
+                  return (
+                    <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 flex items-center gap-2 text-[11px]">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>
+                        Pedido verificado criptográficamente por el servidor (precios y totales íntegros).
+                      </span>
+                    </div>
+                  );
+                }
+
+                const isTampered = selectedTrustStatus === 'tampered';
+                const isVerificationUnavailable =
+                  selectedTrustStatus === 'verification_unavailable';
+                const requiresExplicitOverride = isTampered || isVerificationUnavailable;
+                return (
+                  <div
+                    className={`p-3.5 rounded-2xl border space-y-1 ${
+                      isTampered
+                        ? 'bg-red-50 border-red-200 text-red-950'
+                        : isVerificationUnavailable
+                        ? 'bg-orange-50 border-orange-200 text-orange-950'
+                        : 'bg-amber-50 border-amber-200 text-amber-950'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-semibold text-xs">
+                      <AlertTriangle
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isTampered
+                            ? 'text-red-600'
+                            : isVerificationUnavailable
+                            ? 'text-orange-600'
+                            : 'text-amber-600'
+                        }`}
+                      />
+                      <span>
+                        {isTampered
+                          ? 'Alerta de integridad: firma inválida — requiere revisión manual estricta'
+                          : isVerificationUnavailable
+                          ? 'Verificación temporalmente inaccesible — requiere revisión manual explícita'
+                          : selectedOrder.priceMismatch
+                          ? 'Discrepancia de precio detectada — revisar antes de confirmar'
+                          : selectedTrustStatus === 'pending_manual_review'
+                          ? 'Firma ausente (pedido legacy o sin firma del servidor) — revisión manual'
+                          : 'Notas de validación del pedido'}
+                      </span>
+                    </div>
+                    {selectedOrder.priceMismatch &&
+                      typeof selectedOrder.clientQuotedTotal === 'number' && (
+                        <p className="text-[11px] opacity-90">
+                          Total estimado en cliente:{' '}
+                          <strong className="tabular-nums">
+                            {formatCOP(selectedOrder.clientQuotedTotal)}
+                          </strong>{' '}
+                          → Total recalculado oficial:{' '}
+                          <strong className="tabular-nums">{formatCOP(selectedOrder.total)}</strong>.
+                        </p>
+                      )}
+                    {selectedTrustStatus !== 'verified' && (
+                      <p className="text-[11px] opacity-90 leading-relaxed">
+                        {isTampered
+                          ? 'El contenido guardado del pedido no coincide con la firma HMAC del servidor. Confirma cada producto, tono, precio y valor de domicilio con la clienta antes de procesar.'
+                          : isVerificationUnavailable
+                          ? 'Este pedido tiene firma HMAC, pero el verificador remoto no respondió o no devolvió un resultado válido. Reintenta más tarde o revisa manualmente precios, cantidades y domicilio antes de confirmar.'
+                          : 'Verifica los precios actuales, el domicilio y la disponibilidad con la clienta antes de confirmar este pedido.'}
+                      </p>
+                    )}
+                    {selectedOrder.statusNotes && (
+                      <p className="text-[11px] opacity-90 leading-relaxed">
+                        {selectedOrder.statusNotes}
+                      </p>
+                    )}
+                    {requiresExplicitOverride && tamperedOverrideTarget?.orderId === selectedOrder.id && (
+                      <div
+                        className={`mt-2.5 pt-2.5 border-t space-y-2 ${
+                          isTampered ? 'border-red-200' : 'border-orange-200'
+                        }`}
+                      >
+                        <p
+                          className={`text-[11px] font-semibold ${
+                            isTampered ? 'text-red-900' : 'text-orange-900'
+                          }`}
+                        >
+                          {isTampered
+                            ? 'Confirmación bloqueada automáticamente por firma de integridad inválida.'
+                            : 'Confirmación bloqueada automáticamente porque la verificación remota de integridad está temporalmente inaccesible.'}{' '}
+                          Si ya verificaste precios, cantidades y domicilio con la clienta, puedes autorizar el cambio a{' '}
+                          <span className="uppercase">{tamperedOverrideTarget.targetStatus}</span>:
+                        </p>
+                        <input
+                          type="text"
+                          value={tamperedOverrideReason}
+                          onChange={(e) => setTamperedOverrideReason(e.target.value)}
+                          placeholder="Nota de revisión manual (opcional, ej. validado por WhatsApp)"
+                          className={`w-full px-3 py-1.5 rounded-xl border bg-white text-[11px] text-[#382A30] focus:outline-none ${
+                            isTampered
+                              ? 'border-red-300 focus:border-red-500'
+                              : 'border-orange-300 focus:border-orange-500'
+                          }`}
+                        />
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTamperedOverrideTarget(null);
+                              setTamperedOverrideReason('');
+                            }}
+                            disabled={isSubmittingTamperedOverride}
+                            className={`px-3 py-1.5 rounded-xl border bg-white text-[11px] font-medium cursor-pointer disabled:opacity-50 ${
+                              isTampered
+                                ? 'border-red-200 text-red-900 hover:bg-red-100/60'
+                                : 'border-orange-200 text-orange-900 hover:bg-orange-100/60'
+                            }`}
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSubmittingTamperedOverride}
+                            onClick={async () => {
+                              if (!tamperedOverrideTarget) return;
+                              setIsSubmittingTamperedOverride(true);
+                              try {
+                                await handleStatusChange(
+                                  tamperedOverrideTarget.orderId,
+                                  tamperedOverrideTarget.targetStatus,
+                                  {
+                                    allowManualIntegrityOverride: true,
+                                    manualReviewReason: tamperedOverrideReason.trim(),
+                                  }
+                                );
+                              } finally {
+                                setIsSubmittingTamperedOverride(false);
+                              }
+                            }}
+                            className={`px-3 py-1.5 rounded-xl text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
+                              isTampered
+                                ? 'bg-red-700 hover:bg-red-800'
+                                : 'bg-orange-700 hover:bg-orange-800'
+                            }`}
+                          >
+                            {isSubmittingTamperedOverride
+                              ? 'Confirmando...'
+                              : 'Confirmar tras revisión manual'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Customer info */}
               <div className="space-y-2">

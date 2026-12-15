@@ -165,7 +165,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'customer', 'items', 'subtotal', 'shippingCost',
-          'total', 'status', 'stockDeducted', 'statusNotes', 'whatsappSent', 'createdAt', 'updatedAt', 'serverUpdatedAt'
+          'total', 'status', 'stockDeducted', 'statusNotes', 'whatsappSent', 'createdAt', 'updatedAt', 'serverUpdatedAt',
+          'verificationStatus', 'priceMismatch', 'clientQuotedTotal', 'integrityTag'
         ]) &&
         data.id == orderId &&
         isValidOrderCustomer(data.customer) &&
@@ -176,10 +177,22 @@ service cloud.firestore {
         data.stockDeducted == false &&
         data.whatsappSent == false &&
         (!('statusNotes' in data) || (data.statusNotes is string && data.statusNotes.size() <= 1000)) &&
+        (!('verificationStatus' in data) || data.verificationStatus in ['server_verified', 'backup_verified', 'pending_manual_review', 'unverified_client_fallback']) &&
+        (!('priceMismatch' in data) || data.priceMismatch is bool) &&
+        (!('clientQuotedTotal' in data) || (data.clientQuotedTotal is number && data.clientQuotedTotal >= 0 && data.clientQuotedTotal <= 1000000000)) &&
+        (!('integrityTag' in data) || (data.integrityTag is string && data.integrityTag.size() <= 128)) &&
         data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
         data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
         (!('serverUpdatedAt' in data) || data.serverUpdatedAt == request.time) &&
         hasValidOrderItemsAndSubtotal(data.items, data.subtotal);
+    }
+
+    function isValidOrderDeletion(data, orderId) {
+      return data.keys().hasAll(['orderId', 'deletedAt']) &&
+        data.keys().hasOnly(['orderId', 'deletedAt', 'serverDeletedAt']) &&
+        data.orderId is string && data.orderId == orderId && isValidId(data.orderId) &&
+        data.deletedAt is string && data.deletedAt.size() >= 1 && data.deletedAt.size() <= 64 &&
+        (!('serverDeletedAt' in data) || data.serverDeletedAt == request.time);
     }
 
     function isValidAdminOrderUpdate(data, orderId) {
@@ -194,9 +207,10 @@ service cloud.firestore {
         data.status in ['pendiente', 'confirmado', 'preparando', 'enviado', 'entregado'] &&
         data.total is number && data.total > 0 && data.total <= 1000000000 &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'stockDeducted', 'statusNotes', 'whatsappSent', 'updatedAt', 'serverUpdatedAt'
+          'status', 'stockDeducted', 'stockDeductionLedger', 'statusNotes', 'whatsappSent', 'updatedAt', 'serverUpdatedAt'
         ]) &&
         (!('stockDeducted' in data) || data.stockDeducted is bool) &&
+        (!('stockDeductionLedger' in data) || (data.stockDeductionLedger is list && data.stockDeductionLedger.size() <= 500)) &&
         (!('whatsappSent' in data) || data.whatsappSent is bool) &&
         (!('statusNotes' in data) || (data.statusNotes is string && data.statusNotes.size() <= 1000)) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
@@ -289,6 +303,14 @@ service cloud.firestore {
       allow get, list: if isAdmin();
       allow create: if isValidId(orderId) && isValidNewOrder(incoming(), orderId);
       allow update: if isAdmin() && isValidId(orderId) && isValidAdminOrderUpdate(incoming(), orderId);
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // 3B. Registro compacto de eliminaciones de facturas (exclusivo administradores)
+    // Permite que la sincronización incremental detecte eliminaciones incluso si se crean nuevos pedidos al mismo tiempo.
+    match /order_deletions/{orderId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(orderId) && isValidOrderDeletion(incoming(), orderId);
       allow delete: if isAdmin() && isValidId(orderId);
     }
 

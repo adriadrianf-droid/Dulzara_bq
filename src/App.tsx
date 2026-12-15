@@ -23,11 +23,12 @@ import {
   ProductInventoryRecord,
   OFFICIAL_CATEGORIES,
 } from './types/store';
-import { storeService } from './services/storeService';
+import { storeService, type SubmitOrderBackgroundResult } from './services/storeService';
 import { authService, AdminUser } from './services/authService';
 import {
   formatCOP,
   createWhatsAppUrl,
+  createSafeWhatsAppOrderLink,
   matchesSearchQuery,
   getCartItemKey,
   getVariantLabel,
@@ -1204,6 +1205,46 @@ export default function App() {
     loadData();
   };
 
+  const handleOrderSyncResult = (orderId: string, syncResult: SubmitOrderBackgroundResult) => {
+    if (!syncResult.priceMismatch || typeof syncResult.serverTotal !== 'number') {
+      return;
+    }
+    setCompletedOrder((current) => {
+      if (!current || current.order.id !== orderId) return current;
+      const clientQuotedTotal = syncResult.clientQuotedTotal ?? current.order.total;
+      const updatedOrder: Order = syncResult.order
+        ? {
+            ...current.order,
+            ...syncResult.order,
+            priceMismatch: true,
+            clientQuotedTotal,
+          }
+        : {
+            ...current.order,
+            subtotal: syncResult.serverSubtotal ?? current.order.subtotal,
+            total: syncResult.serverTotal!,
+            shippingCost: Math.max(
+              0,
+              syncResult.serverTotal! - (syncResult.serverSubtotal ?? current.order.subtotal)
+            ),
+            priceMismatch: true,
+            clientQuotedTotal,
+          };
+      const rebuilt = createSafeWhatsAppOrderLink(settings.whatsappNumber, updatedOrder);
+      return {
+        ...current,
+        order: updatedOrder,
+        whatsappUrl: rebuilt.whatsappUrl,
+        fullMessage: rebuilt.fullMessage,
+        isCompact: rebuilt.isCompact,
+        priceAdjusted: {
+          clientQuotedTotal,
+          serverTotal: updatedOrder.total,
+        },
+      };
+    });
+  };
+
   const handleRestoreCompletedCart = () => {
     if (!completedOrder?.itemsBackup?.length) return;
     setCartItems(completedOrder.itemsBackup);
@@ -2044,6 +2085,7 @@ export default function App() {
             items={cartItems}
             settings={settings}
             onOrderSuccess={handleOrderSuccess}
+            onOrderSyncResult={handleOrderSyncResult}
           />
         </Suspense>
       )}
@@ -2055,6 +2097,7 @@ export default function App() {
             whatsappUrl={completedOrder.whatsappUrl}
             fullMessage={completedOrder.fullMessage}
             isCompact={completedOrder.isCompact}
+            priceAdjusted={completedOrder.priceAdjusted}
             onRestoreCart={
               completedOrder.itemsBackup.length > 0 ? handleRestoreCompletedCart : undefined
             }

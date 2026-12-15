@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { MessageCircle, Copy, Check, ArrowRight, Package, X, Share2, RotateCcw } from 'lucide-react';
+import { MessageCircle, Copy, Check, ArrowRight, Package, X, Share2, RotateCcw, AlertTriangle } from 'lucide-react';
 import { Order } from '../types/store';
 import {
   formatCOP,
@@ -14,6 +14,10 @@ interface OrderConfirmationModalProps {
   whatsappUrl: string;
   fullMessage?: string;
   isCompact?: boolean;
+  priceAdjusted?: {
+    clientQuotedTotal: number;
+    serverTotal: number;
+  };
   onRestoreCart?: () => void;
   onClose: () => void;
 }
@@ -23,6 +27,7 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
   whatsappUrl,
   fullMessage,
   isCompact = false,
+  priceAdjusted,
   onRestoreCart,
   onClose,
 }) => {
@@ -150,7 +155,21 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
 
         {/* Content */}
         <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-5">
-          
+
+          {priceAdjusted && (
+            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 text-xs flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-semibold">Actualizamos tu total con el precio vigente de la tienda</p>
+                <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                  Al validar tu pedido con el catálogo oficial de Dulzara, el total cambió de{' '}
+                  <strong className="tabular-nums">{formatCOP(priceAdjusted.clientQuotedTotal)}</strong> a{' '}
+                  <strong className="tabular-nums">{formatCOP(priceAdjusted.serverTotal)}</strong>. El botón de WhatsApp y el resumen inferior ya reflejan el valor actualizado.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Main Action: Open WhatsApp */}
           <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2.5">
             <div className="flex items-center justify-between">

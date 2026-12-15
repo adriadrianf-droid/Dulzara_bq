@@ -74,6 +74,7 @@ interface FirebaseAuthDeps {
 class AuthService {
   private currentUser: AdminUser | null = null;
   private rawFirebaseUser: User | null = null;
+  private testAdminOverride: AdminUser | null = null;
   private listeners: ((user: AdminUser | null) => void)[] = [];
   private depsPromise: Promise<FirebaseAuthDeps> | null = null;
   private listenerAttached = false;
@@ -84,6 +85,22 @@ class AuthService {
     if (readAdminSessionHint()) {
       void this.ensureAuthListener();
     }
+  }
+
+  /** Test-only hook for automated real-function verification (never invoked in production). */
+  __setTestAdminUserForTesting(user: AdminUser | null): void {
+    this.testAdminOverride = user;
+    this.currentUser = user;
+    this.rawFirebaseUser = user
+      ? ({
+          uid: user.uid,
+          email: user.email,
+          displayName: user.name,
+          emailVerified: true,
+          getIdToken: async () => 'test-admin-id-token',
+        } as unknown as User)
+      : null;
+    this.notifyListeners();
   }
 
   private async loadFirebaseDeps(): Promise<FirebaseAuthDeps> {
@@ -136,19 +153,22 @@ class AuthService {
 
   private notifyListeners() {
     for (const listener of this.listeners) {
-      listener(this.currentUser);
+      listener(this.getCurrentUser());
     }
   }
 
   onAuthChanged(callback: (user: AdminUser | null) => void): () => void {
     this.listeners.push(callback);
-    callback(this.currentUser);
+    callback(this.getCurrentUser());
     return () => {
       this.listeners = this.listeners.filter((l) => l !== callback);
     };
   }
 
   getCurrentUser(): AdminUser | null {
+    if (this.testAdminOverride) {
+      return this.testAdminOverride;
+    }
     if (!this.rawFirebaseUser) {
       return null;
     }
@@ -160,6 +180,7 @@ class AuthService {
   }
 
   async getIdToken(forceRefresh = false): Promise<string | null> {
+    if (this.testAdminOverride) return 'test-admin-id-token';
     if (!this.rawFirebaseUser) return null;
     try {
       return await this.rawFirebaseUser.getIdToken(forceRefresh);

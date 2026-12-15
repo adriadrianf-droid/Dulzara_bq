@@ -2,6 +2,22 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import {
+  PRIVATE_PRODUCT_FIELDS,
+  CatalogBackupEnvelope,
+  sanitizePublicRecord,
+  computeCatalogChecksum,
+  evaluateCatalogBackupCandidate,
+} from './backupValidation';
+
+export {
+  PRIVATE_PRODUCT_FIELDS,
+  sanitizePublicRecord,
+  computeCatalogChecksum,
+  evaluateCatalogBackupCandidate,
+};
+export type { CatalogBackupEnvelope };
+
 export const CANONICAL_ORIGIN = 'https://dulzara.vercel.app';
 export const FIRESTORE_PROJECT_ID = 'turing-valor-007pf';
 export const FIRESTORE_DATABASE_ID =
@@ -13,18 +29,10 @@ export const AUTHORIZED_ADMIN_EMAILS = new Set([
   'dulzara.bq@gmail.com',
 ]);
 
-export const PRIVATE_PRODUCT_FIELDS = new Set([
-  'supplierCost',
-  'supplierStatus',
-  'supplierName',
-  'source',
-  'physicalStockBackup',
-]);
-
-const SENTINEL_CHECK_INTERVAL_MS = 5 * 60 * 1000; // Check 1-RU settings sentinel at most every 5 min
+const SENTINEL_CHECK_INTERVAL_MS = 5 * 60 * 1000; // Check settings sentinel at most every 5 min
 const FULL_REFRESH_CEILING_MS = 4 * 60 * 60 * 1000; // Full safety ceiling every 4 hours
 const PAGE_SIZE = 500;
-const MAX_PAGES = 20; // Supports up to 10,000 docs per collection without silent truncation
+const DEFAULT_MAX_PAGES = 500; // Loop-safety ceiling (250,000 docs); never silently claims partial data is complete
 const BACKUP_PUBLISH_COOLDOWN_MS = 30 * 1000;
 
 export interface FirestoreValue {
@@ -66,27 +74,59 @@ export interface CatalogSnapshotPayload {
   settings: Record<string, unknown> | null;
 }
 
-export interface CatalogBackupEnvelope {
-  schemaVersion: number;
-  version: number;
-  generatedAt: string;
-  source: string;
-  checksum: string;
-  counts: {
-    products: number;
-    brands: number;
-    categories: number;
-  };
-  products: Record<string, unknown>[];
-  brands: Record<string, unknown>[];
-  categories: Record<string, unknown>[];
-  settings: Record<string, unknown> | null;
-}
+const FIRESTORE_QUOTA_BACKOFF_SCHEDULE_MS = [
+  60 * 1000, // 1 min
+  3 * 60 * 1000, // 3 min
+  10 * 60 * 1000, // 10 min
+  15 * 60 * 1000, // 15 min
+];
+const ADMIN_TOKEN_CACHE_TTL_MS = 60 * 1000;
+const ADMIN_TOKEN_CACHE_MAX_ENTRIES = 32;
 
 let cachedCatalog: CatalogSnapshotPayload | null = null;
 let inflightLoad: Promise<CatalogSnapshotPayload | null> | null = null;
 let lastBackupPublishedAt = 0;
 let lastPublishedChecksum = '';
+let firestoreQuotaBlockedUntilMs = 0;
+let firestoreConsecutiveFailures = 0;
+const verifiedAdminTokenCache = new Map<
+  string,
+  { email: string; uid?: string; expiresAt: number }
+>();
+
+function recordFirestoreFailure(status?: number): void {
+  firestoreConsecutiveFailures += 1;
+  const idx =
+    status === 429
+      ? Math.min(firestoreConsecutiveFailures, FIRESTORE_QUOTA_BACKOFF_SCHEDULE_MS.length - 1)
+      : Math.min(
+          firestoreConsecutiveFailures - 1,
+          FIRESTORE_QUOTA_BACKOFF_SCHEDULE_MS.length - 1
+        );
+  const delayMs = FIRESTORE_QUOTA_BACKOFF_SCHEDULE_MS[Math.max(0, idx)];
+  firestoreQuotaBlockedUntilMs = Date.now() + delayMs;
+}
+
+function clearFirestoreFailureState(): void {
+  firestoreConsecutiveFailures = 0;
+  firestoreQuotaBlockedUntilMs = 0;
+}
+
+export function getWarmCatalogSnapshot(): CatalogSnapshotPayload | null {
+  if (!cachedCatalog || cachedCatalog.products.length === 0) return null;
+  if (Date.now() - cachedCatalog.checkedAt >= FULL_REFRESH_CEILING_MS) return null;
+  return cachedCatalog;
+}
+
+export function getFirestoreBackoffStateForTesting(): {
+  blockedUntilMs: number;
+  consecutiveFailures: number;
+} {
+  return {
+    blockedUntilMs: firestoreQuotaBlockedUntilMs,
+    consecutiveFailures: firestoreConsecutiveFailures,
+  };
+}
 
 export function decodeFirestoreValue(val: FirestoreValue | undefined): unknown {
   if (!val) return undefined;
@@ -117,51 +157,6 @@ export function decodeFirestoreValue(val: FirestoreValue | undefined): unknown {
   return undefined;
 }
 
-export function sanitizePublicRecord(
-  record: Record<string, unknown>,
-  options?: { stripPrivate?: boolean; stripBase64?: boolean }
-): Record<string, unknown> {
-  const stripPrivate = options?.stripPrivate ?? true;
-  const stripBase64 = options?.stripBase64 ?? false;
-  const out: Record<string, unknown> = {};
-
-  for (const [key, val] of Object.entries(record)) {
-    if (stripPrivate && PRIVATE_PRODUCT_FIELDS.has(key)) continue;
-    if (stripBase64 && typeof val === 'string' && val.trim().startsWith('data:image/')) {
-      continue;
-    }
-    if (key === 'galleryImages' && Array.isArray(val)) {
-      const cleanGallery = val.filter(
-        (img) =>
-          typeof img === 'string' &&
-          img.trim().length > 0 &&
-          (!stripBase64 || !img.trim().startsWith('data:image/'))
-      );
-      if (cleanGallery.length > 0) out.galleryImages = cleanGallery;
-      continue;
-    }
-    if (key === 'shades' && Array.isArray(val)) {
-      out.shades = val.map((entry) => {
-        if (!entry || typeof entry !== 'object') return entry;
-        const copy = { ...(entry as Record<string, unknown>) };
-        if (
-          stripBase64 &&
-          typeof copy.imageUrl === 'string' &&
-          copy.imageUrl.trim().startsWith('data:image/')
-        ) {
-          delete copy.imageUrl;
-        }
-        return copy;
-      });
-      continue;
-    }
-    if (val !== undefined) {
-      out[key] = val;
-    }
-  }
-  return out;
-}
-
 export function decodeDocument(
   doc: FirestoreDocument,
   stripPrivateFields = false
@@ -182,146 +177,39 @@ export function decodeDocument(
   return out;
 }
 
-export function computeCatalogChecksum(core: {
-  products: Record<string, unknown>[];
-  brands: Record<string, unknown>[];
-  categories: Record<string, unknown>[];
-  settings: Record<string, unknown> | null;
-}): string {
-  return crypto.createHash('sha256').update(JSON.stringify(core)).digest('hex');
-}
-
 export function validateCatalogBackup(
   candidate: unknown,
   previous?: CatalogSnapshotPayload | null,
-  options?: { allowShrink?: boolean }
+  options?: { allowShrink?: boolean; requireFreshPrimary?: boolean }
 ): CatalogBackupEnvelope | null {
-  if (!candidate || typeof candidate !== 'object') return null;
-  const raw = candidate as Record<string, unknown>;
-  if (!Array.isArray(raw.products) || raw.products.length === 0) return null;
-
-  const cleanProducts = raw.products
-    .filter((p): p is Record<string, unknown> => {
-      if (!p || typeof p !== 'object') return false;
-      const item = p as Record<string, unknown>;
-      return (
-        typeof item.id === 'string' &&
-        item.id.trim().length > 0 &&
-        typeof item.name === 'string' &&
-        item.name.trim().length > 0 &&
-        typeof item.price === 'number' &&
-        Number.isFinite(item.price) &&
-        item.price >= 0
-      );
-    })
-    .map((p) => sanitizePublicRecord(p, { stripPrivate: true, stripBase64: true }));
-
-  if (cleanProducts.length === 0) return null;
-
-  const cleanBrands = Array.isArray(raw.brands)
-    ? raw.brands
-        .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
-        .map((b) => sanitizePublicRecord(b, { stripPrivate: true, stripBase64: true }))
-    : [];
-
-  const cleanCategories = Array.isArray(raw.categories)
-    ? raw.categories
-        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
-        .map((c) => sanitizePublicRecord(c, { stripPrivate: true, stripBase64: true }))
-    : [];
-
-  const cleanSettings =
-    raw.settings && typeof raw.settings === 'object'
-      ? sanitizePublicRecord(raw.settings as Record<string, unknown>, {
-          stripPrivate: true,
-          stripBase64: true,
-        })
-      : null;
-
-  const candidateVersion =
-    typeof raw.version === 'number' && Number.isFinite(raw.version) && raw.version > 0
-      ? raw.version
-      : typeof raw.fetchedAt === 'number' && Number.isFinite(raw.fetchedAt)
-      ? raw.fetchedAt
-      : Date.now();
-
-  if (previous) {
-    // Reject older snapshot versions
-    if (candidateVersion < previous.version) return null;
-    // Reject accidental drastic truncation unless explicitly authorized
-    if (
-      !options?.allowShrink &&
-      previous.products.length >= 20 &&
-      cleanProducts.length < Math.floor(previous.products.length * 0.4)
-    ) {
-      return null;
-    }
-  }
-
-  const core = {
-    products: cleanProducts,
-    brands: cleanBrands,
-    categories: cleanCategories,
-    settings: cleanSettings,
-  };
-  const computedChecksum = computeCatalogChecksum(core);
-
-  if (typeof raw.checksum === 'string' && raw.checksum.trim().length > 0) {
-    const providedChecksum = raw.checksum.trim();
-    if (!/^[a-f0-9]{64}$/i.test(providedChecksum)) {
-      return null;
-    }
-    // If envelope carried an unmodified raw payload with checksum, verify when structures match
-    const rawCore = {
-      products: raw.products,
-      brands: Array.isArray(raw.brands) ? raw.brands : [],
-      categories: Array.isArray(raw.categories) ? raw.categories : [],
-      settings: raw.settings ?? null,
-    };
-    const rawChecksum = crypto
-      .createHash('sha256')
-      .update(JSON.stringify(rawCore))
-      .digest('hex');
-    if (
-      rawChecksum.toLowerCase() !== providedChecksum.toLowerCase() &&
-      computedChecksum.toLowerCase() !== providedChecksum.toLowerCase()
-    ) {
-      return null;
-    }
-  }
-
-  return {
-    schemaVersion: 2,
-    version: candidateVersion,
-    generatedAt:
-      typeof raw.generatedAt === 'string' && raw.generatedAt.trim()
-        ? raw.generatedAt
-        : new Date(candidateVersion).toISOString(),
-    source: typeof raw.source === 'string' ? raw.source : 'validated-backup',
-    checksum: computedChecksum,
-    counts: {
-      products: cleanProducts.length,
-      brands: cleanBrands.length,
-      categories: cleanCategories.length,
-    },
-    ...core,
-  };
+  const evaluation = evaluateCatalogBackupCandidate(candidate, previous, options);
+  return evaluation.accepted && evaluation.envelope ? evaluation.envelope : null;
 }
 
 /**
  * Paginated Firestore REST :runQuery reader using __name__ cursor pagination.
- * Supports 1,000, 5,000+ documents per collection without silent 500-doc truncation.
+ * Paginates until exhaustion with loop/cursor protection and explicit `complete` / `truncated`
+ * flags so partial downloads are NEVER silently presented as complete.
  */
 export async function fetchAllCollectionDocs(
   collectionName: string,
   options?: { pageSize?: number; maxPages?: number; fieldPaths?: string[]; timeoutMs?: number }
-): Promise<{ docs: FirestoreDocument[]; ok: boolean; status?: number }> {
+): Promise<{
+  docs: FirestoreDocument[];
+  ok: boolean;
+  complete: boolean;
+  truncated: boolean;
+  status?: number;
+}> {
   const pageSize = Math.min(Math.max(1, options?.pageSize ?? PAGE_SIZE), 500);
-  const maxPages = Math.min(Math.max(1, options?.maxPages ?? MAX_PAGES), 30);
+  const maxPages = Math.max(1, options?.maxPages ?? DEFAULT_MAX_PAGES);
   const timeoutMs = options?.timeoutMs ?? 8000;
 
   const allDocs: FirestoreDocument[] = [];
+  const seenNames = new Set<string>();
   let lastDocName: string | null = null;
+  let reachedEnd = false;
+  let cursorStalled = false;
 
   for (let page = 0; page < maxPages; page++) {
     let pageDocs: FirestoreDocument[] | null = null;
@@ -363,7 +251,7 @@ export async function fetchAllCollectionDocs(
             await new Promise((r) => setTimeout(r, 250));
             continue;
           }
-          return { docs: [], ok: false, status: res.status };
+          return { docs: [], ok: false, complete: false, truncated: false, status: res.status };
         }
 
         const rows = (await res.json()) as FirestoreRunQueryRow[];
@@ -383,33 +271,44 @@ export async function fetchAllCollectionDocs(
           await new Promise((r) => setTimeout(r, 250));
           continue;
         }
-        return { docs: [], ok: false, status: lastStatus || 0 };
+        return { docs: [], ok: false, complete: false, truncated: false, status: lastStatus || 0 };
       }
     }
 
     if (!pageDocs) {
-      return { docs: [], ok: false, status: lastStatus };
+      return { docs: [], ok: false, complete: false, truncated: false, status: lastStatus };
     }
 
-    allDocs.push(...pageDocs);
+    for (const d of pageDocs) {
+      if (d.name) {
+        if (seenNames.has(d.name)) continue;
+        seenNames.add(d.name);
+      }
+      allDocs.push(d);
+    }
 
     if (pageDocs.length < pageSize) {
+      reachedEnd = true;
       break;
     }
 
     const tail = pageDocs[pageDocs.length - 1];
     if (!tail?.name || tail.name === lastDocName) {
+      cursorStalled = true;
       break;
     }
     lastDocName = tail.name;
   }
 
-  return { docs: allDocs, ok: true, status: 200 };
+  const complete = reachedEnd && !cursorStalled;
+  const truncated = !complete;
+  return { docs: allDocs, ok: true, complete, truncated, status: 200 };
 }
 
 export async function fetchStoreSettingsWithMeta(): Promise<{
   doc: Record<string, unknown> | null;
   versionStamp: string;
+  catalogVersionMs: number;
   ok: boolean;
   status?: number;
 }> {
@@ -421,24 +320,33 @@ export async function fetchStoreSettingsWithMeta(): Promise<{
     });
     clearTimeout(timer);
     if (res.status === 404) {
-      return { doc: null, versionStamp: 'empty', ok: true, status: 404 };
+      return { doc: null, versionStamp: 'empty', catalogVersionMs: 0, ok: true, status: 404 };
     }
     if (!res.ok) {
-      return { doc: null, versionStamp: '', ok: false, status: res.status };
+      return { doc: null, versionStamp: '', catalogVersionMs: 0, ok: false, status: res.status };
     }
     const raw = (await res.json()) as FirestoreDocument;
     const decoded = decodeDocument(raw, false);
     const catalogUpdatedAt =
       typeof decoded.catalogUpdatedAt === 'string' ? decoded.catalogUpdatedAt : '';
-    const catalogVersion =
-      typeof decoded.catalogVersion === 'number' || typeof decoded.catalogVersion === 'string'
-        ? String(decoded.catalogVersion)
-        : '';
-    const versionStamp = `${raw.updateTime || ''}|${catalogUpdatedAt}|${catalogVersion}`;
-    return { doc: decoded, versionStamp, ok: true, status: 200 };
+    const catalogVersionNum =
+      typeof decoded.catalogVersion === 'number' && Number.isFinite(decoded.catalogVersion)
+        ? decoded.catalogVersion
+        : typeof decoded.catalogVersion === 'string' && Number.isFinite(Number(decoded.catalogVersion))
+        ? Number(decoded.catalogVersion)
+        : 0;
+    const catalogUpdatedMs = catalogUpdatedAt ? Date.parse(catalogUpdatedAt) : NaN;
+    const updateTimeMs = raw.updateTime ? Date.parse(raw.updateTime) : NaN;
+    const catalogVersionMs = Math.max(
+      Number.isFinite(catalogVersionNum) ? catalogVersionNum : 0,
+      Number.isFinite(catalogUpdatedMs) ? catalogUpdatedMs : 0,
+      Number.isFinite(updateTimeMs) ? updateTimeMs : 0
+    );
+    const versionStamp = `${raw.updateTime || ''}|${catalogUpdatedAt}|${catalogVersionNum || ''}`;
+    return { doc: decoded, versionStamp, catalogVersionMs, ok: true, status: 200 };
   } catch {
     clearTimeout(timer);
-    return { doc: null, versionStamp: '', ok: false, status: 0 };
+    return { doc: null, versionStamp: '', catalogVersionMs: 0, ok: false, status: 0 };
   }
 }
 
@@ -622,11 +530,18 @@ export async function publishPersistentCatalogBackup(
   payload: CatalogSnapshotPayload,
   options?: { force?: boolean }
 ): Promise<{ published: boolean; targets: string[]; skippedReason?: string }> {
-  const envelope = buildBackupEnvelope(payload);
-  const validated = validateCatalogBackup(envelope, null);
-  if (!validated) {
-    return { published: false, targets: [], skippedReason: 'invalid_payload' };
+  // Never publish stale or emergency-backup snapshots over the persistent backup
+  const evalResult = evaluateCatalogBackupCandidate(payload, null, {
+    requireFreshPrimary: true,
+  });
+  if (!evalResult.accepted || !evalResult.envelope) {
+    return {
+      published: false,
+      targets: [],
+      skippedReason: evalResult.reason || 'invalid_payload',
+    };
   }
+  const validated = evalResult.envelope;
 
   const now = Date.now();
   if (
@@ -729,17 +644,22 @@ export async function publishPersistentCatalogBackup(
 
 /**
  * Loads the authoritative public catalog with:
- * 1. In-memory warm cache reuse (<5 min = 0 Firestore RU).
- * 2. 1-RU settings sentinel check between 5 min and 4 hours (if unchanged = 0 product reads!).
- * 3. Full paginated Firestore refresh when admin edits changed the sentinel or >4h elapsed.
- * 4. Automatic fallback to last valid RAM cache -> external/static backup if Firestore fails or hits quota.
+ * 1. In-memory warm cache reuse (<5 min = 0 Firestore reads).
+ * 2. Settings sentinel check between 5 min and 4 hours (if unchanged = 0 product reads!).
+ * 3. Optional `preferSharedBackupOnColdStart` (used by /api/orders): on a cold container, checks
+ *    the validated persistent backup + 1 lightweight `settings/store` read; if the backup is
+ *    already up to date, reuses it with 0 product/brand/category collection scans!
+ * 4. Full paginated Firestore refresh when admin edits changed the sentinel or >4h elapsed.
+ * 5. Automatic fallback to last valid RAM cache -> external/static backup if Firestore fails or hits quota.
  */
 export async function loadServerCatalog(options?: {
   forceRefresh?: boolean;
   allowShrink?: boolean;
+  preferSharedBackupOnColdStart?: boolean;
 }): Promise<CatalogSnapshotPayload | null> {
   const now = Date.now();
   const forceRefresh = Boolean(options?.forceRefresh);
+  const preferSharedBackupOnColdStart = Boolean(options?.preferSharedBackupOnColdStart);
 
   if (
     !forceRefresh &&
@@ -747,7 +667,33 @@ export async function loadServerCatalog(options?: {
     !cachedCatalog.stale &&
     now - cachedCatalog.checkedAt < SENTINEL_CHECK_INTERVAL_MS
   ) {
-    return { ...cachedCatalog, source: 'memory-cache' };
+    // Preserve emergency backup source label so downstream sync jobs never mistake it for live Firestore
+    const effectiveSource =
+      cachedCatalog.source === 'firestore' || cachedCatalog.source === 'memory-cache'
+        ? 'memory-cache'
+        : cachedCatalog.source;
+    return { ...cachedCatalog, source: effectiveSource };
+  }
+
+  // Progressive quota/outage circuit breaker: while Firestore is in backoff after HTTP 429 or
+  // repeated failures, serve cached or persistent backup immediately with 0 Firestore HTTP calls.
+  if (!forceRefresh && now < firestoreQuotaBlockedUntilMs) {
+    if (cachedCatalog && cachedCatalog.products.length > 0) {
+      return {
+        ...cachedCatalog,
+        stale: true,
+        source:
+          cachedCatalog.source === 'static-backup' || cachedCatalog.source === 'external-backup'
+            ? cachedCatalog.source
+            : 'memory-cache',
+      };
+    }
+    const backup = await loadStaticOrExternalBackup(null);
+    if (backup) {
+      cachedCatalog = backup;
+      return backup;
+    }
+    return null;
   }
 
   if (inflightLoad && !forceRefresh) {
@@ -757,8 +703,11 @@ export async function loadServerCatalog(options?: {
   let currentRun: Promise<CatalogSnapshotPayload | null> | null = null;
   currentRun = (async (): Promise<CatalogSnapshotPayload | null> => {
     try {
-      // 1-RU sentinel optimization: when warm cache is <4h old and not forced, check ONLY settings/store (1 RU!)
+      // Lightweight settings sentinel check (1 single document read)
       const settingsCheck = await fetchStoreSettingsWithMeta();
+      if (!settingsCheck.ok) {
+        recordFirestoreFailure(settingsCheck.status);
+      }
 
       if (
         !forceRefresh &&
@@ -769,12 +718,56 @@ export async function loadServerCatalog(options?: {
         settingsCheck.versionStamp === cachedCatalog.settingsVersion &&
         now - cachedCatalog.fetchedAt < FULL_REFRESH_CEILING_MS
       ) {
+        clearFirestoreFailureState();
+        const effectiveSource =
+          cachedCatalog.source === 'firestore' || cachedCatalog.source === 'memory-cache'
+            ? 'memory-cache'
+            : cachedCatalog.source;
         cachedCatalog = {
           ...cachedCatalog,
           checkedAt: Date.now(),
           settings: settingsCheck.doc ?? cachedCatalog.settings,
         };
-        return { ...cachedCatalog, source: 'memory-cache' };
+        return { ...cachedCatalog, source: effectiveSource };
+      }
+
+      // Cold-start optimization (used by /api/orders so cold containers don't scan the full
+      // products/brands/categories collections when the validated static/external backup is current).
+      if (preferSharedBackupOnColdStart && !forceRefresh && !cachedCatalog) {
+        const backup = await loadStaticOrExternalBackup(null);
+        if (backup) {
+          const backupSettingsVersion =
+            backup.settings && typeof backup.settings.catalogVersion === 'number'
+              ? backup.settings.catalogVersion
+              : 0;
+          const backupGeneratedMs = Date.parse(backup.generatedAt) || 0;
+          const backupVersionMs = Math.max(
+            backup.version || 0,
+            backupGeneratedMs,
+            backupSettingsVersion
+          );
+
+          if (!settingsCheck.ok) {
+            // Firestore unavailable/quota exhausted: serve validated backup immediately (0 scans)
+            cachedCatalog = backup;
+            return backup;
+          }
+
+          if (settingsCheck.catalogVersionMs <= backupVersionMs) {
+            clearFirestoreFailureState();
+            const hydrated: CatalogSnapshotPayload = {
+              ...backup,
+              checkedAt: Date.now(),
+              settingsVersion: settingsCheck.versionStamp,
+              settings: settingsCheck.doc ?? backup.settings,
+              // Not stale because settings/store confirmed no newer catalog version exists,
+              // yet keep source = 'static-backup'/'external-backup' for full transparency!
+              stale: false,
+            };
+            cachedCatalog = hydrated;
+            return hydrated;
+          }
+        }
       }
 
       // If settings check succeeded (or we need full refresh), fetch all collections paginated
@@ -785,7 +778,14 @@ export async function loadServerCatalog(options?: {
           fetchAllCollectionDocs('categories'),
         ]);
 
-        if (productsRes.ok && brandsRes.ok && categoriesRes.ok) {
+        if (
+          productsRes.ok &&
+          productsRes.complete &&
+          brandsRes.ok &&
+          brandsRes.complete &&
+          categoriesRes.ok &&
+          categoriesRes.complete
+        ) {
           const decodedProducts = productsRes.docs.map((d) =>
             sanitizePublicRecord(decodeDocument(d, true), {
               stripPrivate: true,
@@ -802,12 +802,13 @@ export async function loadServerCatalog(options?: {
             ? settingsCheck.doc
             : cachedCatalog?.settings ?? null;
 
-          // Integrity guard: never overwrite valid catalog with an empty response
+          const refreshedNow = Date.now();
           const candidateEnvelope = validateCatalogBackup(
             {
               schemaVersion: 2,
-              version: Date.now(),
-              generatedAt: new Date().toISOString(),
+              version: Math.max(refreshedNow, settingsCheck.catalogVersionMs || 0),
+              generatedAt: new Date(refreshedNow).toISOString(),
+              source: 'firestore',
               products: decodedProducts,
               brands: decodedBrands,
               categories: decodedCategories,
@@ -818,7 +819,7 @@ export async function loadServerCatalog(options?: {
           );
 
           if (candidateEnvelope) {
-            const refreshedNow = Date.now();
+            clearFirestoreFailureState();
             const nextCatalog: CatalogSnapshotPayload = {
               schemaVersion: 2,
               version: candidateEnvelope.version,
@@ -837,15 +838,28 @@ export async function loadServerCatalog(options?: {
             cachedCatalog = nextCatalog;
             return nextCatalog;
           }
+        } else {
+          const failedStatus =
+            !productsRes.ok
+              ? productsRes.status
+              : !brandsRes.ok
+              ? brandsRes.status
+              : !categoriesRes.ok
+              ? categoriesRes.status
+              : 0;
+          recordFirestoreFailure(failedStatus);
         }
       }
 
-      // Fallback 1: Preserve last known valid in-memory snapshot
+      // Fallback 1: Preserve last known valid in-memory snapshot (explicitly marked stale)
       if (cachedCatalog && cachedCatalog.products.length > 0) {
         return {
           ...cachedCatalog,
           stale: true,
-          source: 'memory-cache',
+          source:
+            cachedCatalog.source === 'static-backup' || cachedCatalog.source === 'external-backup'
+              ? cachedCatalog.source
+              : 'memory-cache',
         };
       }
 
@@ -877,6 +891,8 @@ export function getCachedCatalogForTesting(): CatalogSnapshotPayload | null {
 export function resetServerCatalogCacheForTesting(): void {
   cachedCatalog = null;
   inflightLoad = null;
+  clearFirestoreFailureState();
+  verifiedAdminTokenCache.clear();
 }
 
 /**
@@ -892,6 +908,16 @@ export async function verifyAdminFirebaseToken(
   const idToken = authHeader.slice(7).trim();
   if (!idToken || idToken.length > 8192) {
     return { ok: false, reason: 'invalid_token_format' };
+  }
+
+  const tokenHash = crypto.createHash('sha256').update(idToken).digest('hex');
+  const now = Date.now();
+  const cachedAuth = verifiedAdminTokenCache.get(tokenHash);
+  if (cachedAuth && now < cachedAuth.expiresAt) {
+    return { ok: true, email: cachedAuth.email, uid: cachedAuth.uid };
+  }
+  if (cachedAuth) {
+    verifiedAdminTokenCache.delete(tokenHash);
   }
 
   let webApiKey = String(process.env.FIREBASE_WEB_API_KEY || '').trim();
@@ -937,6 +963,15 @@ export async function verifyAdminFirebaseToken(
     if (!AUTHORIZED_ADMIN_EMAILS.has(lowerEmail)) {
       return { ok: false, reason: 'not_authorized_admin' };
     }
+    if (verifiedAdminTokenCache.size >= ADMIN_TOKEN_CACHE_MAX_ENTRIES) {
+      const oldestKey = verifiedAdminTokenCache.keys().next().value;
+      if (oldestKey) verifiedAdminTokenCache.delete(oldestKey);
+    }
+    verifiedAdminTokenCache.set(tokenHash, {
+      email: lowerEmail,
+      uid: user.localId,
+      expiresAt: Date.now() + ADMIN_TOKEN_CACHE_TTL_MS,
+    });
     return { ok: true, email: lowerEmail, uid: user.localId };
   } catch {
     clearTimeout(timer);
