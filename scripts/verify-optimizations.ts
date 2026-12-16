@@ -674,10 +674,23 @@ async function run() {
   } = await import('../api/orders');
   const {
     default: verifyOrdersHandler,
+    resetVerifyOrdersStateForTesting,
   } = await import('../api/verify-orders');
+  const {
+    default: revalidateHandler,
+    resetCatalogRevalidateStateForTesting,
+  } = await import('../api/catalog-revalidate');
   const {
     default: catalogHandler,
   } = await import('../api/catalog');
+  const {
+    default: sitemapHandler,
+    resetSitemapCacheForTesting,
+  } = await import('../api/sitemap');
+  const {
+    default: seoPageHandler,
+    resetSeoCacheForTesting,
+  } = await import('../api/seo-page');
   const realFirestoreSdk = await import('firebase/firestore');
 
   const emulator = new InMemoryFirestoreEmulator();
@@ -704,13 +717,13 @@ async function run() {
     settings: Record<string, unknown>;
   };
 
-  // Pick a real available product (no required shades) from public/catalog-backup.json for read-only API tests
+  // Pick a real available product (no required shades, stock >= 2) from public/catalog-backup.json for read-only API tests
   const validSimpleProduct =
     realStaticBackup.products.find((p) => {
       const shades = Array.isArray(p.shades) ? p.shades : [];
       const available =
         p.catalogAvailability === 'available' ||
-        (typeof p.stock === 'number' && p.stock > 0);
+        (typeof p.stock === 'number' && p.stock >= 2);
       return available && shades.length === 0 && typeof p.price === 'number' && p.price > 0;
     }) || realStaticBackup.products[0];
 
@@ -738,6 +751,10 @@ async function run() {
     authService.__setTestAdminUserForTesting(adminUser);
     resetServerCatalogCacheForTesting();
     resetOrderIntakeStateForTesting();
+    resetVerifyOrdersStateForTesting();
+    resetCatalogRevalidateStateForTesting();
+    resetSitemapCacheForTesting();
+    resetSeoCacheForTesting();
     delete process.env.ORDER_BACKUP_WEBHOOK_URL;
     delete process.env.ORDER_BACKUP_WEBHOOK_SECRET;
     delete process.env.ORDER_INTEGRITY_SECRET;
@@ -1499,6 +1516,7 @@ async function run() {
           return {
             ok: true,
             status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
             json: async () => realStaticBackup,
           } as unknown as Response;
         }
@@ -3975,6 +3993,472 @@ async function run() {
         globalThis.fetch = origFetch;
         server.close();
         fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 34: Zero direct Firestore SDK reads in public traffic across ALL fallback tiers & hosts
+  // =========================================================================
+  await test(
+    '34. Tráfico público ejecuta 0 lecturas directas al SDK de Firestore en todos los niveles de respaldo y entornos',
+    async () => {
+      resetAll();
+      authService.__setTestAdminUserForTesting(null);
+      const origFetch = globalThis.fetch;
+      const origHost = mockWindow.location.hostname;
+
+      try {
+        // 34a: Production host with /api/catalog 503 + /catalog-backup.json 503 -> lazy snapshot fallback, 0 SDK reads
+        mockWindow.location.hostname = 'dulzara.vercel.app';
+        globalThis.fetch = (async () =>
+          ({
+            ok: false,
+            status: 503,
+            json: async () => ({ ok: false }),
+          }) as unknown as Response) as typeof fetch;
+
+        await storeService.syncPublicCatalog({ forceNetwork: true });
+        assert.equal(emulator.totalReads(), 0, 'Producción sin API ni backup JSON debe hacer 0 lecturas directas Firestore');
+        assert.ok(storeService.getProducts().length > 0, 'Debe hidratar catálogo desde snapshot local de emergencia');
+
+        // 34b: Even on localhost/preview host when /api/catalog returns 404 -> STILL 0 direct Firestore SDK reads
+        mockLocalStorage.clear();
+        storeService.__resetForTesting();
+        emulator.resetCounters();
+        mockWindow.location.hostname = 'localhost';
+        globalThis.fetch = (async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url === '/api/catalog') {
+            return { ok: false, status: 404, json: async () => ({}) } as unknown as Response;
+          }
+          if (url === '/catalog-backup.json') {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers({ 'content-type': 'application/json' }),
+              json: async () => realStaticBackup,
+            } as unknown as Response;
+          }
+          throw new Error(`Unexpected URL in Test 34b: ${url}`);
+        }) as typeof fetch;
+
+        await storeService.syncPublicCatalog({ forceNetwork: true });
+        assert.equal(emulator.totalReads(), 0, 'Incluso en localhost público debe hacer 0 lecturas directas Firestore');
+        assert.equal(storeService.getProducts().length, realStaticBackup.products.length);
+      } finally {
+        mockWindow.location.hostname = origHost;
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 35: Exact Cache-Control headers across all 6 API endpoints (fresh vs stale vs no-store)
+  // =========================================================================
+  await test(
+    '35. Encabezados Cache-Control exactos en los 6 endpoints API (fresh vs stale en /api/catalog, CDN en SEO/sitemap y no-store en sensibles)',
+    async () => {
+      resetAll();
+      const origFetch = globalThis.fetch;
+
+      try {
+        // 35a: /api/catalog fresh -> balanced 3-min s-maxage
+        globalThis.fetch = (async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.includes('/settings/store')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                name: 'projects/p/databases/d/documents/settings/store',
+                fields: { catalogVersion: { integerValue: String(realStaticBackup.version) } },
+              }),
+            } as unknown as Response;
+          }
+          throw new Error(`Unexpected URL in Test 35a: ${url}`);
+        }) as typeof fetch;
+
+        const catFresh = createMockApiRes();
+        await catalogHandler({ method: 'GET', headers: {} }, catFresh.res);
+        assert.equal(catFresh.getStatus(), 200);
+        assert.equal(catFresh.getBody().stale, false);
+        assert.equal(
+          catFresh.getHeaders()['cache-control'],
+          'public, max-age=60, s-maxage=180, stale-while-revalidate=600, stale-if-error=86400'
+        );
+
+        // 35b: /api/catalog stale (Firestore 429) -> short 45s s-maxage for fast recovery
+        resetServerCatalogCacheForTesting();
+        globalThis.fetch = (async () =>
+          ({
+            ok: false,
+            status: 429,
+            text: async () => 'RESOURCE_EXHAUSTED',
+            json: async () => ({ error: { code: 429 } }),
+          }) as unknown as Response) as typeof fetch;
+
+        const catStale = createMockApiRes();
+        await catalogHandler({ method: 'GET', headers: {} }, catStale.res);
+        assert.equal(catStale.getStatus(), 200);
+        assert.equal(catStale.getBody().stale, true);
+        assert.equal(
+          catStale.getHeaders()['cache-control'],
+          'public, max-age=15, s-maxage=45, stale-while-revalidate=120, stale-if-error=86400'
+        );
+
+        // 35c: /api/sitemap & /api/seo-page cacheable CDN headers
+        const sitemapRes = createMockApiRes();
+        await sitemapHandler({ method: 'GET', url: '/sitemap.xml' }, sitemapRes.res);
+        assert.equal(sitemapRes.getStatus(), 200);
+        assert.equal(
+          sitemapRes.getHeaders()['cache-control'],
+          'public, max-age=300, s-maxage=21600, stale-while-revalidate=86400, stale-if-error=86400'
+        );
+
+        const seoRes = createMockApiRes();
+        await seoPageHandler({ method: 'GET', url: '/api/seo-page?path=/' }, seoRes.res);
+        assert.equal(seoRes.getStatus(), 200);
+        assert.equal(
+          seoRes.getHeaders()['cache-control'],
+          'public, max-age=300, s-maxage=21600, stale-while-revalidate=86400, stale-if-error=86400'
+        );
+
+        // 35d: Sensitive endpoints strictly enforce Cache-Control: no-store, max-age=0
+        const ordRes = createMockApiRes();
+        await ordersHandler({ method: 'GET', headers: {} }, ordRes.res);
+        assert.equal(ordRes.getHeaders()['cache-control'], 'no-store, max-age=0');
+
+        const verRes = createMockApiRes();
+        await verifyOrdersHandler({ method: 'GET', headers: {} }, verRes.res);
+        assert.equal(verRes.getHeaders()['cache-control'], 'no-store, max-age=0');
+
+        const revRes = createMockApiRes();
+        await revalidateHandler({ method: 'GET', headers: {} }, revRes.res);
+        assert.equal(revRes.getHeaders()['cache-control'], 'no-store, max-age=0');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 36: Anti-bot protections reject before Firestore / IdentityToolkit while keeping HMAC v2 & WhatsApp intact
+  // =========================================================================
+  await test(
+    '36. Protección anti-bots en /api/orders, /api/verify-orders y /api/catalog-revalidate bloquea antes de Firestore/Auth sin afectar HMAC v2 ni WhatsApp',
+    async () => {
+      resetAll();
+      process.env.ORDER_INTEGRITY_SECRET = 'dulzara-antibot-test-secret-2026';
+      const origFetch = globalThis.fetch;
+      let externalFetchCalls = 0;
+
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        externalFetchCalls += 1;
+        const url = String(input);
+        if (url.includes('/settings/store')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              name: 'projects/p/databases/d/documents/settings/store',
+              fields: { catalogVersion: { integerValue: String(realStaticBackup.version) } },
+            }),
+          } as unknown as Response;
+        }
+        if (url.includes(':commit') || url.includes('/orders?documentId=')) {
+          return { ok: true, status: 200, text: async () => '{}' } as unknown as Response;
+        }
+        throw new Error(`Unexpected external fetch during anti-bot rejection: ${url}`);
+      }) as typeof fetch;
+
+      try {
+        const baseCustomer = {
+          fullName: 'Valeria Mendoza',
+          phone: '3105556677',
+          department: 'Atlántico',
+          city: 'Barranquilla',
+          address: 'Cra 51B #84-20',
+          neighborhood: 'Alto Prado',
+        };
+        const prodId = String(validSimpleProduct.id);
+
+        // 36a: /api/orders rejects non-JSON Content-Type with 415 (0 external calls)
+        const r415 = createMockApiRes();
+        await ordersHandler(
+          {
+            method: 'POST',
+            headers: { 'content-type': 'text/plain', 'x-forwarded-for': '203.0.113.10' },
+            body: JSON.stringify({ orderId: 'DLZ-BOT-415', customer: baseCustomer, items: [{ productId: prodId, quantity: 1 }] }),
+          },
+          r415.res
+        );
+        assert.equal(r415.getStatus(), 415);
+        assert.equal(externalFetchCalls, 0);
+
+        // 36b: /api/orders rejects honeypot with 400 (0 external calls)
+        const rHp = createMockApiRes();
+        await ordersHandler(
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.11' },
+            body: { orderId: 'DLZ-BOT-HP', honeypot: 'http://spam.bot', customer: baseCustomer, items: [{ productId: prodId, quantity: 1 }] },
+          },
+          rHp.res
+        );
+        assert.equal(rHp.getStatus(), 400);
+        assert.equal(externalFetchCalls, 0);
+
+        // 36c: /api/orders rejects abusive per-item quantity (>50) with 400 BEFORE touching Firestore
+        const rQty = createMockApiRes();
+        await ordersHandler(
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.12' },
+            body: { orderId: 'DLZ-BOT-QTY', customer: baseCustomer, items: [{ productId: prodId, quantity: 99 }] },
+          },
+          rQty.res
+        );
+        assert.equal(rQty.getStatus(), 400);
+        assert.equal(externalFetchCalls, 0);
+
+        // 36d: /api/orders rejects oversized payload (>256 KiB) with 413 (0 external calls)
+        const r413 = createMockApiRes();
+        await ordersHandler(
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.13' },
+            body: JSON.stringify({
+              orderId: 'DLZ-BOT-413',
+              customer: { ...baseCustomer, notes: 'x'.repeat(270 * 1024) },
+              items: [{ productId: prodId, quantity: 1 }],
+            }),
+          },
+          r413.res
+        );
+        assert.equal(r413.getStatus(), 413);
+        assert.equal(externalFetchCalls, 0);
+
+        // 36e: /api/verify-orders & /api/catalog-revalidate reject non-JSON (415) and missing Bearer (401) with 0 IdentityToolkit calls
+        const v415 = createMockApiRes();
+        await verifyOrdersHandler(
+          { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-for': '203.0.113.20' }, body: 'orders=[]' },
+          v415.res
+        );
+        assert.equal(v415.getStatus(), 415);
+
+        const v401 = createMockApiRes();
+        await verifyOrdersHandler(
+          { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.20' }, body: { orders: [] } },
+          v401.res
+        );
+        assert.equal(v401.getStatus(), 401);
+
+        const rev415 = createMockApiRes();
+        await revalidateHandler(
+          { method: 'POST', headers: { 'content-type': 'text/plain', 'x-forwarded-for': '203.0.113.21' }, body: '{}' },
+          rev415.res
+        );
+        assert.equal(rev415.getStatus(), 415);
+
+        const rev401 = createMockApiRes();
+        await revalidateHandler(
+          { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.21' }, body: {} },
+          rev401.res
+        );
+        assert.equal(rev401.getStatus(), 401);
+
+        // Trigger rate limit on /api/catalog-revalidate (20/min) -> 21st gets 429 + Retry-After, 0 IdentityToolkit calls
+        for (let i = 0; i < 19; i++) {
+          const tmp = createMockApiRes();
+          await revalidateHandler(
+            { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.21' }, body: {} },
+            tmp.res
+          );
+        }
+        const rev429 = createMockApiRes();
+        await revalidateHandler(
+          { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.21' }, body: {} },
+          rev429.res
+        );
+        assert.equal(rev429.getStatus(), 429);
+        assert.ok(Number(rev429.getHeaders()['retry-after']) >= 5);
+        assert.equal(externalFetchCalls, 0, 'Todos los rechazos anti-bot deben ejecutarse con 0 llamadas a Firestore/IdentityToolkit');
+
+        // 36f: Legitimate shopper order STILL signs with HMAC v2: cleanly, AND 3rd burst request within 15s returns 429
+        const ok1 = createMockApiRes();
+        await ordersHandler(
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.30' },
+            body: { orderId: 'DLZ-OK-BURST-1', customer: baseCustomer, items: [{ productId: prodId, quantity: 1 }] },
+          },
+          ok1.res
+        );
+        assert.equal(ok1.getStatus(), 200);
+        const signedOrder = ok1.getBody().order as Record<string, unknown>;
+        assert.ok(String(signedOrder.integrityTag || '').startsWith('v2:'), 'Pedido legítimo debe mantener firma HMAC v2:');
+        assert.equal(verifyOrderIntegrity(signedOrder as never).status, 'verified');
+
+        const ok2 = createMockApiRes();
+        await ordersHandler(
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.30' },
+            body: { orderId: 'DLZ-OK-BURST-2', customer: baseCustomer, items: [{ productId: prodId, quantity: 2 }] },
+          },
+          ok2.res
+        );
+        assert.equal(ok2.getStatus(), 200);
+
+        const burst429 = createMockApiRes();
+        await ordersHandler(
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.30' },
+            body: { orderId: 'DLZ-OK-BURST-3', customer: baseCustomer, items: [{ productId: prodId, quantity: 1 }] },
+          },
+          burst429.res
+        );
+        assert.equal(burst429.getStatus(), 429);
+        assert.ok(Number(burst429.getHeaders()['retry-after']) >= 10);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 37: Public /api/catalog strips Base64 images and private inventory fields
+  // =========================================================================
+  await test(
+    '37. /api/catalog público elimina imágenes Base64 y campos privados de inventario (supplierCost, supplierStatus, source, etc.)',
+    async () => {
+      resetAll();
+      const origFetch = globalThis.fetch;
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/settings/store')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              name: 'projects/p/databases/d/documents/settings/store',
+              fields: {
+                catalogVersion: { integerValue: String(Date.now() + 50000) },
+                heroImageUrl: { stringValue: 'data:image/png;base64,HERO_LEAK_PAYLOAD' },
+                brandName: { stringValue: 'DULZARA' },
+              },
+            }),
+          } as unknown as Response;
+        }
+        if (url.includes(':runQuery')) {
+          const body = JSON.parse(String(init?.body || '{}')) as {
+            structuredQuery?: { from?: Array<{ collectionId?: string }> };
+          };
+          const col = body.structuredQuery?.from?.[0]?.collectionId;
+          if (col === 'products') {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => [
+                {
+                  document: {
+                    name: 'projects/p/databases/d/documents/products/prod-hyg-1',
+                    fields: {
+                      id: { stringValue: 'prod-hyg-1' },
+                      name: { stringValue: 'Gloss Higiene' },
+                      price: { integerValue: '28000' },
+                      stock: { integerValue: '5' },
+                      imageUrl: { stringValue: 'data:image/jpeg;base64,HUGE_BASE64_STRING' },
+                      supplierCost: { integerValue: '12000' },
+                      supplierStatus: { stringValue: 'proveedor_principal' },
+                      supplierName: { stringValue: 'Distribuidora Privada' },
+                      source: { stringValue: 'nuestro_stock' },
+                      physicalStockBackup: { integerValue: '5' },
+                    },
+                  },
+                },
+              ],
+            } as unknown as Response;
+          }
+          return { ok: true, status: 200, json: async () => [] } as unknown as Response;
+        }
+        throw new Error(`Unexpected URL in Test 37: ${url}`);
+      }) as typeof fetch;
+
+      try {
+        const res = createMockApiRes();
+        await catalogHandler({ method: 'GET', headers: {} }, res.res);
+        assert.equal(res.getStatus(), 200);
+        const body = res.getBody();
+        const products = body.products as Array<Record<string, unknown>>;
+        const settings = body.settings as Record<string, unknown>;
+        assert.equal(products.length, 1);
+        const p = products[0];
+        assert.equal(p.imageUrl, undefined, 'Base64 en producto debe ser omitido del payload público');
+        assert.equal(p.supplierCost, undefined, 'supplierCost nunca debe exponerse en /api/catalog');
+        assert.equal(p.supplierStatus, undefined, 'supplierStatus nunca debe exponerse en /api/catalog');
+        assert.equal(p.supplierName, undefined, 'supplierName nunca debe exponerse en /api/catalog');
+        assert.equal(p.source, undefined, 'source nunca debe exponerse en /api/catalog');
+        assert.equal(p.physicalStockBackup, undefined, 'physicalStockBackup nunca debe exponerse en /api/catalog');
+        assert.equal(settings.heroImageUrl, undefined, 'Base64 en settings debe ser omitido del payload público');
+        assert.equal(JSON.stringify(body).includes('data:image/'), false, 'Ningún data:image/ Base64 debe viajar en /api/catalog');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 38: WebP visual asset integrity & zero broken /assets/aistudio/ references
+  // =========================================================================
+  await test(
+    '38. Integridad de imágenes WebP en public/assets/aistudio/: 0 enlaces rotos, 0 originales pesados residuales y reducción >80%',
+    async () => {
+      const assetsDir = path.join(process.cwd(), 'public', 'assets', 'aistudio');
+      const filesInDir = fs.readdirSync(assetsDir);
+      assert.ok(filesInDir.length > 0, 'public/assets/aistudio/ debe contener los assets optimizados');
+      for (const f of filesInDir) {
+        assert.ok(f.endsWith('.webp'), `Solo deben permanecer assets optimizados .webp en public/assets/aistudio/, encontrado: ${f}`);
+      }
+
+      const totalBytes = filesInDir.reduce(
+        (sum, f) => sum + fs.statSync(path.join(assetsDir, f)).size,
+        0
+      );
+      assert.ok(
+        totalBytes < 150 * 1024,
+        `El peso total de public/assets/aistudio/ debe ser < 150 KB (actual: ${totalBytes} B)`
+      );
+
+      // Scan all source files in src/ & index.html for /assets/aistudio/ references
+      const referenced = new Set<string>();
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(full);
+          else if (/\.(ts|tsx|js|jsx|html|css|json)$/.test(entry.name)) {
+            const text = fs.readFileSync(full, 'utf8');
+            const matches = text.match(/\/assets\/aistudio\/[a-zA-Z0-9._-]+/g);
+            if (matches) {
+              for (const m of matches) referenced.add(m);
+            }
+          }
+        }
+      };
+      walk(path.join(process.cwd(), 'src'));
+      const htmlText = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
+      for (const m of htmlText.match(/\/assets\/aistudio\/[a-zA-Z0-9._-]+/g) || []) {
+        referenced.add(m);
+      }
+
+      assert.ok(referenced.size >= 3, `Se esperaban al menos 3 referencias activas a /assets/aistudio/, encontradas: ${referenced.size}`);
+      for (const refPath of referenced) {
+        assert.ok(refPath.endsWith('.webp'), `Todas las referencias deben apuntar a .webp: ${refPath}`);
+        const diskPath = path.join(process.cwd(), 'public', refPath.replace(/^\//, ''));
+        assert.ok(fs.existsSync(diskPath), `Referencia rota detectada: ${refPath} no existe en disco`);
       }
     }
   );

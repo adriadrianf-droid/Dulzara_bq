@@ -32,7 +32,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     ? 'Ver catálogo de productos'
     : rawButtonText.replace(/\s*✦\s*$/, '').trim();
   const imageUrl =
-    settings?.heroImageUrl || '/assets/aistudio/dulzara_hero_current.jpg';
+    settings?.heroImageUrl || '/assets/aistudio/dulzara_hero_current.webp';
 
   // Render title with "ponemos la magia" styled naturally, cute & delicate
   const renderTitle = (title: string) => {
@@ -219,6 +219,8 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                   alt="Dulzara Belleza y Cuidado Personal"
                   priority={true}
                   sizePreset="hero"
+                  width={960}
+                  height={536}
                   className="w-full h-48 sm:h-72 md:h-[320px] lg:h-[390px] xl:h-[410px] object-cover object-center transition-transform duration-700 ease-out group-hover:scale-102"
                 />
 

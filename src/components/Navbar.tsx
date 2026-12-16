@@ -383,7 +383,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             <div className="w-8 h-8 sm:w-10 sm:h-10 md:w-9.5 md:h-9.5 lg:w-11 lg:h-11 rounded-full flex items-center justify-center overflow-hidden shrink-0 relative">
               <img
-                src="/assets/aistudio/dulzara_logo_transparent.png"
+                src="/assets/aistudio/dulzara_logo_transparent.webp"
                 alt="Logo Dulzara"
                 width={44}
                 height={44}

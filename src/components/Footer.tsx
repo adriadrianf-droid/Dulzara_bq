@@ -60,7 +60,7 @@ export const Footer: React.FC<FooterProps> = ({
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center shrink-0">
                 <img
-                  src="/assets/aistudio/dulzara_destello_transparent.png"
+                  src="/assets/aistudio/dulzara_destello_transparent.webp"
                   alt="Dulzara Destello"
                   width={40}
                   height={40}

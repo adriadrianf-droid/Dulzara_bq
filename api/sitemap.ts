@@ -127,6 +127,11 @@ let inflightSitemapFetch: Promise<{
   canCache: boolean;
 }> | null = null;
 
+export function resetSitemapCacheForTesting(): void {
+  cachedSitemapData = null;
+  inflightSitemapFetch = null;
+}
+
 interface SitemapPlainSnapshot {
   brands: Array<Record<string, unknown>>;
   categories: Array<Record<string, unknown>>;
@@ -312,9 +317,16 @@ interface SitemapEntry {
 }
 
 export default async function handler(
-  _req: ApiRequestLike,
+  req: ApiRequestLike,
   res: ApiResponseLike
 ) {
+  if (req?.method && req.method !== 'GET' && req.method !== 'HEAD') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.status(405).send(JSON.stringify({ ok: false, error: 'Method not allowed' }));
+    return;
+  }
+
   const today = new Date().toISOString().slice(0, 10);
 
   const { brandDocs, categoryDocs, productDocs, canCache } =
@@ -535,8 +547,10 @@ export default async function handler(
   res.setHeader(
     'Cache-Control',
     canCache
-      ? 'public, s-maxage=21600, stale-while-revalidate=86400, stale-if-error=86400'
-      : 'no-store'
+      ? 'public, max-age=300, s-maxage=21600, stale-while-revalidate=86400, stale-if-error=86400'
+      : productDocs.length > 0
+      ? 'public, max-age=30, s-maxage=60, stale-while-revalidate=120, stale-if-error=86400'
+      : 'no-store, max-age=0'
   );
   res.status(200).send(xmlLines.join('\n'));
 }

@@ -736,7 +736,7 @@ export async function loadServerCatalog(options?: {
             ? 'memory-cache'
             : cachedCatalog.source;
         const nextSettings = settingsCheck.doc
-          ? sanitizePublicRecord(settingsCheck.doc, { stripPrivate: true, stripBase64: false })
+          ? sanitizePublicRecord(settingsCheck.doc, { stripPrivate: true, stripBase64: true })
           : cachedCatalog.settings;
         const refreshedChecksum = computeCatalogChecksum(
           normalizeCatalogBackupCore({
@@ -780,7 +780,7 @@ export async function loadServerCatalog(options?: {
           if (settingsCheck.catalogVersionMs <= backupVersionMs) {
             clearFirestoreFailureState();
             const mergedSettings = settingsCheck.doc
-              ? sanitizePublicRecord(settingsCheck.doc, { stripPrivate: true, stripBase64: false })
+              ? sanitizePublicRecord(settingsCheck.doc, { stripPrivate: true, stripBase64: true })
               : backup.settings;
             const hydratedChecksum = computeCatalogChecksum(
               normalizeCatalogBackupCore({
@@ -825,18 +825,24 @@ export async function loadServerCatalog(options?: {
           const decodedProducts = productsRes.docs.map((d) =>
             sanitizePublicRecord(decodeDocument(d, true), {
               stripPrivate: true,
-              stripBase64: false,
+              stripBase64: true,
             })
           );
           const decodedBrands = brandsRes.docs.map((d) =>
-            sanitizePublicRecord(decodeDocument(d, false), { stripPrivate: true })
+            sanitizePublicRecord(decodeDocument(d, false), {
+              stripPrivate: true,
+              stripBase64: true,
+            })
           );
           const decodedCategories = categoriesRes.docs.map((d) =>
-            sanitizePublicRecord(decodeDocument(d, false), { stripPrivate: true })
+            sanitizePublicRecord(decodeDocument(d, false), {
+              stripPrivate: true,
+              stripBase64: true,
+            })
           );
           const decodedSettings = settingsCheck.ok
             ? settingsCheck.doc
-              ? sanitizePublicRecord(settingsCheck.doc, { stripPrivate: true, stripBase64: false })
+              ? sanitizePublicRecord(settingsCheck.doc, { stripPrivate: true, stripBase64: true })
               : null
             : cachedCatalog?.settings ?? null;
 

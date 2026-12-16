@@ -9,6 +9,7 @@ interface ApiRequestLike {
   method?: string;
   headers?: Record<string, string | string[] | undefined>;
   body?: unknown;
+  socket?: { remoteAddress?: string };
 }
 
 interface ApiResponseLike {
@@ -27,8 +28,53 @@ function getHeader(
   return val || '';
 }
 
+function getClientIp(req: ApiRequestLike): string {
+  const fwd = getHeader(req.headers, 'x-forwarded-for');
+  if (fwd) {
+    const first = fwd.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  const realIp = getHeader(req.headers, 'x-real-ip');
+  if (realIp) return realIp.trim();
+  return req.socket?.remoteAddress || 'unknown';
+}
+
 const REVALIDATE_MIN_INTERVAL_MS = 10 * 1000;
+const MAX_REVALIDATE_BODY_BYTES = 16 * 1024; // 16 KiB cap for lightweight admin trigger payload
+const REVALIDATE_RATE_WINDOW_MS = 60 * 1000;
+const MAX_REVALIDATE_REQUESTS_PER_WINDOW = 20;
+const revalidateIpWindowMap = new Map<string, number[]>();
 let lastRevalidateAt = 0;
+
+function checkRevalidateRateLimit(ip: string): { allowed: boolean; retryAfterSec?: number } {
+  const now = Date.now();
+  const timestamps = (revalidateIpWindowMap.get(ip) || []).filter(
+    (ts) => now - ts < REVALIDATE_RATE_WINDOW_MS
+  );
+  if (timestamps.length >= MAX_REVALIDATE_REQUESTS_PER_WINDOW) {
+    revalidateIpWindowMap.set(ip, timestamps);
+    const oldest = timestamps[0] || now;
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(5, Math.ceil((REVALIDATE_RATE_WINDOW_MS - (now - oldest)) / 1000)),
+    };
+  }
+  timestamps.push(now);
+  revalidateIpWindowMap.set(ip, timestamps);
+  if (revalidateIpWindowMap.size > 2000) {
+    for (const [key, list] of revalidateIpWindowMap.entries()) {
+      const fresh = list.filter((ts) => now - ts < REVALIDATE_RATE_WINDOW_MS);
+      if (fresh.length === 0) revalidateIpWindowMap.delete(key);
+      else revalidateIpWindowMap.set(key, fresh);
+    }
+  }
+  return { allowed: true };
+}
+
+export function resetCatalogRevalidateStateForTesting(): void {
+  revalidateIpWindowMap.clear();
+  lastRevalidateAt = 0;
+}
 
 export default async function handler(req: ApiRequestLike, res: ApiResponseLike) {
   const origin = resolveAllowedCorsOrigin(getHeader(req.headers, 'origin'));
@@ -38,7 +84,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
   }
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
 
   if (req.method === 'OPTIONS') {
     res.status(204).send('');
@@ -52,24 +98,59 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     return;
   }
 
-  const authCheck = await verifyAdminFirebaseToken(getHeader(req.headers, 'authorization'));
+  // Strict Content-Type validation before auth/Firestore
+  const contentType = getHeader(req.headers, 'content-type').toLowerCase();
+  if (
+    (contentType && !contentType.includes('application/json')) ||
+    (!contentType && typeof req.body === 'string' && req.body.trim().length > 0)
+  ) {
+    res.status(415).send(JSON.stringify({ ok: false, error: 'Unsupported Media Type' }));
+    return;
+  }
+
+  // Per-IP rate limit before calling IdentityToolkit or Firestore
+  const rateCheck = checkRevalidateRateLimit(getClientIp(req));
+  if (!rateCheck.allowed) {
+    res.setHeader('Retry-After', String(rateCheck.retryAfterSec || 30));
+    res.status(429).send(JSON.stringify({ ok: false, error: 'Too many requests' }));
+    return;
+  }
+
+  // Reject unauthenticated requests locally before touching IdentityToolkit
+  const authHeader = getHeader(req.headers, 'authorization').trim();
+  if (!authHeader || !/^Bearer\s+\S+$/i.test(authHeader)) {
+    res.status(401).send(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+    return;
+  }
+
+  // Body size limit check before parsing/auth
+  let bodyObj: Record<string, unknown> = {};
+  try {
+    if (typeof req.body === 'string') {
+      if (Buffer.byteLength(req.body, 'utf8') > MAX_REVALIDATE_BODY_BYTES) {
+        res.status(413).send(JSON.stringify({ ok: false, error: 'Payload too large' }));
+        return;
+      }
+      bodyObj = req.body.trim() ? (JSON.parse(req.body) as Record<string, unknown>) : {};
+    } else if (req.body && typeof req.body === 'object') {
+      if (Buffer.byteLength(JSON.stringify(req.body), 'utf8') > MAX_REVALIDATE_BODY_BYTES) {
+        res.status(413).send(JSON.stringify({ ok: false, error: 'Payload too large' }));
+        return;
+      }
+      bodyObj = req.body as Record<string, unknown>;
+    }
+  } catch {
+    res.status(400).send(JSON.stringify({ ok: false, error: 'Malformed JSON body' }));
+    return;
+  }
+
+  const authCheck = await verifyAdminFirebaseToken(authHeader);
   if (!authCheck.ok) {
     res.status(401).send(JSON.stringify({ ok: false, error: 'Unauthorized' }));
     return;
   }
 
   const now = Date.now();
-  const bodyObj =
-    typeof req.body === 'string'
-      ? (() => {
-          try {
-            return JSON.parse(req.body) as Record<string, unknown>;
-          } catch {
-            return {};
-          }
-        })()
-      : (req.body as Record<string, unknown> | undefined) || {};
-
   const allowShrink = Boolean(bodyObj.allowShrink);
   const forceBackup = Boolean(bodyObj.forceBackup);
 

@@ -12,6 +12,8 @@ interface BeautyImageProps {
   category?: string;
   priority?: boolean;
   sizePreset?: CloudinaryImagePreset;
+  width?: number;
+  height?: number;
 }
 
 export const BeautyImage: React.FC<BeautyImageProps> = React.memo(({
@@ -21,6 +23,8 @@ export const BeautyImage: React.FC<BeautyImageProps> = React.memo(({
   category,
   priority = false,
   sizePreset = 'card',
+  width,
+  height,
 }) => {
   const [hasError, setHasError] = useState(false);
 
@@ -86,6 +90,8 @@ export const BeautyImage: React.FC<BeautyImageProps> = React.memo(({
           srcSet={responsive.srcSet}
           sizes={responsive.sizes}
           alt={alt}
+          width={width}
+          height={height}
           referrerPolicy="no-referrer"
           loading={priority ? 'eager' : 'lazy'}
           decoding={priority ? 'sync' : 'async'}

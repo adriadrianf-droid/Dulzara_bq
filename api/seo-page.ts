@@ -52,6 +52,7 @@ const CATEGORY_SEO_FALLBACK: Record<
 };
 
 interface ApiRequestLike {
+  method?: string;
   url?: string;
   query?: Record<string, string | string[] | undefined>;
 }
@@ -241,6 +242,11 @@ let inflightSeoFetch: Promise<{
   productsOk: boolean;
   canCache: boolean;
 }> | null = null;
+
+export function resetSeoCacheForTesting(): void {
+  cachedSeoSnapshot = null;
+  inflightSeoFetch = null;
+}
 
 function mapPlainBrands(rawBrands: Array<Record<string, unknown>>): BrandRecord[] {
   return rawBrands
@@ -796,6 +802,13 @@ export default async function handler(
   req: ApiRequestLike,
   res: ApiResponseLike
 ) {
+  if (req?.method && req.method !== 'GET' && req.method !== 'HEAD') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.status(405).send(JSON.stringify({ ok: false, error: 'Method not allowed' }));
+    return;
+  }
+
   const { path: cleanPath, hasFilterQuery } = extractRequestInfo(req);
   const parts = cleanPath.split('/').filter(Boolean);
 
@@ -808,8 +821,8 @@ export default async function handler(
     canCache,
   } = await getSeoData();
   const seoCacheControl = canCache
-    ? 'public, s-maxage=21600, stale-while-revalidate=86400, stale-if-error=86400'
-    : 'no-store';
+    ? 'public, max-age=300, s-maxage=21600, stale-while-revalidate=86400, stale-if-error=86400'
+    : 'no-store, max-age=0';
   const availableProducts = products.filter(isProductAvailable);
   const brandsById = new Map(brands.map((b) => [b.id, b]));
 

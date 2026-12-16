@@ -1746,8 +1746,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="flex items-center gap-2">
               <div className="w-8 h-8 rounded-full flex items-center justify-center overflow-hidden shrink-0">
                 <img
-                  src="/assets/aistudio/dulzara_logo_transparent.png"
+                  src="/assets/aistudio/dulzara_logo_transparent.webp"
                   alt="Dulzara Logo"
+                  width={32}
+                  height={32}
+                  decoding="async"
                   className="w-full h-full object-contain pointer-events-none mix-blend-multiply"
                 />
               </div>

@@ -162,7 +162,7 @@ export const DEFAULT_HERO_SETTINGS = {
   heroSubtitle: 'Maquillaje y cuidado personal elegido con amor para resaltar lo linda que eres. Arma tu bolsita a tu ritmo y pide fácil por WhatsApp.',
   heroBadgeText: '',
   heroButtonText: 'Explorar Catálogo ✦',
-  heroImageUrl: '/assets/aistudio/dulzara_hero_current.jpg',
+  heroImageUrl: '/assets/aistudio/dulzara_hero_current.webp',
 };
 
 export const DEFAULT_SETTINGS: StoreSettings = {
@@ -564,27 +564,16 @@ interface CatalogApiResponse {
 }
 
 function isExplicitDevEnvironment(): boolean {
-  try {
-    const metaEnv = (import.meta as unknown as { env?: { DEV?: boolean; MODE?: string } })?.env;
-    if (metaEnv?.DEV === true || metaEnv?.MODE === 'development') {
-      if (typeof window === 'undefined') return true;
-      const host = window.location?.hostname || '';
-      if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '') {
-        return true;
-      }
-      // Preview containers running Vite dev server (never production dulzara.vercel.app)
-      if (!host.endsWith('dulzara.vercel.app')) {
-        return true;
-      }
-    }
-  } catch {
-    // Ignored in non-Vite runtimes (e.g. tsx CLI tests)
-  }
   if (typeof window !== 'undefined') {
     const host = window.location?.hostname || '';
-    return host === 'localhost' || host === '127.0.0.1';
+    return host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0';
   }
-  return false;
+  try {
+    const metaEnv = (import.meta as unknown as { env?: { DEV?: boolean; MODE?: string } })?.env;
+    return metaEnv?.DEV === true || metaEnv?.MODE === 'development';
+  } catch {
+    return false;
+  }
 }
 
 function extractMillisFromTimestampLike(value: unknown): number {
@@ -1378,7 +1367,7 @@ export class StoreService {
       return;
     }
 
-    // 1. Prefer CDN-cached /api/catalog (0 Firestore Read Units per visitor)
+    // 1. Prefer CDN-cached /api/catalog (0 direct Firestore SDK reads per visitor)
     const cdnStatus = await this.fetchCatalogFromCdnApi();
     if (cdnStatus === 'loaded') return;
 
@@ -1387,78 +1376,9 @@ export class StoreService {
     const backupLoaded = await this.fetchStaticCatalogBackup();
     if (backupLoaded) return;
 
-    // STRICT PRODUCTION GUARD: Never fall back to direct browser Firestore SDK in production
-    // (even on 404/HTML/network errors), preventing public thundering herds against Firestore.
-    if (!isExplicitDevEnvironment() || cdnStatus === 'unavailable') {
-      await this.loadLazyCatalogSnapshotFallback();
-      return;
-    }
-
-    // 3. Explicit DEV-ONLY bounded paginated Firestore SDK fallback (localhost / Vite dev)
-    const PUBLIC_SDK_TTL_MS = 60 * 60 * 1000;
-    if (
-      this.isLocalCatalogFresh(PUBLIC_SDK_TTL_MS) &&
-      this.cachedProducts.length > 0 &&
-      this.cachedBrands.length > 0
-    ) {
-      this.hasLoadedBrands = true;
-      this.notifyBrandListeners();
-      return;
-    }
-
-    if (this.isFallbackCooldownActive()) {
-      await this.loadLazyCatalogSnapshotFallback();
-      return;
-    }
-    this.markFallbackAttempted();
-
-    if (this.lastAdminSyncAt > 0) return;
-
-    try {
-      const [productsRes, brandsRes, categoriesRes, settingsRes] = await Promise.allSettled([
-        this.fetchAllCollectionPaginated<Product>('products'),
-        this.fetchAllCollectionPaginated<Brand>('brands'),
-        this.fetchAllCollectionPaginated<CategoryItem>('categories'),
-        this.getDocServerFirst('settings', 'store'),
-      ]);
-
-      let anySuccess = false;
-
-      if (productsRes.status === 'fulfilled' && productsRes.value.length > 0) {
-        this.applyProductsList(productsRes.value);
-        anySuccess = true;
-      }
-
-      if (brandsRes.status === 'fulfilled') {
-        this.applyBrandsList(brandsRes.value);
-        anySuccess = true;
-      } else {
-        this.hasLoadedBrands = true;
-        this.notifyBrandListeners();
-      }
-
-      if (categoriesRes.status === 'fulfilled') {
-        this.applyCategoriesList(categoriesRes.value);
-        anySuccess = true;
-      } else {
-        this.notifyCategoryListeners();
-      }
-
-      if (settingsRes.status === 'fulfilled' && settingsRes.value.exists()) {
-        this.applySettingsDoc(settingsRes.value.data() as Partial<StoreSettings>);
-        anySuccess = true;
-      }
-
-      if (anySuccess) {
-        this.markCatalogSyncedNow();
-      }
-    } catch {
-      // Fall through to lazy emergency snapshot below
-    }
-
-    if (this.cachedProducts.length === 0) {
-      await this.loadLazyCatalogSnapshotFallback();
-    }
+    // 3. Emergency Base64-free bundled snapshot (lazy dynamic import).
+    // ZERO direct browser Firestore SDK reads in public storefront traffic across all environments.
+    await this.loadLazyCatalogSnapshotFallback();
   }
 
   /**

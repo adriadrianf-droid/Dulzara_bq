@@ -116,6 +116,9 @@ const MAX_ORDERS_PER_WINDOW = 8;
 const BURST_WINDOW_MS = 15 * 1000; // 15 seconds
 const MAX_ORDERS_PER_BURST = 2;
 const MAX_BODY_BYTES = 256 * 1024; // 256 KiB request guard
+const MAX_ORDER_ITEMS = 100; // Reasonable retail line ceiling (blocks bot cart flooding)
+const MAX_QTY_PER_ITEM = 50; // Reasonable per-item retail quantity cap
+const MAX_TOTAL_UNITS_PER_ORDER = 200; // Reasonable total units cap per order
 const FIRESTORE_SAFE_DOC_BYTES = 850 * 1024; // Safe ceiling under Firestore 1 MiB limit
 
 function getHeader(
@@ -504,7 +507,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
   }
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
 
   if (req.method === 'OPTIONS') {
     res.status(204).send('');
@@ -521,6 +524,24 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         errorKind: 'permanent',
         errorCode: 'method-not-allowed',
         error: 'Method not allowed',
+      })
+    );
+    return;
+  }
+
+  // Strict Content-Type validation (blocks form/text/bot POSTs before parsing or touching Firestore)
+  const contentType = getHeader(req.headers, 'content-type').toLowerCase();
+  if (
+    (contentType && !contentType.includes('application/json')) ||
+    (!contentType && typeof req.body === 'string')
+  ) {
+    res.status(415).send(
+      JSON.stringify({
+        ok: false,
+        persisted: false,
+        errorKind: 'permanent',
+        errorCode: 'unsupported-media-type',
+        error: 'Content-Type must be application/json',
       })
     );
     return;
@@ -709,7 +730,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     return;
   }
 
-  if (body.items.length > 500) {
+  if (body.items.length > MAX_ORDER_ITEMS) {
     res.status(400).send(
       JSON.stringify({
         ok: false,
@@ -717,10 +738,62 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         persisted: false,
         errorKind: 'permanent',
         errorCode: 'too-many-items',
-        error: 'El pedido supera el límite técnico máximo de 500 líneas por documento.',
+        error: `El pedido supera el límite máximo permitido de ${MAX_ORDER_ITEMS} líneas.`,
       })
     );
     return;
+  }
+
+  // Pre-validate item shapes & unit limits BEFORE touching catalog or Firestore
+  let requestedTotalUnits = 0;
+  for (const rawItem of body.items) {
+    if (!rawItem || typeof rawItem !== 'object') {
+      res.status(400).send(
+        JSON.stringify({
+          ok: false,
+          orderId,
+          persisted: false,
+          errorKind: 'permanent',
+          errorCode: 'invalid-item',
+          error: 'Artículo inválido en el pedido.',
+        })
+      );
+      return;
+    }
+    const rawPid = String(rawItem.productId || '').trim();
+    const rawQty = Math.floor(Number(rawItem.quantity));
+    if (
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(rawPid) ||
+      !Number.isInteger(rawQty) ||
+      rawQty < 1 ||
+      rawQty > MAX_QTY_PER_ITEM
+    ) {
+      res.status(400).send(
+        JSON.stringify({
+          ok: false,
+          orderId,
+          persisted: false,
+          errorKind: 'permanent',
+          errorCode: 'invalid-quantity',
+          error: 'Producto o cantidad inválida en el pedido.',
+        })
+      );
+      return;
+    }
+    requestedTotalUnits += rawQty;
+    if (requestedTotalUnits > MAX_TOTAL_UNITS_PER_ORDER) {
+      res.status(400).send(
+        JSON.stringify({
+          ok: false,
+          orderId,
+          persisted: false,
+          errorKind: 'permanent',
+          errorCode: 'too-many-units',
+          error: `El pedido supera el límite máximo de ${MAX_TOTAL_UNITS_PER_ORDER} unidades.`,
+        })
+      );
+      return;
+    }
   }
 
   // Duplicate payload fingerprint guard (prevents accidental rapid double-submit with a new orderId within 20s)
@@ -795,7 +868,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     }
     const productId = String(rawItem.productId || '').trim();
     const qty = Math.floor(Number(rawItem.quantity));
-    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(productId) || !Number.isInteger(qty) || qty < 1 || qty > 10000) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(productId) || !Number.isInteger(qty) || qty < 1 || qty > MAX_QTY_PER_ITEM) {
       res.status(400).send(
         JSON.stringify({
           ok: false,

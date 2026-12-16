@@ -34,7 +34,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
 
   if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
     res.status(405).send(JSON.stringify({ ok: false, error: 'Method not allowed' }));
     return;
   }
@@ -44,7 +44,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
 
   if (!result) {
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
     res.status(503).send(JSON.stringify({ ok: false, error: 'Catalog temporarily unavailable' }));
     return;
   }
@@ -52,19 +52,19 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
   const etag = `W/"${result.checksum.slice(0, 24)}"`;
   res.setHeader('ETag', etag);
 
-  // Controlled Edge caching:
-  // - 10-min s-maxage paired with the 1-RU settings sentinel + cold-start backup check in catalogCore
-  //   keeps Firestore reads near zero across thousands of visitors while admin edits propagate quickly.
-  // - 24-hour stale-while-revalidate + stale-if-error shields visitors during Firestore outages or quota exhaustion.
+  // Balanced Edge CDN caching:
+  // - Fresh catalog: 1-min browser + 3-min Edge s-maxage + 10-min SWR + 24h stale-if-error
+  //   (absorbs high traffic with ~0 Firestore reads while admin updates propagate rapidly).
+  // - Degraded/stale fallback: short 45-sec s-maxage so normal service resumes quickly once Firebase recovers.
   if (result.stale) {
     res.setHeader(
       'Cache-Control',
-      'public, max-age=60, s-maxage=180, stale-while-revalidate=86400, stale-if-error=86400'
+      'public, max-age=15, s-maxage=45, stale-while-revalidate=120, stale-if-error=86400'
     );
   } else {
     res.setHeader(
       'Cache-Control',
-      'public, max-age=120, s-maxage=600, stale-while-revalidate=86400, stale-if-error=86400'
+      'public, max-age=60, s-maxage=180, stale-while-revalidate=600, stale-if-error=86400'
     );
   }
 
