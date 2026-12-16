@@ -4,12 +4,11 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "lib": ["ES2022"],
-    "types": ["node"],
     "skipLibCheck": true,
     "isolatedModules": true,
     "moduleDetection": "force",
     "strict": false,
     "noEmit": true
   },
-  "include": ["./**/*.ts"]
+  "include": ["./**/*.ts", "../node_modules/@types/node/index.d.ts"]
 }
