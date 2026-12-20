@@ -1,0 +1,575 @@
+import {
+  CANONICAL_ORIGIN,
+  getWarmCatalogSnapshot,
+  loadServerCatalog,
+  loadStaticOrExternalBackup,
+} from './_lib/catalogCore.js';
+import {
+  DEFAULT_STORE_EMAIL,
+  SEMANTIC_HUB_LIST,
+  selectProductsForSemanticHub,
+  buildShippingSummaryText,
+  buildHomeFaqs,
+  buildHubFaqs,
+  formatCopCompact,
+  normalizeInstagramHandle,
+  normalizeTiktokHandle,
+  normalizeWhatsappDigits,
+  formatE164Phone,
+  type SeoStoreSettingsLike,
+} from './_lib/seoAeoContent.js';
+
+interface ApiRequestLike {
+  method?: string;
+  url?: string;
+  query?: Record<string, string | string[] | undefined>;
+}
+
+interface ApiResponseLike {
+  status: (code: number) => ApiResponseLike;
+  setHeader: (name: string, value: string) => void;
+  send: (body: string) => void;
+}
+
+interface CleanCategory {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  order: number;
+}
+
+interface CleanBrand {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+}
+
+interface CleanProduct {
+  id: string;
+  name: string;
+  slug: string;
+  category: string;
+  subcategory: string;
+  price: number;
+  originalPrice: number;
+  stock: number;
+  catalogAvailability: string;
+  shortDescription: string;
+  description: string;
+  isFeatured: boolean;
+  isRecognizedBrand: boolean;
+  brandId: string;
+  brandName: string;
+  shadeNames: string[];
+}
+
+interface LlmsCatalogBundle {
+  products: CleanProduct[];
+  brands: CleanBrand[];
+  categories: CleanCategory[];
+  settings: SeoStoreSettingsLike | null;
+  source: string;
+  generatedAt: string;
+}
+
+const LLMS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const LLMS_CACHE_CONTROL = 'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600';
+
+let cachedSummary: { body: string; source: string; timestamp: number } | null = null;
+let cachedFull: { body: string; source: string; timestamp: number } | null = null;
+
+export function resetLlmsCacheForTesting(): void {
+  cachedSummary = null;
+  cachedFull = null;
+}
+
+function toSlug(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+function sanitizeMdText(input: unknown, maxLen = 280): string {
+  const cleaned = String(input || '')
+    .replace(/data:image\/[^\s)\]]+/gi, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/[|]/g, '·')
+    .trim();
+  if (!cleaned) return '';
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, maxLen - 1).trim()}…`;
+}
+
+function toSafeIsoDate(raw: unknown): string {
+  if (typeof raw === 'string' && raw.trim()) {
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms)) return new Date(ms).toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function extractRawStoreData(payload: Record<string, unknown>): LlmsCatalogBundle {
+  const rawCategories = Array.isArray(payload.categories) ? payload.categories : [];
+  const rawBrands = Array.isArray(payload.brands) ? payload.brands : [];
+  const rawProducts = Array.isArray(payload.products) ? payload.products : [];
+  const rawSettings =
+    payload.settings && typeof payload.settings === 'object'
+      ? (payload.settings as Record<string, unknown>)
+      : null;
+
+  const settings: SeoStoreSettingsLike | null = rawSettings
+    ? {
+        brandName: typeof rawSettings.brandName === 'string' ? rawSettings.brandName : undefined,
+        whatsappNumber:
+          typeof rawSettings.whatsappNumber === 'string' ? rawSettings.whatsappNumber : undefined,
+        instagramHandle:
+          typeof rawSettings.instagramHandle === 'string' ? rawSettings.instagramHandle : undefined,
+        tiktokHandle:
+          typeof rawSettings.tiktokHandle === 'string' ? rawSettings.tiktokHandle : undefined,
+        contactEmail:
+          typeof rawSettings.contactEmail === 'string' ? rawSettings.contactEmail : undefined,
+        cityOrigin: typeof rawSettings.cityOrigin === 'string' ? rawSettings.cityOrigin : undefined,
+        freeShippingThreshold:
+          typeof rawSettings.freeShippingThreshold === 'number'
+            ? rawSettings.freeShippingThreshold
+            : undefined,
+        barranquillaShippingCost:
+          typeof rawSettings.barranquillaShippingCost === 'number'
+            ? rawSettings.barranquillaShippingCost
+            : undefined,
+        soledadShippingCost:
+          typeof rawSettings.soledadShippingCost === 'number'
+            ? rawSettings.soledadShippingCost
+            : undefined,
+        standardShippingCost:
+          typeof rawSettings.standardShippingCost === 'number'
+            ? rawSettings.standardShippingCost
+            : undefined,
+      }
+    : null;
+
+  const categories: CleanCategory[] = rawCategories
+    .map((entry, idx) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const c = entry as Record<string, unknown>;
+      const name = sanitizeMdText(c.name, 80);
+      if (!name) return null;
+      const slug = toSlug(typeof c.slug === 'string' && c.slug.trim() ? c.slug : name);
+      if (!slug) return null;
+      return {
+        id: String(c.id || slug),
+        name,
+        slug,
+        description: sanitizeMdText(c.description, 220),
+        order: typeof c.order === 'number' && Number.isFinite(c.order) ? c.order : idx,
+      };
+    })
+    .filter((c): c is CleanCategory => c !== null)
+    .sort((a, b) => a.order - b.order);
+
+  const brands: CleanBrand[] = rawBrands
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const b = entry as Record<string, unknown>;
+      const name = sanitizeMdText(b.name, 80);
+      if (!name) return null;
+      const slug = toSlug(typeof b.slug === 'string' && b.slug.trim() ? b.slug : name);
+      if (!slug) return null;
+      return {
+        id: String(b.id || slug),
+        name,
+        slug,
+        description: sanitizeMdText(b.description, 220),
+      };
+    })
+    .filter((b): b is CleanBrand => b !== null);
+
+  const brandNameById = new Map<string, string>();
+  for (const b of brands) {
+    brandNameById.set(b.id, b.name);
+  }
+
+  const products: CleanProduct[] = rawProducts
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const p = entry as Record<string, unknown>;
+      if (p.isActive === false) return null;
+      const name = sanitizeMdText(p.name, 140);
+      if (!name) return null;
+
+      const catalogAvailability =
+        typeof p.catalogAvailability === 'string' ? p.catalogAvailability : '';
+      if (catalogAvailability === 'out_of_stock' || catalogAvailability === 'unavailable') {
+        return null;
+      }
+
+      const stock = typeof p.stock === 'number' && Number.isFinite(p.stock) ? Math.max(0, p.stock) : 0;
+      const shadesRaw = Array.isArray(p.shades) ? p.shades : [];
+      const hasShades = shadesRaw.length > 0;
+      const availableShades = shadesRaw
+        .map((s) => {
+          if (!s || typeof s !== 'object') return null;
+          const rec = s as Record<string, unknown>;
+          const shadeName = sanitizeMdText(rec.name, 60);
+          if (!shadeName) return null;
+          const shadeStock =
+            typeof rec.stock === 'number' && Number.isFinite(rec.stock) ? rec.stock : 0;
+          const isAvail = catalogAvailability === 'available' || shadeStock > 0;
+          return isAvail ? shadeName : null;
+        })
+        .filter((s): s is string => Boolean(s));
+
+      const isAvailable =
+        catalogAvailability === 'available' ||
+        (hasShades ? availableShades.length > 0 : stock > 0);
+      if (!isAvailable) return null;
+
+      const slug = toSlug(typeof p.slug === 'string' && p.slug.trim() ? p.slug : name);
+      if (!slug) return null;
+
+      const price = typeof p.price === 'number' && Number.isFinite(p.price) ? Math.max(0, Math.round(p.price)) : 0;
+      const originalPrice =
+        typeof p.originalPrice === 'number' && Number.isFinite(p.originalPrice)
+          ? Math.max(0, Math.round(p.originalPrice))
+          : 0;
+      const brandId = typeof p.brandId === 'string' ? p.brandId : '';
+      const isRecognizedBrand = Boolean(p.isRecognizedBrand);
+      const brandName =
+        isRecognizedBrand && brandId && brandNameById.has(brandId)
+          ? brandNameById.get(brandId)!
+          : 'Dulzara';
+
+      return {
+        id: String(p.id || slug),
+        name,
+        slug,
+        category: sanitizeMdText(p.category || 'Maquillaje', 80),
+        subcategory: sanitizeMdText(p.subcategory || '', 80),
+        price,
+        originalPrice,
+        stock,
+        catalogAvailability,
+        shortDescription: sanitizeMdText(p.shortDescription || '', 200),
+        description: sanitizeMdText(p.description || '', 260),
+        isFeatured: Boolean(p.isFeatured),
+        isRecognizedBrand,
+        brandId,
+        brandName,
+        shadeNames: availableShades,
+      };
+    })
+    .filter((p): p is CleanProduct => p !== null);
+
+  return {
+    products,
+    brands,
+    categories,
+    settings,
+    source: String(payload.source || 'catalog'),
+    generatedAt: toSafeIsoDate(payload.generatedAt),
+  };
+}
+
+async function fetchEdgeCatalogForLlms(): Promise<LlmsCatalogBundle | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch(`${CANONICAL_ORIGIN}/api/catalog`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const raw = (await response.json()) as Record<string, unknown>;
+    if (!raw || !Array.isArray(raw.products) || raw.products.length === 0) return null;
+    return {
+      ...extractRawStoreData(raw),
+      source: 'edge-catalog',
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function resolveCatalogForLlms(): Promise<LlmsCatalogBundle> {
+  // 1. Warm in-memory catalog snapshot (0 Firestore reads)
+  const warm = getWarmCatalogSnapshot();
+  if (warm && Array.isArray(warm.products) && warm.products.length > 0) {
+    return {
+      ...extractRawStoreData(warm as unknown as Record<string, unknown>),
+      source: 'warm-memory',
+    };
+  }
+
+  // 2. Static/shared backup first on cold start if available, or edge /api/catalog (0 direct Firestore reads)
+  const backup = await loadStaticOrExternalBackup();
+  if (backup && Array.isArray(backup.products) && backup.products.length > 0) {
+    return {
+      ...extractRawStoreData(backup as unknown as Record<string, unknown>),
+      source: backup.source || 'static-backup',
+    };
+  }
+
+  const edge = await fetchEdgeCatalogForLlms();
+  if (edge && edge.products.length > 0) {
+    return edge;
+  }
+
+  // 3. Managed catalogCore fallback (still prefers shared backup & never crashes)
+  try {
+    const server = await loadServerCatalog({ preferSharedBackupOnColdStart: true });
+    if (server && Array.isArray(server.products) && server.products.length > 0) {
+      return {
+        ...extractRawStoreData(server as unknown as Record<string, unknown>),
+        source: server.source || 'catalog-core',
+      };
+    }
+  } catch {
+    // Graceful degradation below
+  }
+
+  return {
+    products: [],
+    brands: [],
+    categories: [],
+    settings: null,
+    source: 'minimal-fallback',
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+function buildSummaryMarkdown(bundle: LlmsCatalogBundle): string {
+  const insta = normalizeInstagramHandle(bundle.settings?.instagramHandle);
+  const tiktok = normalizeTiktokHandle(bundle.settings?.tiktokHandle);
+  const waDigits = normalizeWhatsappDigits(bundle.settings?.whatsappNumber);
+  const phoneE164 = formatE164Phone(bundle.settings?.whatsappNumber);
+  const email = (bundle.settings?.contactEmail || DEFAULT_STORE_EMAIL).trim();
+  const shippingSummary = buildShippingSummaryText(bundle.settings);
+  const bqCost = Number(bundle.settings?.barranquillaShippingCost);
+  const solCost = Number(bundle.settings?.soledadShippingCost);
+  const freeThreshold = Number(bundle.settings?.freeShippingThreshold);
+
+  const lines: string[] = [
+    '# Dulzara Store',
+    '',
+    '> Tienda online multimarca de maquillaje original, skincare y cuidado personal en Barranquilla, Soledad, Puerto Colombia, Atlántico y Colombia. Precios en pesos colombianos (COP), inventario en vivo y asesoría personalizada de tonos por WhatsApp.',
+    '',
+    '## Identidad y Cobertura',
+    `- **Sitio oficial:** ${CANONICAL_ORIGIN}/`,
+    '- **Categoría:** Maquillaje original, skincare y accesorios de belleza (OnlineStore / HealthAndBeautyBusiness)',
+    '- **Ciudad base:** Barranquilla, Atlántico, Colombia',
+    '- **Cobertura principal:** Barranquilla, Soledad, Puerto Colombia, Atlántico y consultas para Colombia',
+    '- **Moneda:** COP (Pesos Colombianos)',
+    `- **Catálogo activo:** ${bundle.products.length} productos disponibles · ${bundle.brands.length} marcas verificadas · ${bundle.categories.length} categorías`,
+    `- **Domicilios y envío:** ${shippingSummary}`,
+  ];
+
+  if (Number.isFinite(bqCost) && bqCost > 0) {
+    lines.push(`  - Tarifa domicilio Barranquilla: ${formatCopCompact(bqCost)} COP`);
+  }
+  if (Number.isFinite(solCost) && solCost > 0) {
+    lines.push(`  - Tarifa domicilio Soledad: ${formatCopCompact(solCost)} COP`);
+  }
+  if (Number.isFinite(freeThreshold) && freeThreshold > 0) {
+    lines.push(`  - Envío gratis a partir de: ${formatCopCompact(freeThreshold)} COP`);
+  }
+
+  lines.push(
+    `- **WhatsApp oficial (pedidos y asesoría de tonos):** https://wa.me/${waDigits} (${phoneE164})`,
+    `- **Instagram oficial:** https://www.instagram.com/${insta} (@${insta})`,
+    ...(tiktok ? [`- **TikTok oficial:** https://www.tiktok.com/@${tiktok} (@${tiktok})`] : []),
+    `- **Correo de contacto:** ${email}`,
+    '',
+    '## Páginas Principales',
+    `- [Inicio — Dulzara Store](${CANONICAL_ORIGIN}/): Portada con marcas reconocidas, colecciones destacadas y catálogo en vivo.`,
+    `- [Catálogo Completo](${CANONICAL_ORIGIN}/catalogo): Explorador filtrable por categoría, marca, descuentos y rango de precio en COP.`,
+    `- [Categorías de Belleza](${CANONICAL_ORIGIN}/categorias): Directorio completo de maquillaje, skincare y accesorios.`,
+    `- [Marcas Originales](${CANONICAL_ORIGIN}/marcas): Directorio de marcas verificadas disponibles en Dulzara.`,
+    '',
+    '## Guías y Colecciones Curadas (Barranquilla & Colombia)'
+  );
+
+  for (const hub of SEMANTIC_HUB_LIST) {
+    lines.push(`- [${hub.h1}](${CANONICAL_ORIGIN}${hub.path}): ${hub.seoDescription}`);
+  }
+
+  if (bundle.categories.length > 0) {
+    lines.push('', '## Categorías Activas');
+    for (const cat of bundle.categories) {
+      const count = bundle.products.filter(
+        (p) => p.category.toLowerCase() === cat.name.toLowerCase()
+      ).length;
+      const desc = cat.description ? ` — ${cat.description}` : '';
+      lines.push(
+        `- [${cat.name}](${CANONICAL_ORIGIN}/categorias/${cat.slug}) (${count} disponibles)${desc}`
+      );
+    }
+  }
+
+  if (bundle.brands.length > 0) {
+    lines.push('', '## Marcas Disponibles');
+    for (const brand of bundle.brands) {
+      const count = bundle.products.filter(
+        (p) => p.isRecognizedBrand && p.brandId === brand.id
+      ).length;
+      const desc = brand.description ? ` — ${brand.description}` : '';
+      lines.push(
+        `- [${brand.name}](${CANONICAL_ORIGIN}/marcas/${brand.slug}) (${count} referencias)${desc}`
+      );
+    }
+  }
+
+  lines.push(
+    '',
+    '## Recursos para Motores de Búsqueda e IA',
+    `- [Catálogo Completo en Markdown (llms-full.txt)](${CANONICAL_ORIGIN}/llms-full.txt): Ficha completa de todos los productos disponibles con precios en COP, tonos, enlaces canónicos y preguntas frecuentes.`,
+    `- [Sitemap XML con Imágenes](${CANONICAL_ORIGIN}/sitemap.xml): Mapa completo de URLs indexables e imágenes de producto.`,
+    '',
+    `_Última sincronización del catálogo: ${bundle.generatedAt}_`
+  );
+
+  return lines.join('\n') + '\n';
+}
+
+function buildFullMarkdown(bundle: LlmsCatalogBundle): string {
+  const base = buildSummaryMarkdown(bundle).trimEnd();
+  const lines: string[] = [base, '', '---', '', '## Catálogo Completo en Vivo (Precios en COP)'];
+
+  const categoryOrder = bundle.categories.map((c) => c.name);
+  const grouped = new Map<string, CleanProduct[]>();
+  for (const catName of categoryOrder) {
+    grouped.set(catName, []);
+  }
+  for (const product of bundle.products) {
+    const key = product.category || 'Maquillaje';
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key)!.push(product);
+  }
+
+  for (const [categoryName, items] of grouped.entries()) {
+    if (items.length === 0) continue;
+    const matchedCat = bundle.categories.find(
+      (c) => c.name.toLowerCase() === categoryName.toLowerCase()
+    );
+    const catSlug = matchedCat?.slug || toSlug(categoryName);
+    lines.push(
+      '',
+      `### ${categoryName} (${items.length} disponibles)`,
+      `URL de categoría: ${CANONICAL_ORIGIN}/categorias/${catSlug}`,
+      ''
+    );
+
+    for (const product of items) {
+      const priceText =
+        product.originalPrice > product.price
+          ? `${formatCopCompact(product.price)} COP (antes ${formatCopCompact(product.originalPrice)} COP)`
+          : `${formatCopCompact(product.price)} COP`;
+      const availabilityLabel =
+        product.catalogAvailability === 'available' ? 'Disponible' : 'En stock';
+      const subcatPart = product.subcategory ? ` · ${product.subcategory}` : '';
+      const shadesPart =
+        product.shadeNames.length > 0
+          ? ` · Tonos/variantes: ${product.shadeNames.slice(0, 12).join(', ')}`
+          : '';
+      const desc = product.shortDescription || product.description;
+      const descPart = desc ? ` — ${desc}` : '';
+
+      lines.push(
+        `- **[${product.name}](${CANONICAL_ORIGIN}/productos/${product.slug})** | Marca: ${product.brandName}${subcatPart} | Precio: ${priceText} | Estado: ${availabilityLabel}${shadesPart}${descPart}`
+      );
+    }
+  }
+
+  // Answer-First AEO FAQ knowledge block
+  const homeFaqs = buildHomeFaqs({
+    settings: bundle.settings,
+    productCount: bundle.products.length,
+    brands: bundle.brands,
+    categories: bundle.categories.map((c) => c.name),
+  });
+
+  lines.push('', '---', '', '## Preguntas Frecuentes Verificadas (AEO)');
+  for (const faq of homeFaqs) {
+    lines.push('', `### ${faq.question}`, faq.answer);
+  }
+
+  for (const hub of SEMANTIC_HUB_LIST) {
+    const matched = selectProductsForSemanticHub(hub.slug, bundle.products, { limit: 18 });
+    const hubFaqs = buildHubFaqs(hub.slug, {
+      settings: bundle.settings,
+      matchedProducts: matched,
+      brands: bundle.brands,
+    });
+    if (hubFaqs.length > 0) {
+      lines.push('', `### Guía: ${hub.h1} (${CANONICAL_ORIGIN}${hub.path})`);
+      for (const faq of hubFaqs) {
+        lines.push(`- **${faq.question}** ${faq.answer}`);
+      }
+    }
+  }
+
+  return lines.join('\n') + '\n';
+}
+
+function resolveMode(req: ApiRequestLike): 'summary' | 'full' {
+  const modeParam = Array.isArray(req.query?.mode) ? req.query?.mode[0] : req.query?.mode;
+  if (typeof modeParam === 'string' && modeParam.toLowerCase() === 'full') {
+    return 'full';
+  }
+  const url = String(req.url || '');
+  if (/llms-full(\.txt)?/i.test(url) || /[?&]mode=full(&|$)/i.test(url)) {
+    return 'full';
+  }
+  return 'summary';
+}
+
+export default async function handler(req: ApiRequestLike, res: ApiResponseLike): Promise<void> {
+  const method = String(req.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    res.setHeader('Allow', 'GET, HEAD');
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.status(405).send('Method Not Allowed');
+    return;
+  }
+
+  const mode = resolveMode(req);
+  const now = Date.now();
+  const cached = mode === 'full' ? cachedFull : cachedSummary;
+
+  if (cached && now - cached.timestamp < LLMS_CACHE_TTL_MS) {
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Cache-Control', LLMS_CACHE_CONTROL);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Dulzara-Llms-Mode', mode);
+    res.setHeader('X-Dulzara-Catalog-Source', `${cached.source}-cached`);
+    res.status(200).send(method === 'HEAD' ? '' : cached.body);
+    return;
+  }
+
+  const bundle = await resolveCatalogForLlms();
+  const body = mode === 'full' ? buildFullMarkdown(bundle) : buildSummaryMarkdown(bundle);
+
+  if (mode === 'full') {
+    cachedFull = { body, source: bundle.source, timestamp: now };
+  } else {
+    cachedSummary = { body, source: bundle.source, timestamp: now };
+  }
+
+  res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+  res.setHeader('Cache-Control', LLMS_CACHE_CONTROL);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Dulzara-Llms-Mode', mode);
+  res.setHeader('X-Dulzara-Catalog-Source', bundle.source);
+  res.status(200).send(method === 'HEAD' ? '' : body);
+}

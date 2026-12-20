@@ -125,10 +125,10 @@ export const CategoryFilter: React.FC<CategoryFilterProps> = ({
 
   return (
     <div className="w-full space-y-2">
-      <div ref={scrollWrapperRef} className="w-full overflow-x-auto no-scrollbar pb-0.5">
+      <div ref={scrollWrapperRef} className="w-full overflow-x-auto no-scrollbar py-1 -my-1 px-0.5 -mx-0.5">
         <div
           ref={trackRef}
-          className="relative flex items-center gap-1 sm:gap-1.5 p-1 bg-[#F7E5E9]/50 rounded-2xl border border-[#E8BFCB]/45 w-max lg:w-auto isolate"
+          className="relative flex items-center gap-1 sm:gap-1.5 p-1 bg-[#F7ECEF] rounded-2xl border border-[#DEC0CA]/45 w-max lg:w-auto isolate"
         >
           {/* Smooth gliding active capsule */}
           <span
@@ -137,7 +137,7 @@ export const CategoryFilter: React.FC<CategoryFilterProps> = ({
               transform: `translate3d(${pillStyle.left}px, 0, 0)`,
               width: `${pillStyle.width}px`,
             }}
-            className={`pointer-events-none absolute top-1 bottom-1 left-0 rounded-xl bg-white border border-[#E8BFCB]/85 shadow-[0_2px_8px_-2px_rgba(185,120,139,0.22)] will-change-[transform,width] ${
+            className={`pointer-events-none absolute top-1 bottom-1 left-0 rounded-xl bg-[#FFFDFB] border border-[#DEC0CA]/65 shadow-sm will-change-[transform,width] ${
               pillStyle.ready
                 ? 'transition-[transform,width,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] opacity-100'
                 : 'opacity-0'
@@ -156,13 +156,13 @@ export const CategoryFilter: React.FC<CategoryFilterProps> = ({
                 }}
                 type="button"
                 onClick={() => handleCategorySelect(cat.id)}
-                className={`relative z-10 px-3.5 sm:px-4 py-2 min-h-[36px] text-xs rounded-xl whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer select-none font-semibold transition-colors duration-200 ${
+                className={`relative z-10 px-3.5 sm:px-4 py-2 min-h-[36px] text-xs rounded-xl whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 cursor-pointer select-none font-semibold leading-none transition-colors duration-200 ${
                   isActive
-                    ? `text-[#382A30] ${!pillStyle.ready ? 'bg-white shadow-xs border border-[#E8BFCB]' : ''}`
-                    : 'text-[#382A30]/65 hover:text-[#382A30]'
+                    ? `text-[#A84B68] ${!pillStyle.ready ? 'bg-[#FFFDFB] shadow-xs border border-[#DEC0CA]/65' : ''}`
+                    : 'text-[#7A4E63] hover:text-[#592B40]'
                 }`}
               >
-                <span>{cat.label}</span>
+                <span className="leading-none">{cat.label}</span>
               </button>
             );
           })}
@@ -171,15 +171,15 @@ export const CategoryFilter: React.FC<CategoryFilterProps> = ({
 
       {/* Subcategories Strip (shown cleanly only when an active category has subcategories) */}
       {activeCategory && onSelectSubcategory && visibleSubcategories.length > 0 && (
-        <div className="w-full overflow-x-auto no-scrollbar">
+        <div className="w-full overflow-x-auto no-scrollbar py-1 -my-1 px-0.5 -mx-0.5">
           <div className="flex items-center gap-1.5 w-max py-0.5">
             <button
               type="button"
               onClick={() => onSelectSubcategory(null)}
-              className={`px-3 py-1.5 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center justify-center px-3 py-1.5 rounded-full text-[11px] font-semibold leading-none border transition-colors cursor-pointer whitespace-nowrap ${
                 !activeSubcategory
-                  ? 'bg-[#382A30] border-[#382A30] text-white'
-                  : 'bg-white border-[#E8BFCB]/65 text-[#5C4952] hover:border-[#B9788B]'
+                  ? 'bg-[#A84B68] border-[#A84B68] text-white'
+                  : 'bg-[#FFFDFB] border-[#DEC0CA]/55 text-[#7A4E63] hover:bg-[#F7ECEF] hover:border-[#A84B68] hover:text-[#592B40]'
               }`}
             >
               Todo en {activeCategory}
@@ -192,13 +192,13 @@ export const CategoryFilter: React.FC<CategoryFilterProps> = ({
                   key={sub.id}
                   type="button"
                   onClick={() => onSelectSubcategory(isSubActive ? null : sub.name)}
-                  className={`px-3 py-1.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium leading-none border transition-colors cursor-pointer whitespace-nowrap ${
                     isSubActive
-                      ? 'bg-[#FDF4F6] border-[#B9788B] text-[#382A30] font-semibold'
-                      : 'bg-white border-[#E8BFCB]/65 text-[#5C4952] hover:border-[#B9788B]'
+                      ? 'bg-[#F7ECEF] border-[#A84B68] text-[#592B40] font-semibold'
+                      : 'bg-[#FFFDFB] border-[#DEC0CA]/55 text-[#7A4E63] hover:bg-[#F7ECEF] hover:border-[#A84B68] hover:text-[#592B40]'
                   }`}
                 >
-                  <span>{sub.name}</span>
+                  <span className="leading-none">{sub.name}</span>
                 </button>
               );
             })}

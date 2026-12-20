@@ -305,23 +305,28 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden bg-black/40 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Detalles de ${product.name}`}
+      className="fixed inset-0 z-50 overflow-hidden bg-[#592B40]/45 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200"
+    >
       <div 
         className="fixed inset-0" 
         onClick={onClose} 
         aria-hidden="true" 
       />
 
-      <div className="relative w-full max-w-4xl bg-white rounded-3xl shadow-xl overflow-hidden border border-[#E8BFCB]/50 z-10 max-h-[90dvh] flex flex-col animate-dulzara-pop">
+      <div className="relative w-full max-w-4xl bg-[#FFFDFB] rounded-3xl shadow-2xl overflow-hidden border border-[#DEC0CA]/55 z-10 max-h-[90dvh] flex flex-col animate-dulzara-pop">
         
         {/* Top close & share bar */}
-        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#F7E5E9] bg-[#FFFDF9] shrink-0 gap-2">
-          <div className="text-[11px] sm:text-xs uppercase tracking-[0.08em] text-[#B9788B] font-semibold min-w-0 flex items-center gap-1.5 truncate">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#DEC0CA]/40 bg-[#FFFDFB] shrink-0 gap-2">
+          <div className="text-[11px] sm:text-xs uppercase tracking-[0.08em] text-[#A84B68] font-semibold min-w-0 flex items-center gap-1.5 truncate">
             <span className="truncate">
               {product.category}
               {product.subcategory ? ` › ${product.subcategory}` : ''}
             </span>
-            <span aria-hidden="true">·</span>
+            <span aria-hidden="true" className="text-[#DEC0CA]">·</span>
             {brand ? (
               <a
                 href={`/marcas/${getBrandSlug(brand)}`}
@@ -332,12 +337,12 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     onNavigateBrand(brand);
                   }
                 }}
-                className="inline-flex items-center gap-1.5 text-[#382A30] hover:text-[#B9788B] transition-colors truncate"
+                className="inline-flex items-center gap-1.5 text-[#592B40] hover:text-[#A84B68] transition-colors truncate"
               >
                 <span className="truncate">{brand.name}</span>
               </a>
             ) : (
-              <span className="truncate">Dulzara Original</span>
+              <span className="truncate text-[#7A4E63]">Dulzara Original</span>
             )}
           </div>
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
@@ -350,7 +355,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   onClose();
                   onOpenFullPage(product);
                 }}
-                className="hidden sm:inline-flex items-center px-2.5 py-1 text-[11px] font-semibold text-[#B9788B] hover:text-[#382A30] hover:bg-[#F7E5E9]/70 rounded-full transition-colors"
+                className="hidden sm:inline-flex items-center px-2.5 py-1 text-[11px] font-semibold text-[#A84B68] hover:text-[#8F3B56] hover:bg-[#F7ECEF] rounded-full transition-colors"
               >
                 Ver página completa
               </a>
@@ -360,19 +365,19 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               onClick={handleShareProduct}
               aria-label="Compartir o copiar enlace directo de este producto"
               title="Compartir o copiar enlace directo de este producto"
-              className="p-1.5 sm:px-2.5 sm:py-1 text-[11px] font-medium text-[#382A30]/80 hover:text-[#B9788B] bg-transparent sm:bg-[#F7E5E9]/60 hover:bg-[#F7E5E9] border border-transparent sm:border-[#E8BFCB]/70 rounded-full transition-colors flex items-center gap-1 sm:gap-1.5 cursor-pointer"
+              className="p-1.5 sm:px-2.5 sm:py-1 text-[11px] font-medium text-[#592B40] hover:text-[#A84B68] bg-transparent sm:bg-[#F7ECEF] hover:bg-[#F7ECEF] border border-transparent sm:border-[#DEC0CA]/55 rounded-full transition-colors flex items-center gap-1 sm:gap-1.5 cursor-pointer"
             >
               {linkCopied ? (
                 <>
-                  <Check className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-700" />
-                  <span className="text-emerald-700 font-semibold text-[10px] sm:text-[11px]">
+                  <Check className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#215B44]" />
+                  <span className="text-[#215B44] font-semibold text-[10px] sm:text-[11px]">
                     <span className="sm:hidden">¡Copiado!</span>
                     <span className="hidden sm:inline">¡Enlace copiado!</span>
                   </span>
                 </>
               ) : (
                 <>
-                  <Share2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#B9788B]" />
+                  <Share2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#A84B68]" />
                   <span className="hidden sm:inline">Compartir</span>
                 </>
               )}
@@ -380,7 +385,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             <button
               onClick={onClose}
               aria-label="Cerrar ventana"
-              className="p-1.5 text-[#382A30]/60 hover:text-[#382A30] rounded-full hover:bg-[#F7E5E9] transition-colors cursor-pointer"
+              className="p-1.5 text-[#7A4E63] hover:text-[#592B40] rounded-full hover:bg-[#F7ECEF] transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -410,24 +415,33 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             <div className="md:col-span-6 space-y-4 sm:space-y-5">
               
               <div>
-                <h2 className="text-xl sm:text-2xl md:text-2xl lg:text-3xl font-serif-brand font-semibold text-[#382A30] leading-snug">
+                <h2 className="text-xl sm:text-2xl md:text-2xl lg:text-3xl font-serif-brand font-semibold text-[#592B40] leading-snug">
                   {product.name}
                 </h2>
-                <div className="mt-2 flex flex-wrap items-baseline gap-2.5">
-                  <span className="text-xl sm:text-2xl font-bold text-[#382A30] tabular-nums">
+                <div className="mt-2 flex flex-wrap items-center gap-2.5">
+                  <span className={`text-xl sm:text-2xl font-bold tabular-nums ${hasDiscount ? 'text-[#A84B68]' : 'text-[#592B40]'}`}>
                     {formatCOP(product.price)}
                   </span>
                   {hasDiscount && (
-                    <span className="text-sm text-[#382A30]/40 line-through tabular-nums">
-                      {formatCOP(product.originalPrice!)}
-                    </span>
+                    <>
+                      <span className="text-sm text-[#7A4E63]/75 line-through decoration-[#A84B68]/45 tabular-nums">
+                        {formatCOP(product.originalPrice!)}
+                      </span>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FBF5F7] border border-[#DEC0CA]/85 text-[11px] text-[#A84B68] shadow-2xs">
+                        <span aria-hidden="true" className="font-serif text-[9px]">✦</span>
+                        <span className="font-serif-brand italic font-medium text-[#592B40]">Ahorras</span>
+                        <span className="font-sans font-bold tabular-nums">
+                          {formatCOP(product.originalPrice! - product.price)}
+                        </span>
+                      </span>
+                    </>
                   )}
                 </div>
 
                 {isOutOfStock && (
-                  <div className="mt-3 p-3 rounded-xl border bg-slate-50 border-slate-200 text-slate-700 text-xs space-y-0.5">
+                  <div className="mt-3 p-3 rounded-xl border bg-[#FDF0F3] border-[#A6203F]/30 text-[#A6203F] text-xs space-y-0.5">
                     <span className="font-semibold block">Agotado</span>
-                    <p className="text-[11px] opacity-85 leading-snug">
+                    <p className="text-[11px] text-[#7A4E63] leading-snug">
                       Consúltanos por WhatsApp para avisarte apenas regrese.
                     </p>
                   </div>
@@ -436,20 +450,20 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
               {/* Shade Selector & WhatsApp Lifesaver Button */}
               {hasShades && selectedShade && (
-                <div className="p-4 rounded-2xl bg-[#FFFDF9] border border-[#E8BFCB]/60 space-y-3 shadow-2xs">
+                <div className="p-4 rounded-2xl bg-[#FBF5F7] border border-[#DEC0CA]/50 space-y-3 shadow-2xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs">
-                      <span className="text-[#382A30]/70 font-medium">
+                      <span className="text-[#7A4E63] font-medium">
                         {variantLabel} seleccionado:{' '}
                       </span>
-                      <strong className="text-[#382A30] font-semibold">
+                      <strong className="text-[#592B40] font-semibold">
                         {selectedShade.name}
                       </strong>
                     </div>
 
                     {selectedShade.hint && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#F7E5E9]/80 text-[#382A30]/90 text-[11px] font-medium">
-                        <span className="text-[#B9788B] text-[10px]" aria-hidden="true">✦</span>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#F7ECEF] border border-[#DEC0CA]/45 text-[#592B40] text-[11px] font-medium">
+                        <span className="text-[#A84B68] text-[10px]" aria-hidden="true">✦</span>
                         <span>{selectedShade.hint}</span>
                       </span>
                     )}
@@ -473,15 +487,15 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   </div>
 
                   {/* Subtle, editorial finish & availability note */}
-                  <div className="pt-2.5 border-t border-[#E8BFCB]/35 flex flex-wrap items-center justify-between gap-y-1.5 gap-x-4 text-xs text-[#382A30]/70">
+                  <div className="pt-2.5 border-t border-[#DEC0CA]/35 flex flex-wrap items-center justify-between gap-y-1.5 gap-x-4 text-xs text-[#7A4E63]">
                     <div className="inline-flex items-center gap-1.5">
                       <span
-                        className="w-2 h-2 rounded-full border border-[#382A30]/15 shrink-0"
+                        className="w-2 h-2 rounded-full border border-[#592B40]/20 shrink-0"
                         style={{ backgroundColor: selectedShade.colorHex }}
                       />
                       <span>
                         Acabado{' '}
-                        <span className="text-[#382A30] font-medium">
+                        <span className="text-[#592B40] font-medium">
                           {selectedShade.finish === 'glossy'
                             ? 'gloss brillante'
                             : selectedShade.finish === 'shimmer'
@@ -492,21 +506,21 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     </div>
 
                     {!isCatalogShadeAvailable(product, selectedShade) && (
-                      <span className="text-[#B9788B] italic font-medium">
+                      <span className="text-[#A6203F] bg-[#FDF0F3] px-2 py-0.5 rounded-full italic font-medium">
                         Agotado en este tono
                       </span>
                     )}
                   </div>
 
                   {/* Lifesaver Advisory Link */}
-                  <div className="pt-3 border-t border-[#E8BFCB]/35 flex items-center justify-center">
+                  <div className="pt-3 border-t border-[#DEC0CA]/35 flex items-center justify-center">
                     <button
                       type="button"
                       onClick={handleShadeAdvisoryWhatsApp}
-                      className="text-xs font-medium text-[#B9788B] hover:text-[#382A30] transition-colors inline-flex items-center justify-center gap-1.5 group cursor-pointer text-center leading-snug"
+                      className="text-xs font-medium text-[#592B40] hover:text-[#A84B68] transition-colors inline-flex items-center justify-center gap-1.5 group cursor-pointer text-center leading-snug"
                     >
-                      <MessageCircle className="w-3.5 h-3.5 text-[#25D366] shrink-0 translate-y-[0.5px] group-hover:scale-110 transition-transform" />
-                      <span className="underline decoration-[#E8BFCB] underline-offset-4 group-hover:decoration-[#B9788B]">
+                      <MessageCircle className="w-3.5 h-3.5 text-[#215B44] shrink-0 translate-y-[0.5px] group-hover:scale-110 transition-transform" />
+                      <span className="underline decoration-[#DEC0CA] underline-offset-4 group-hover:decoration-[#A84B68]">
                         ¿Dudas con tu tono ideal? Te asesoramos por WhatsApp 💕
                       </span>
                     </button>
@@ -515,20 +529,20 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               )}
 
               {/* Short description */}
-              <p className="text-sm text-[#382A30]/80 leading-relaxed font-sans">
+              <p className="text-sm text-[#7A4E63] leading-relaxed font-sans">
                 {product.description || product.shortDescription}
               </p>
 
               {/* Benefits checklist if available */}
               {product.benefits && product.benefits.length > 0 && (
                 <div className="space-y-1.5 pt-2">
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#382A30]">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#592B40]">
                     Beneficios destacados:
                   </h4>
-                  <ul className="space-y-1 text-xs text-[#382A30]/80">
+                  <ul className="space-y-1 text-xs text-[#7A4E63]">
                     {product.benefits.map((benefit, idx) => (
                       <li key={idx} className="flex items-start gap-2">
-                        <Sparkles className="w-3.5 h-3.5 text-[#B9788B] shrink-0 mt-0.5" />
+                        <Sparkles className="w-3.5 h-3.5 text-[#A84B68] shrink-0 mt-0.5" />
                         <span>{benefit}</span>
                       </li>
                     ))}
@@ -537,24 +551,28 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               )}
 
               {/* Quantity Stepper and Actions */}
-              <div className="pt-4 border-t border-[#F7E5E9] space-y-3">
+              <div className="pt-4 border-t border-[#DEC0CA]/35 space-y-3">
                 <div className="flex items-center gap-4">
-                  <span className="text-xs font-medium text-[#382A30]">Cantidad:</span>
-                  <div className="flex items-center border border-[#E8BFCB] rounded-xl overflow-hidden bg-white">
+                  <span className="text-xs font-medium text-[#592B40]">Cantidad:</span>
+                  <div className="flex items-center border border-[#DEC0CA]/60 rounded-xl overflow-hidden bg-[#FFFDFB]">
                     <button
+                      type="button"
                       onClick={() => setQuantity(Math.max(1, quantity - 1))}
                       disabled={quantity <= 1 || isOutOfStock}
-                      className="px-3 py-1.5 text-sm text-[#382A30] hover:bg-[#F7E5E9] disabled:opacity-40 transition-colors"
+                      aria-label="Disminuir cantidad"
+                      className="px-3 py-1.5 min-h-[32px] inline-flex items-center justify-center text-sm leading-none text-[#592B40] hover:bg-[#F7ECEF] disabled:opacity-40 transition-colors cursor-pointer"
                     >
                       -
                     </button>
-                    <span className="px-3 py-1.5 text-xs font-semibold tabular-nums text-[#382A30] min-w-8 text-center">
+                    <span className="px-3 py-1.5 min-h-[32px] inline-flex items-center justify-center text-xs font-semibold leading-none tabular-nums text-[#592B40] min-w-8 text-center">
                       {quantity}
                     </span>
                     <button
+                      type="button"
                       onClick={() => setQuantity(Math.min(availableStock, quantity + 1))}
                       disabled={quantity >= availableStock || isOutOfStock}
-                      className="px-3 py-1.5 text-sm text-[#382A30] hover:bg-[#F7E5E9] disabled:opacity-40 transition-colors"
+                      aria-label="Aumentar cantidad"
+                      className="px-3 py-1.5 min-h-[32px] inline-flex items-center justify-center text-sm leading-none text-[#592B40] hover:bg-[#F7ECEF] disabled:opacity-40 transition-colors cursor-pointer"
                     >
                       +
                     </button>
@@ -563,20 +581,21 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
                 <div className="flex flex-col sm:flex-row md:flex-col lg:flex-row gap-3 pt-2">
                   <button
+                    type="button"
                     onClick={handleAdd}
                     disabled={isOutOfStock}
-                    className={`relative overflow-hidden flex-1 py-3.5 px-5 rounded-full font-semibold text-sm transition-[transform,border-color,box-shadow,background-color] duration-500 ease-out flex items-center justify-center cursor-pointer ${
+                    className={`relative overflow-hidden flex-1 min-h-[48px] py-3 px-5 rounded-full font-semibold text-sm transition-[transform,border-color,box-shadow,background-color] duration-500 ease-out flex items-center justify-center cursor-pointer ${
                       isOutOfStock
-                        ? 'bg-slate-100 text-slate-400 border border-transparent cursor-not-allowed'
+                        ? 'bg-[#FDF0F3] text-[#A6203F]/75 border border-[#A6203F]/25 cursor-not-allowed'
                         : justAdded
-                        ? 'bg-[#B9788B] border border-[#D596A8] shadow-[0_8px_20px_-6px_rgba(185,120,139,0.35)] active:scale-[0.975]'
-                        : 'bg-[#B9788B] hover:bg-[#a6687a] border border-transparent shadow-sm active:scale-98'
+                        ? 'bg-[#FBF5F7] border border-[#DEC0CA]/70 shadow-md active:scale-[0.975]'
+                        : 'btn-dulzara-primary shadow-sm hover:shadow-md active:scale-98'
                     }`}
                   >
                     {!isOutOfStock && (
                       <span
                         aria-hidden="true"
-                        className={`pointer-events-none absolute inset-0 rounded-full bg-gradient-to-r from-[#FCECEF] via-[#FFF6F8] to-[#F9E3E9] transition-opacity duration-500 ease-out ${
+                        className={`pointer-events-none absolute inset-0 rounded-full bg-gradient-to-r from-[#F7ECEF] via-[#FBF5F7] to-[#F7ECEF] transition-opacity duration-500 ease-out ${
                           justAdded ? 'opacity-100' : 'opacity-0'
                         }`}
                       />
@@ -595,7 +614,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     <span
                       aria-hidden={justAdded}
                       className={`relative z-10 flex items-center justify-center gap-2 transition-all duration-400 ease-out ${
-                        isOutOfStock ? 'text-slate-400' : 'text-white'
+                        isOutOfStock ? 'text-[#A6203F]/75' : 'text-white'
                       } ${
                         justAdded
                           ? 'opacity-0 -translate-y-1 scale-[0.97] pointer-events-none'
@@ -603,7 +622,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                       }`}
                     >
                       <ShoppingBag className="w-4 h-4 shrink-0" />
-                      <span className="whitespace-nowrap leading-snug">
+                      <span className="whitespace-nowrap leading-none">
                         {hasShades && selectedShade
                           ? `Agregar ${selectedShade.name} ${quantity > 1 ? `(${quantity})` : ''} ✦`
                           : `Agregar ${quantity > 1 ? `(${quantity})` : ''} a la bolsa`}
@@ -624,10 +643,10 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                             key={`modal-limit-${addedBurstKey}`}
                             className="flex items-center justify-center gap-2 animate-dulzara-wink"
                           >
-                            <span className="w-5 h-5 rounded-full bg-gradient-to-br from-[#D99BB0] to-[#B9788B] text-white flex items-center justify-center shrink-0">
+                            <span className="w-5 h-5 rounded-full bg-gradient-to-br from-[#BC6480] to-[#A84B68] text-white flex items-center justify-center shrink-0">
                               <Sparkles className="w-3 h-3" />
                             </span>
-                            <span className="whitespace-nowrap leading-snug text-[#7D374E]">
+                            <span className="whitespace-nowrap leading-none text-[#592B40]">
                               {stockLimitFeedback.buttonLabel}
                             </span>
                           </span>
@@ -635,19 +654,19 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                           <>
                             <span
                               key={`modal-check-${addedBurstKey}`}
-                              className={`w-5 h-5 rounded-full bg-gradient-to-br from-[#C68095] to-[#A45870] text-white flex items-center justify-center shrink-0 ${
+                              className={`w-5 h-5 rounded-full bg-[#215B44] text-white flex items-center justify-center shrink-0 ${
                                 addedBurstKey > 0 ? 'animate-dulzara-check-pop' : ''
                               }`}
                             >
                               <Check className="w-3 h-3 stroke-[2.8]" />
                             </span>
-                            <span className="whitespace-nowrap leading-snug text-[#7D374E]">
+                            <span className="whitespace-nowrap leading-none text-[#592B40]">
                               ¡En tu bolsa!
                             </span>
                             {addedBurstTaps >= 2 ? (
                               <span
                                 key={`modal-count-${addedBurstKey}`}
-                                className="inline-flex items-center justify-center px-2 py-0.5 rounded-full bg-[#B9788B] text-white text-[11px] font-bold tabular-nums leading-none shadow-2xs shrink-0 animate-dulzara-count-pop"
+                                className="inline-flex items-center justify-center px-2 py-0.5 rounded-full bg-[#A84B68] text-white text-[11px] font-bold tabular-nums leading-none shadow-2xs shrink-0 animate-dulzara-count-pop"
                               >
                                 +{addedBurstUnits}
                               </span>
@@ -655,7 +674,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                               <span
                                 key={`modal-star-${addedBurstKey}`}
                                 aria-hidden="true"
-                                className={`font-serif text-xs leading-none text-[#B9788B] shrink-0 ${
+                                className={`font-serif text-xs leading-none text-[#A84B68] shrink-0 ${
                                   addedBurstKey > 0 ? 'animate-dulzara-check-pop' : ''
                                 }`}
                               >
@@ -669,12 +688,13 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   </button>
 
                   <button
+                    type="button"
                     onClick={handleDirectWhatsAppQuestion}
-                    className="py-3 px-4 rounded-full border border-[#25D366] text-[#128C7E] hover:bg-[#25D366]/10 text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
+                    className="min-h-[48px] py-3 px-4 rounded-full bg-[#E8F3EC] border border-[#215B44]/35 text-[#215B44] hover:bg-[#215B44] hover:text-white text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
                     title="Consultar disponibilidad por WhatsApp"
                   >
-                    <MessageCircle className="w-4 h-4 text-[#25D366]" />
-                    <span>Preguntar por WhatsApp</span>
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                    <span className="leading-none">Preguntar por WhatsApp</span>
                   </button>
                 </div>
 
@@ -683,11 +703,11 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     key={`modal-limit-note-${addedBurstKey}`}
                     role="status"
                     aria-live="polite"
-                    className="flex items-start gap-2 rounded-2xl bg-[#FFF6F9] border border-[#E8BFCB]/85 px-3 py-2 text-[11.5px] leading-snug text-[#6E3648] animate-dulzara-pop"
+                    className="flex items-start gap-2 rounded-2xl bg-[#FBF5F7] border border-[#DEC0CA]/65 px-3 py-2 text-[11.5px] leading-snug text-[#592B40] animate-dulzara-pop"
                   >
                     <span
                       aria-hidden="true"
-                      className="font-serif text-xs text-[#B9788B] mt-0.5 shrink-0"
+                      className="font-serif text-xs text-[#A84B68] mt-0.5 shrink-0"
                     >
                       ✦
                     </span>
@@ -698,16 +718,16 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
               {/* Mode of Use & Ingredients tabs */}
               {(product.howToUse || product.ingredients) && (
-                <div className="pt-4 border-t border-[#F7E5E9] space-y-3">
+                <div className="pt-4 border-t border-[#DEC0CA]/35 space-y-3">
                   {product.howToUse && (
-                    <div className="text-xs text-[#382A30]/80">
-                      <span className="font-semibold text-[#382A30] block mb-0.5">Modo de uso:</span>
+                    <div className="text-xs text-[#7A4E63]">
+                      <span className="font-semibold text-[#592B40] block mb-0.5">Modo de uso:</span>
                       <p>{product.howToUse}</p>
                     </div>
                   )}
                   {product.ingredients && (
-                    <div className="text-xs text-[#382A30]/70">
-                      <span className="font-semibold text-[#382A30] block mb-0.5">Ingredientes clave:</span>
+                    <div className="text-xs text-[#7A4E63]">
+                      <span className="font-semibold text-[#592B40] block mb-0.5">Ingredientes clave:</span>
                       <p className="italic">{product.ingredients}</p>
                     </div>
                   )}
@@ -715,13 +735,13 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               )}
 
               {/* Trust highlights at the very end */}
-              <div className="p-3 sm:p-3.5 bg-[#F7E5E9]/40 rounded-xl border border-[#E8BFCB]/30 space-y-1.5 sm:space-y-2 text-xs text-[#382A30]/80">
+              <div className="p-3 sm:p-3.5 bg-[#FBF5F7] rounded-xl border border-[#DEC0CA]/45 space-y-1.5 sm:space-y-2 text-xs text-[#592B40]">
                 <div className="flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-[#B9788B] shrink-0" />
+                  <ShieldCheck className="w-4 h-4 text-[#A84B68] shrink-0" />
                   <span>Garantía de originalidad y frescura en cada fórmula</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Truck className="w-4 h-4 text-[#B9788B] shrink-0" />
+                  <Truck className="w-4 h-4 text-[#A84B68] shrink-0" />
                   <span>
                     {isOutOfStock
                       ? 'Consúltanos por WhatsApp para avisarte cuando vuelva a estar disponible'

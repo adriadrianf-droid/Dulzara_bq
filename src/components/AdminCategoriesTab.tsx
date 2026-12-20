@@ -526,21 +526,21 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
   return (
     <div className="space-y-6">
       {/* Header & Summary */}
-      <div className="bg-white rounded-2xl border border-[#F0D9E0] p-5 sm:p-6 shadow-sm">
+      <div className="bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/55 p-5 sm:p-6 shadow-sm">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h2 className="font-serif text-xl sm:text-2xl font-bold text-[#382A30] flex items-center gap-2.5">
-              <Layers className="w-5 h-5 text-[#B9788B]" />
+            <h2 className="font-serif text-xl sm:text-2xl font-bold text-[#592B40] flex items-center gap-2.5">
+              <Layers className="w-5 h-5 text-[#A84B68]" />
               Categorías y Subcategorías
             </h2>
-            <p className="text-xs sm:text-sm text-[#6B5860] mt-1">
+            <p className="text-xs sm:text-sm text-[#7A4E63] mt-1">
               Organiza el catálogo de Dulzara con categorías principales, subcategorías, imágenes opcionales y orden personalizado. Eliminar una categoría nunca borra sus productos.
             </p>
           </div>
           <button
             type="button"
             onClick={openCreateCategory}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#382A30] hover:bg-[#523E47] text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer shrink-0"
+            className="btn-dulzara-primary inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer shrink-0"
           >
             <Plus className="w-4 h-4" />
             Nueva Categoría
@@ -548,33 +548,33 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
         </div>
 
         {/* Metrics & Search */}
-        <div className="mt-5 pt-4 border-t border-[#F4E3E8] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="mt-5 pt-4 border-t border-[#DEC0CA]/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5 text-xs">
-            <span className="px-3 py-1.5 rounded-lg bg-[#FDF7F8] border border-[#E8BFCB]/60 text-[#382A30] font-semibold">
+            <span className="px-3 py-1.5 rounded-lg bg-[#FBF5F7] border border-[#DEC0CA]/50 text-[#592B40] font-semibold">
               {categories.length} categoría{categories.length === 1 ? '' : 's'}
             </span>
-            <span className="px-3 py-1.5 rounded-lg bg-[#FDF7F8] border border-[#E8BFCB]/60 text-[#6B5860] font-medium">
+            <span className="px-3 py-1.5 rounded-lg bg-[#FBF5F7] border border-[#DEC0CA]/50 text-[#7A4E63] font-medium">
               {totalSubcategories} subcategoría{totalSubcategories === 1 ? '' : 's'}
             </span>
-            <span className="px-3 py-1.5 rounded-lg bg-[#FDF7F8] border border-[#E8BFCB]/60 text-[#6B5860] font-medium">
+            <span className="px-3 py-1.5 rounded-lg bg-[#FBF5F7] border border-[#DEC0CA]/50 text-[#7A4E63] font-medium">
               {products.length} producto{products.length === 1 ? '' : 's'} en catálogo
             </span>
           </div>
 
           <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 text-[#B9788B] absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-[#A84B68] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Buscar categoría o subcategoría..."
-              className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm rounded-xl border border-[#E8BFCB] bg-[#FFFDF9] text-[#382A30] placeholder-[#A8929B] focus:outline-none focus:border-[#B9788B]"
+              className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm rounded-xl border border-[#DEC0CA]/60 bg-[#FFFDFB] text-[#592B40] placeholder-[#7A4E63]/65 focus:outline-none focus:border-[#A84B68]"
             />
             {searchTerm && (
               <button
                 type="button"
                 onClick={() => setSearchTerm('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9C828D] hover:text-[#382A30] cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#7A4E63] hover:text-[#592B40] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -586,8 +586,8 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
           <div
             className={`mt-4 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-medium flex items-center justify-between gap-2 ${
               statusMessage.type === 'success'
-                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                : 'bg-rose-50 text-rose-800 border border-rose-200'
+                ? 'bg-[#E8F3EC] text-[#215B44] border border-[#215B44]/30'
+                : 'bg-[#FDF0F3] text-[#A6203F] border border-[#A6203F]/30'
             }`}
           >
             <span>{statusMessage.text}</span>
@@ -604,14 +604,14 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
 
       {/* Category List */}
       {filteredCategories.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-[#F0D9E0] p-10 text-center">
-          <FolderOpen className="w-10 h-10 text-[#D9A7B6] mx-auto mb-3" />
-          <p className="text-sm font-semibold text-[#382A30]">
+        <div className="bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/55 p-10 text-center">
+          <FolderOpen className="w-10 h-10 text-[#DEC0CA] mx-auto mb-3" />
+          <p className="text-sm font-semibold text-[#592B40]">
             {searchTerm
               ? `No se encontraron categorías para "${searchTerm}"`
               : 'Aún no hay categorías registradas'}
           </p>
-          <p className="text-xs text-[#7D6670] mt-1">
+          <p className="text-xs text-[#7A4E63] mt-1">
             Crea categorías principales y organiza subcategorías según el crecimiento del catálogo.
           </p>
         </div>
@@ -626,7 +626,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
             return (
               <div
                 key={cat.id}
-                className="bg-white rounded-2xl border border-[#F0D9E0] shadow-xs overflow-hidden transition-all"
+                className="bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/55 shadow-xs overflow-hidden transition-all"
               >
                 {/* Category Row */}
                 <div className="p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -639,7 +639,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                           disabled={isBusy || globalIndex <= 0}
                           onClick={() => handleMoveCategory(globalIndex, -1)}
                           title="Subir categoría"
-                          className="p-1 rounded-md border border-[#F0D9E0] text-[#7A616C] hover:bg-[#FDF4F6] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                          className="p-1 rounded-md border border-[#DEC0CA]/50 text-[#7A4E63] hover:bg-[#F7ECEF] hover:text-[#592B40] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
                         >
                           <ArrowUp className="w-3.5 h-3.5" />
                         </button>
@@ -648,7 +648,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                           disabled={isBusy || globalIndex >= categories.length - 1}
                           onClick={() => handleMoveCategory(globalIndex, 1)}
                           title="Bajar categoría"
-                          className="p-1 rounded-md border border-[#F0D9E0] text-[#7A616C] hover:bg-[#FDF4F6] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                          className="p-1 rounded-md border border-[#DEC0CA]/50 text-[#7A4E63] hover:bg-[#F7ECEF] hover:text-[#592B40] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
                         >
                           <ArrowDown className="w-3.5 h-3.5" />
                         </button>
@@ -660,7 +660,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                       const fallbackImg = catProducts.find((p) => p.imageUrl)?.imageUrl || '';
                       const previewImg = cat.imageUrl || fallbackImg;
                       return (
-                        <div className="w-14 h-12 sm:w-16 sm:h-12 rounded-xl border border-[#F0D9E0] bg-[#FDF7F8] flex items-center justify-center overflow-hidden shrink-0">
+                        <div className="w-14 h-12 sm:w-16 sm:h-12 rounded-xl border border-[#DEC0CA]/50 bg-[#FBF5F7] flex items-center justify-center overflow-hidden shrink-0">
                           {previewImg ? (
                             <img
                               src={previewImg}
@@ -668,7 +668,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                               className="w-full h-full object-cover"
                             />
                           ) : (
-                            <Layers className="w-5 h-5 text-[#C78F9F]" />
+                            <Layers className="w-5 h-5 text-[#A84B68]/65" />
                           )}
                         </div>
                       );
@@ -676,26 +676,26 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
 
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="font-serif text-base sm:text-lg font-bold text-[#382A30] truncate">
+                        <h3 className="font-serif text-base sm:text-lg font-bold text-[#592B40] truncate">
                           {cat.name}
                         </h3>
-                        <span className="text-[11px] font-medium text-[#7A616C] bg-[#FDF7F8] border border-[#E8BFCB]/70 px-2 py-0.5 rounded-md">
+                        <span className="text-[11px] font-medium text-[#7A4E63] bg-[#FBF5F7] border border-[#DEC0CA]/50 px-2 py-0.5 rounded-md">
                           {catProducts.length} producto{catProducts.length === 1 ? '' : 's'}
                         </span>
-                        <span className="text-[11px] font-medium text-[#9A5A6D] bg-[#FCEEF2] px-2 py-0.5 rounded-md">
+                        <span className="text-[11px] font-semibold text-[#A84B68] bg-[#F7ECEF] px-2 py-0.5 rounded-md">
                           {subs.length} subcategoría{subs.length === 1 ? '' : 's'}
                         </span>
                         {cat.imageUrl ? (
-                          <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                          <span className="text-[10px] font-semibold text-[#A84B68] bg-[#F7ECEF] border border-[#DEC0CA]/55 px-2 py-0.5 rounded-md">
                             Portada personalizada
                           </span>
                         ) : (
-                          <span className="text-[10px] font-medium text-[#8B747E] bg-[#FAF5F7] border border-[#EAD4DC] px-2 py-0.5 rounded-md">
+                          <span className="text-[10px] font-medium text-[#7A4E63] bg-[#FBF5F7] border border-[#DEC0CA]/45 px-2 py-0.5 rounded-md">
                             Foto automática
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-[#8B747E] mt-0.5 truncate">
+                      <p className="text-[11px] text-[#7A4E63] mt-0.5 truncate">
                         /categorias/{cat.slug}
                         {cat.description ? ` · ${cat.description}` : ''}
                       </p>
@@ -707,12 +707,12 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                     <button
                       type="button"
                       onClick={() => toggleExpand(cat.id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E8BFCB] bg-[#FFFDF9] hover:bg-[#FDF4F6] text-xs font-medium text-[#382A30] transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DEC0CA]/55 bg-[#FBF5F7] hover:bg-[#F7ECEF] text-xs font-medium text-[#592B40] transition-colors cursor-pointer"
                     >
                       {isExpanded ? (
-                        <ChevronDown className="w-3.5 h-3.5 text-[#B9788B]" />
+                        <ChevronDown className="w-3.5 h-3.5 text-[#A84B68]" />
                       ) : (
-                        <ChevronRight className="w-3.5 h-3.5 text-[#B9788B]" />
+                        <ChevronRight className="w-3.5 h-3.5 text-[#A84B68]" />
                       )}
                       Subcategorías ({subs.length})
                     </button>
@@ -720,9 +720,9 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                     <button
                       type="button"
                       onClick={() => openAssociateProducts(cat)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E8BFCB] bg-white hover:bg-[#FDF4F6] text-xs font-medium text-[#382A30] transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DEC0CA]/55 bg-[#FFFDFB] hover:bg-[#F7ECEF] text-xs font-medium text-[#592B40] transition-colors cursor-pointer"
                     >
-                      <Link2 className="w-3.5 h-3.5 text-[#B9788B]" />
+                      <Link2 className="w-3.5 h-3.5 text-[#A84B68]" />
                       Productos
                     </button>
 
@@ -730,7 +730,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                       type="button"
                       onClick={() => openEditCategory(cat)}
                       title="Editar categoría"
-                      className="p-2 rounded-lg border border-[#F0D9E0] text-[#6B5860] hover:text-[#382A30] hover:bg-[#FDF4F6] transition-colors cursor-pointer"
+                      className="p-2 rounded-lg border border-[#DEC0CA]/50 text-[#7A4E63] hover:text-[#A84B68] hover:bg-[#F7ECEF] transition-colors cursor-pointer"
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
@@ -745,7 +745,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                         })
                       }
                       title="Eliminar categoría"
-                      className="p-2 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                      className="p-2 rounded-lg border border-[#A6203F]/30 text-[#A6203F] hover:bg-[#FDF0F3] transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -754,23 +754,23 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
 
                 {/* Expandable Subcategories Panel */}
                 {isExpanded && (
-                  <div className="border-t border-[#F4E3E8] bg-[#FFFDF9] px-4 sm:px-6 py-4">
+                  <div className="border-t border-[#DEC0CA]/35 bg-[#FBF5F7] px-4 sm:px-6 py-4">
                     <div className="flex items-center justify-between gap-2 mb-3">
-                      <span className="text-xs font-semibold uppercase tracking-wider text-[#8B747E]">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-[#7A4E63]">
                         Subcategorías de {cat.name}
                       </span>
                       <button
                         type="button"
                         onClick={() => openCreateSubcategory(cat)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F7E5E9] hover:bg-[#E8BFCB]/60 text-[#382A30] text-xs font-semibold transition-colors cursor-pointer"
+                        className="btn-dulzara-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
                       >
-                        <Plus className="w-3.5 h-3.5 text-[#9A5A6D]" />
+                        <Plus className="w-3.5 h-3.5 text-[#A84B68]" />
                         Agregar subcategoría
                       </button>
                     </div>
 
                     {subs.length === 0 ? (
-                      <p className="text-xs text-[#8B747E] italic py-2">
+                      <p className="text-xs text-[#7A4E63] italic py-2">
                         Aún no hay subcategorías en {cat.name}. Puedes crear subcategorías para organizar mejor los productos.
                       </p>
                     ) : (
@@ -783,7 +783,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                           return (
                             <div
                               key={sub.id}
-                              className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-white border border-[#F0D9E0]"
+                              className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-[#FFFDFB] border border-[#DEC0CA]/45"
                             >
                               <div className="flex items-center gap-3 min-w-0">
                                 <div className="flex flex-col gap-0.5 shrink-0">
@@ -791,7 +791,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                                     type="button"
                                     disabled={isBusy || subIdx <= 0}
                                     onClick={() => handleMoveSubcategory(cat, subIdx, -1)}
-                                    className="p-0.5 rounded border border-[#F0D9E0] text-[#7A616C] hover:bg-[#FDF4F6] disabled:opacity-30 cursor-pointer"
+                                    className="p-0.5 rounded border border-[#DEC0CA]/50 text-[#7A4E63] hover:bg-[#F7ECEF] disabled:opacity-30 cursor-pointer"
                                     title="Subir"
                                   >
                                     <ArrowUp className="w-3 h-3" />
@@ -800,14 +800,14 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                                     type="button"
                                     disabled={isBusy || subIdx >= subs.length - 1}
                                     onClick={() => handleMoveSubcategory(cat, subIdx, 1)}
-                                    className="p-0.5 rounded border border-[#F0D9E0] text-[#7A616C] hover:bg-[#FDF4F6] disabled:opacity-30 cursor-pointer"
+                                    className="p-0.5 rounded border border-[#DEC0CA]/50 text-[#7A4E63] hover:bg-[#F7ECEF] disabled:opacity-30 cursor-pointer"
                                     title="Bajar"
                                   >
                                     <ArrowDown className="w-3 h-3" />
                                   </button>
                                 </div>
 
-                                <div className="w-9 h-9 rounded-lg border border-[#F0D9E0] bg-[#FDF7F8] flex items-center justify-center overflow-hidden shrink-0">
+                                <div className="w-9 h-9 rounded-lg border border-[#DEC0CA]/45 bg-[#FBF5F7] flex items-center justify-center overflow-hidden shrink-0">
                                   {sub.imageUrl ? (
                                     <img
                                       src={sub.imageUrl}
@@ -815,15 +815,15 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                                       className="w-full h-full object-cover"
                                     />
                                   ) : (
-                                    <ImageIcon className="w-4 h-4 text-[#D3A6B3]" />
+                                    <ImageIcon className="w-4 h-4 text-[#DEC0CA]" />
                                   )}
                                 </div>
 
                                 <div className="min-w-0">
-                                  <p className="text-sm font-semibold text-[#382A30] truncate">
+                                  <p className="text-sm font-semibold text-[#592B40] truncate">
                                     {sub.name}
                                   </p>
-                                  <p className="text-[11px] text-[#8B747E]">
+                                  <p className="text-[11px] text-[#7A4E63]">
                                     {subProductCount} producto{subProductCount === 1 ? '' : 's'}
                                   </p>
                                 </div>
@@ -833,15 +833,15 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => openAssociateProducts(cat, sub)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E8BFCB] bg-[#FFFDF9] hover:bg-[#FDF4F6] text-[11px] font-medium text-[#382A30] cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#DEC0CA]/55 bg-[#FBF5F7] hover:bg-[#F7ECEF] text-[11px] font-medium text-[#592B40] cursor-pointer transition-colors"
                                 >
-                                  <Link2 className="w-3 h-3 text-[#B9788B]" />
+                                  <Link2 className="w-3 h-3 text-[#A84B68]" />
                                   Asociar productos
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => openEditSubcategory(cat, sub)}
-                                  className="p-1.5 rounded-lg border border-[#F0D9E0] text-[#6B5860] hover:bg-[#FDF4F6] cursor-pointer"
+                                  className="p-1.5 rounded-lg border border-[#DEC0CA]/50 text-[#7A4E63] hover:text-[#A84B68] hover:bg-[#F7ECEF] cursor-pointer transition-colors"
                                   title="Editar subcategoría"
                                 >
                                   <Edit2 className="w-3.5 h-3.5" />
@@ -856,7 +856,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                                       productCount: subProductCount,
                                     })
                                   }
-                                  className="p-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                  className="p-1.5 rounded-lg border border-[#A6203F]/30 text-[#A6203F] hover:bg-[#FDF0F3] cursor-pointer transition-colors"
                                   title="Eliminar subcategoría"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -877,15 +877,15 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
 
       {/* Create / Edit Category Modal */}
       {isCategoryModalOpen && (
-        <div className="fixed inset-0 z-50 overflow-hidden bg-[#382A30]/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-[#592B40]/45 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <div
             className="fixed inset-0"
             onClick={() => !isBusy && setIsCategoryModalOpen(false)}
             aria-hidden="true"
           />
-          <div className="relative z-10 bg-[#FFFDF9] rounded-2xl border border-[#F0D9E0] shadow-xl w-full max-w-md max-h-[90dvh] flex flex-col overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#F4E3E8] bg-[#FFFDF9] flex items-center justify-between gap-3 shrink-0">
-              <h3 className="font-serif text-lg font-bold text-[#382A30] truncate">
+          <div className="relative z-10 bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/60 shadow-xl w-full max-w-md max-h-[90dvh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#DEC0CA]/40 bg-[#FBF5F7] flex items-center justify-between gap-3 shrink-0">
+              <h3 className="font-serif text-lg font-bold text-[#592B40] truncate">
                 {editingCategory ? 'Editar Categoría' : 'Nueva Categoría'}
               </h3>
               <button
@@ -893,7 +893,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                 disabled={isBusy}
                 onClick={() => setIsCategoryModalOpen(false)}
                 aria-label="Cerrar modal de categoría"
-                className="p-1.5 rounded-full text-[#8B747E] hover:text-[#382A30] hover:bg-[#F7E5E9]/60 disabled:opacity-40 cursor-pointer shrink-0"
+                className="p-1.5 rounded-full text-[#7A4E63] hover:text-[#592B40] hover:bg-[#F7ECEF] disabled:opacity-40 cursor-pointer shrink-0 transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -902,7 +902,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
             <form onSubmit={handleSaveCategory} className="flex-1 min-h-0 flex flex-col overflow-hidden">
               <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5">
                 <div>
-                  <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
+                  <label className="block text-xs font-semibold text-[#592B40] mb-1.5">
                     Nombre de la categoría *
                   </label>
                   <input
@@ -912,12 +912,12 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                     value={catName}
                     onChange={(e) => setCatName(e.target.value)}
                     placeholder="Ej: Rostro, Skincare, Cejas..."
-                    className="w-full px-3.5 py-2 rounded-xl border border-[#E8BFCB] bg-white text-sm text-[#382A30] focus:outline-none focus:border-[#B9788B]"
+                    className="w-full px-3.5 py-2 rounded-xl border border-[#DEC0CA]/60 bg-[#FFFDFB] text-sm text-[#592B40] placeholder-[#7A4E63]/65 focus:outline-none focus:border-[#A84B68]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
+                  <label className="block text-xs font-semibold text-[#592B40] mb-1.5">
                     Descripción corta (opcional)
                   </label>
                   <textarea
@@ -926,18 +926,18 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                     value={catDescription}
                     onChange={(e) => setCatDescription(e.target.value)}
                     placeholder="Breve resumen para el catálogo y SEO..."
-                    className="w-full px-3.5 py-2 rounded-xl border border-[#E8BFCB] bg-white text-sm text-[#382A30] focus:outline-none focus:border-[#B9788B] resize-none"
+                    className="w-full px-3.5 py-2 rounded-xl border border-[#DEC0CA]/60 bg-[#FFFDFB] text-sm text-[#592B40] placeholder-[#7A4E63]/65 focus:outline-none focus:border-[#A84B68] resize-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
+                  <label className="block text-xs font-semibold text-[#592B40] mb-1.5">
                     Imagen de portada para la página de Categorías (opcional)
                   </label>
 
                   {/* Compact Live Editorial Card Preview before saving */}
-                  <div className="max-w-[240px] mx-auto rounded-2xl border border-[#E8BFCB] bg-white overflow-hidden mb-3 shadow-2xs">
-                    <div className="aspect-[4/3] w-full bg-[#FAF2F4] flex items-center justify-center overflow-hidden relative">
+                  <div className="max-w-[240px] mx-auto rounded-2xl border border-[#DEC0CA]/55 bg-[#FFFDFB] overflow-hidden mb-3 shadow-2xs">
+                    <div className="aspect-[4/3] w-full bg-[#FBF5F7] flex items-center justify-center overflow-hidden relative">
                       {catImageUrl ? (
                         <img
                           src={catImageUrl}
@@ -945,30 +945,30 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                           className="w-full h-full object-cover object-center"
                         />
                       ) : (
-                        <div className="flex flex-col items-center justify-center text-center px-3 gap-1 text-[#9A5A6D]/80">
-                          <ImageIcon className="w-6 h-6 text-[#C78F9F]" />
+                        <div className="flex flex-col items-center justify-center text-center px-3 gap-1 text-[#A84B68]">
+                          <ImageIcon className="w-6 h-6 text-[#DEC0CA]" />
                           <span className="text-[11px] font-medium">
                             Sin imagen personalizada
                           </span>
-                          <span className="text-[10px] text-[#8B747E] leading-snug">
+                          <span className="text-[10px] text-[#7A4E63] leading-snug">
                             Se usará una foto de producto automáticamente.
                           </span>
                         </div>
                       )}
                     </div>
-                    <div className="px-3 py-2 bg-white border-t border-[#F4E3E8] flex items-center justify-between gap-2">
-                      <span className="text-xs font-serif font-semibold text-[#382A30] truncate">
+                    <div className="px-3 py-2 bg-[#FFFDFB] border-t border-[#DEC0CA]/35 flex items-center justify-between gap-2">
+                      <span className="text-xs font-serif font-semibold text-[#592B40] truncate">
                         {catName.trim() || 'Nombre de la categoría'}
                       </span>
-                      <span className="text-[10px] font-medium text-[#9A5A6D] shrink-0">
+                      <span className="text-[10px] font-medium text-[#A84B68] shrink-0">
                         Vista previa
                       </span>
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E8BFCB] bg-white hover:bg-[#FDF4F6] text-xs font-semibold text-[#382A30] cursor-pointer transition-colors">
-                      <Upload className="w-3.5 h-3.5 text-[#B9788B]" />
+                    <label className="btn-dulzara-secondary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors">
+                      <Upload className="w-3.5 h-3.5 text-[#A84B68]" />
                       {catImageUrl ? 'Cambiar imagen' : 'Subir imagen'}
                       <input
                         type="file"
@@ -981,32 +981,32 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                       <button
                         type="button"
                         onClick={() => setCatImageUrl('')}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 text-rose-600 text-xs font-medium hover:bg-rose-50 cursor-pointer transition-colors"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#A6203F]/30 text-[#A6203F] text-xs font-medium hover:bg-[#FDF0F3] cursor-pointer transition-colors"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         Eliminar imagen
                       </button>
                     )}
                   </div>
-                  <p className="text-[11px] text-[#8B747E] mt-1.5 leading-relaxed">
+                  <p className="text-[11px] text-[#7A4E63] mt-1.5 leading-relaxed">
                     Recomendado: fotografía horizontal (4:3). En computador y tablet se mostrará esta portada a pantalla completa en la tarjeta; en el menú móvil se muestra automáticamente una miniatura de producto.
                   </p>
                 </div>
               </div>
 
-              <div className="px-5 py-3.5 border-t border-[#F4E3E8] bg-[#FFFDF9] flex items-center justify-end gap-2 shrink-0">
+              <div className="px-5 py-3.5 border-t border-[#DEC0CA]/40 bg-[#FBF5F7] flex items-center justify-end gap-2 shrink-0">
                 <button
                   type="button"
                   disabled={isBusy}
                   onClick={() => setIsCategoryModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-[#E8BFCB] text-xs font-medium text-[#6B5860] hover:bg-[#FDF4F6] disabled:opacity-40 cursor-pointer"
+                  className="btn-dulzara-secondary px-4 py-2 rounded-xl text-xs font-medium disabled:opacity-40 cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={isBusy}
-                  className="px-5 py-2 rounded-xl bg-[#382A30] hover:bg-[#523E47] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                  className="btn-dulzara-primary px-5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50 cursor-pointer"
                 >
                   {isBusy
                     ? 'Guardando...'
@@ -1022,20 +1022,20 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
 
       {/* Create / Edit Subcategory Modal */}
       {subModalParent && (
-        <div className="fixed inset-0 z-50 overflow-hidden bg-[#382A30]/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-[#592B40]/45 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <div
             className="fixed inset-0"
             onClick={() => !isBusy && setSubModalParent(null)}
             aria-hidden="true"
           />
-          <div className="relative z-10 bg-[#FFFDF9] rounded-2xl border border-[#F0D9E0] shadow-xl w-full max-w-md max-h-[90dvh] flex flex-col overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#F4E3E8] bg-[#FFFDF9] flex items-center justify-between gap-3 shrink-0">
+          <div className="relative z-10 bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/60 shadow-xl w-full max-w-md max-h-[90dvh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#DEC0CA]/40 bg-[#FBF5F7] flex items-center justify-between gap-3 shrink-0">
               <div className="min-w-0">
-                <h3 className="font-serif text-lg font-bold text-[#382A30] truncate">
+                <h3 className="font-serif text-lg font-bold text-[#592B40] truncate">
                   {editingSub ? 'Editar Subcategoría' : 'Nueva Subcategoría'}
                 </h3>
-                <p className="text-xs text-[#8B747E] truncate">
-                  Categoría principal: <strong className="text-[#382A30]">{subModalParent.name}</strong>
+                <p className="text-xs text-[#7A4E63] truncate">
+                  Categoría principal: <strong className="text-[#592B40]">{subModalParent.name}</strong>
                 </p>
               </div>
               <button
@@ -1043,7 +1043,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                 disabled={isBusy}
                 onClick={() => setSubModalParent(null)}
                 aria-label="Cerrar modal de subcategoría"
-                className="p-1.5 rounded-full text-[#8B747E] hover:text-[#382A30] hover:bg-[#F7E5E9]/60 disabled:opacity-40 cursor-pointer shrink-0"
+                className="p-1.5 rounded-full text-[#7A4E63] hover:text-[#592B40] hover:bg-[#F7ECEF] disabled:opacity-40 cursor-pointer shrink-0 transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1052,7 +1052,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
             <form onSubmit={handleSaveSubcategory} className="flex-1 min-h-0 flex flex-col overflow-hidden">
               <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
                 <div>
-                  <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
+                  <label className="block text-xs font-semibold text-[#592B40] mb-1.5">
                     Nombre de la subcategoría *
                   </label>
                   <input
@@ -1062,16 +1062,16 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                     value={subName}
                     onChange={(e) => setSubName(e.target.value)}
                     placeholder="Ej: Bases, Rubores, Sérums, Brochas..."
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8BFCB] bg-white text-sm text-[#382A30] focus:outline-none focus:border-[#B9788B]"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#DEC0CA]/60 bg-[#FFFDFB] text-sm text-[#592B40] placeholder-[#7A4E63]/65 focus:outline-none focus:border-[#A84B68]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
+                  <label className="block text-xs font-semibold text-[#592B40] mb-1.5">
                     Imagen de la subcategoría (opcional)
                   </label>
-                  <div className="flex items-center gap-3.5 p-3 rounded-xl border border-[#F0D9E0] bg-white">
-                    <div className="w-20 h-20 rounded-xl border border-[#E8BFCB] bg-[#FAF2F4] flex items-center justify-center overflow-hidden shrink-0">
+                  <div className="flex items-center gap-3.5 p-3 rounded-xl border border-[#DEC0CA]/50 bg-[#FBF5F7]">
+                    <div className="w-20 h-20 rounded-xl border border-[#DEC0CA]/55 bg-[#FFFDFB] flex items-center justify-center overflow-hidden shrink-0">
                       {subImageUrl ? (
                         <img
                           src={subImageUrl}
@@ -1079,13 +1079,13 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                           className="w-full h-full object-cover object-center"
                         />
                       ) : (
-                        <ImageIcon className="w-6 h-6 text-[#C78F9F]" />
+                        <ImageIcon className="w-6 h-6 text-[#DEC0CA]" />
                       )}
                     </div>
                     <div className="space-y-2 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8BFCB] bg-white hover:bg-[#FDF4F6] text-xs font-semibold text-[#382A30] cursor-pointer transition-colors">
-                          <Upload className="w-3.5 h-3.5 text-[#B9788B]" />
+                        <label className="btn-dulzara-secondary inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors">
+                          <Upload className="w-3.5 h-3.5 text-[#A84B68]" />
                           {subImageUrl ? 'Cambiar imagen' : 'Subir imagen'}
                           <input
                             type="file"
@@ -1098,14 +1098,14 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                           <button
                             type="button"
                             onClick={() => setSubImageUrl('')}
-                            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-rose-200 text-rose-600 text-xs font-medium hover:bg-rose-50 cursor-pointer transition-colors"
+                            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-[#A6203F]/30 text-[#A6203F] text-xs font-medium hover:bg-[#FDF0F3] cursor-pointer transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             Eliminar
                           </button>
                         )}
                       </div>
-                      <p className="text-[11px] text-[#8B747E] leading-snug">
+                      <p className="text-[11px] text-[#7A4E63] leading-snug">
                         Vista previa en tiempo real antes de guardar.
                       </p>
                     </div>
@@ -1113,19 +1113,19 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                 </div>
               </div>
 
-              <div className="px-5 py-3.5 border-t border-[#F4E3E8] bg-[#FFFDF9] flex items-center justify-end gap-2 shrink-0">
+              <div className="px-5 py-3.5 border-t border-[#DEC0CA]/40 bg-[#FBF5F7] flex items-center justify-end gap-2 shrink-0">
                 <button
                   type="button"
                   disabled={isBusy}
                   onClick={() => setSubModalParent(null)}
-                  className="px-4 py-2 rounded-xl border border-[#E8BFCB] text-xs font-medium text-[#6B5860] hover:bg-[#FDF4F6] disabled:opacity-40 cursor-pointer"
+                  className="btn-dulzara-secondary px-4 py-2 rounded-xl text-xs font-medium disabled:opacity-40 cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={isBusy}
-                  className="px-5 py-2 rounded-xl bg-[#382A30] hover:bg-[#523E47] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                  className="btn-dulzara-primary px-5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50 cursor-pointer"
                 >
                   {isBusy
                     ? 'Guardando...'
@@ -1141,20 +1141,20 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
 
       {/* Multi-Select Product Association Modal */}
       {assocTarget && (
-        <div className="fixed inset-0 z-50 overflow-hidden bg-[#382A30]/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-[#592B40]/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <div
             className="fixed inset-0"
             onClick={() => !isBusy && setAssocTarget(null)}
             aria-hidden="true"
           />
-          <div className="relative z-10 bg-[#FFFDF9] rounded-2xl border border-[#F0D9E0] shadow-xl w-full max-w-3xl max-h-[90dvh] flex flex-col overflow-hidden">
-            <div className="px-5 sm:px-6 py-4 border-b border-[#F4E3E8] bg-[#FFFDF9] flex items-center justify-between gap-3 shrink-0">
+          <div className="relative z-10 bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/60 shadow-xl w-full max-w-3xl max-h-[90dvh] flex flex-col overflow-hidden">
+            <div className="px-5 sm:px-6 py-4 border-b border-[#DEC0CA]/40 bg-[#FBF5F7] flex items-center justify-between gap-3 shrink-0">
               <div className="min-w-0">
-                <h3 className="font-serif text-lg font-bold text-[#382A30] truncate">
+                <h3 className="font-serif text-lg font-bold text-[#592B40] truncate">
                   Productos en {assocTarget.category.name}
                   {assocTarget.subcategory ? ` › ${assocTarget.subcategory.name}` : ''}
                 </h3>
-                <p className="text-xs text-[#7A616C] mt-0.5">
+                <p className="text-xs text-[#7A4E63] mt-0.5">
                   Selecciona múltiples productos del catálogo para clasificarlos aquí sin duplicar registros ni inventario.
                 </p>
               </div>
@@ -1163,7 +1163,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                 disabled={isBusy}
                 onClick={() => setAssocTarget(null)}
                 aria-label="Cerrar modal de productos"
-                className="p-1.5 rounded-full text-[#8B747E] hover:text-[#382A30] hover:bg-[#F7E5E9]/60 disabled:opacity-40 cursor-pointer shrink-0"
+                className="p-1.5 rounded-full text-[#7A4E63] hover:text-[#592B40] hover:bg-[#F7ECEF] disabled:opacity-40 cursor-pointer shrink-0 transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1172,11 +1172,11 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
             <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-6">
               {/* Currently associated products */}
               <div>
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-[#8B747E] mb-2.5">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-[#7A4E63] mb-2.5">
                   Actualmente asociados ({assocCurrentProducts.length})
                 </h4>
                 {assocCurrentProducts.length === 0 ? (
-                  <p className="text-xs text-[#9C828D] bg-white border border-dashed border-[#E8BFCB] rounded-xl p-4 text-center">
+                  <p className="text-xs text-[#7A4E63] bg-[#FBF5F7] border border-dashed border-[#DEC0CA]/60 rounded-xl p-4 text-center">
                     Todavía no hay productos asignados aquí.
                   </p>
                 ) : (
@@ -1184,19 +1184,19 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                     {assocCurrentProducts.map((prod) => (
                       <div
                         key={prod.id}
-                        className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-white border border-[#F0D9E0]"
+                        className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#FFFDFB] border border-[#DEC0CA]/45"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <img
                             src={prod.imageUrl}
                             alt={prod.name}
-                            className="w-9 h-9 rounded-lg object-cover border border-[#F0D9E0] shrink-0"
+                            className="w-9 h-9 rounded-lg object-cover border border-[#DEC0CA]/45 shrink-0"
                           />
                           <div className="min-w-0">
-                            <p className="text-xs font-semibold text-[#382A30] truncate">
+                            <p className="text-xs font-semibold text-[#592B40] truncate">
                               {prod.name}
                             </p>
-                            <p className="text-[11px] text-[#8B747E] truncate">
+                            <p className="text-[11px] text-[#7A4E63] truncate">
                               {formatCOP(prod.price)}
                               {prod.subcategory ? ` · ${prod.subcategory}` : ''}
                             </p>
@@ -1208,7 +1208,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                             disabled={isBusy}
                             onClick={() => handleUnlinkSubcategoryProduct(prod.id)}
                             title="Quitar de esta subcategoría"
-                            className="p-1.5 rounded-lg text-[#9A5A6D] hover:bg-[#FDF4F6] cursor-pointer shrink-0"
+                            className="p-1.5 rounded-lg text-[#A84B68] hover:bg-[#F7ECEF] cursor-pointer shrink-0 transition-colors"
                           >
                             <Unlink className="w-3.5 h-3.5" />
                           </button>
@@ -1220,26 +1220,26 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
               </div>
 
               {/* Add products via multi-select */}
-              <div className="pt-4 border-t border-[#F4E3E8]">
+              <div className="pt-4 border-t border-[#DEC0CA]/35">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3">
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#8B747E]">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#7A4E63]">
                     Agregar productos del catálogo
                   </h4>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-[#B9788B] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <Search className="w-3.5 h-3.5 text-[#A84B68] absolute left-2.5 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
                         value={assocSearch}
                         onChange={(e) => setAssocSearch(e.target.value)}
                         placeholder="Buscar producto..."
-                        className="pl-8 pr-3 py-1.5 text-xs rounded-lg border border-[#E8BFCB] bg-white text-[#382A30] focus:outline-none focus:border-[#B9788B]"
+                        className="pl-8 pr-3 py-1.5 text-xs rounded-lg border border-[#DEC0CA]/60 bg-[#FFFDFB] text-[#592B40] placeholder-[#7A4E63]/65 focus:outline-none focus:border-[#A84B68]"
                       />
                     </div>
                     <select
                       value={assocSourceCatFilter}
                       onChange={(e) => setAssocSourceCatFilter(e.target.value)}
-                      className="px-2.5 py-1.5 text-xs rounded-lg border border-[#E8BFCB] bg-white text-[#382A30] focus:outline-none focus:border-[#B9788B]"
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-[#DEC0CA]/60 bg-[#FFFDFB] text-[#592B40] focus:outline-none focus:border-[#A84B68]"
                     >
                       <option value="Todas">Todas las categorías</option>
                       {categories.map((c) => (
@@ -1253,7 +1253,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                 </div>
 
                 {assocAvailableProducts.length === 0 ? (
-                  <p className="text-xs text-[#9C828D] text-center py-6 bg-white rounded-xl border border-[#F0D9E0]">
+                  <p className="text-xs text-[#7A4E63] text-center py-6 bg-[#FBF5F7] rounded-xl border border-[#DEC0CA]/45">
                     No hay más productos disponibles con el filtro actual.
                   </p>
                 ) : (
@@ -1267,15 +1267,15 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                           onClick={() => toggleProductSelection(prod.id)}
                           className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
                             isChecked
-                              ? 'bg-[#FDF4F6] border-[#B9788B] shadow-xs'
-                              : 'bg-white border-[#F0D9E0] hover:border-[#E8BFCB]'
+                              ? 'bg-[#F7ECEF]/80 border-[#A84B68] shadow-xs'
+                              : 'bg-[#FFFDFB] border-[#DEC0CA]/45 hover:border-[#A84B68]/70'
                           }`}
                         >
                           <span
                             className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 ${
                               isChecked
-                                ? 'bg-[#382A30] border-[#382A30] text-white'
-                                : 'border-[#D5B7C1] bg-white'
+                                ? 'bg-[#A84B68] border-[#A84B68] text-white'
+                                : 'border-[#DEC0CA]/70 bg-[#FFFDFB]'
                             }`}
                           >
                             {isChecked && <Check className="w-3 h-3" />}
@@ -1283,13 +1283,13 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                           <img
                             src={prod.imageUrl}
                             alt={prod.name}
-                            className="w-9 h-9 rounded-lg object-cover border border-[#F0D9E0] shrink-0"
+                            className="w-9 h-9 rounded-lg object-cover border border-[#DEC0CA]/45 shrink-0"
                           />
                           <div className="min-w-0 flex-1">
-                            <p className="text-xs font-semibold text-[#382A30] truncate">
+                            <p className="text-xs font-semibold text-[#592B40] truncate">
                               {prod.name}
                             </p>
-                            <p className="text-[11px] text-[#8B747E] truncate">
+                            <p className="text-[11px] text-[#7A4E63] truncate">
                               {prod.category}
                               {prod.subcategory ? ` › ${prod.subcategory}` : ''} ·{' '}
                               {formatCOP(prod.price)}
@@ -1303,8 +1303,8 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
               </div>
             </div>
 
-            <div className="px-5 sm:px-6 py-3.5 border-t border-[#F4E3E8] bg-white flex items-center justify-between gap-3 shrink-0">
-              <span className="text-xs text-[#6B5860]">
+            <div className="px-5 sm:px-6 py-3.5 border-t border-[#DEC0CA]/40 bg-[#FBF5F7] flex items-center justify-between gap-3 shrink-0">
+              <span className="text-xs text-[#7A4E63]">
                 {selectedProductIds.size} producto(s) seleccionado(s)
               </span>
               <div className="flex items-center gap-2">
@@ -1312,7 +1312,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                   type="button"
                   disabled={isBusy}
                   onClick={() => setAssocTarget(null)}
-                  className="px-4 py-2 rounded-xl border border-[#E8BFCB] text-xs font-medium text-[#6B5860] hover:bg-[#FDF4F6] disabled:opacity-40 cursor-pointer"
+                  className="btn-dulzara-secondary px-4 py-2 rounded-xl text-xs font-medium disabled:opacity-40 cursor-pointer"
                 >
                   Cerrar
                 </button>
@@ -1320,7 +1320,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                   type="button"
                   disabled={isBusy || selectedProductIds.size === 0}
                   onClick={handleAssignSelected}
-                  className="px-5 py-2 rounded-xl bg-[#382A30] hover:bg-[#523E47] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                  className="btn-dulzara-primary px-5 py-2 rounded-xl text-xs font-semibold disabled:opacity-40 cursor-pointer"
                 >
                   {isBusy
                     ? 'Asociando...'
@@ -1334,23 +1334,23 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
 
       {/* Safe Delete Confirmation Modal */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 overflow-hidden bg-[#382A30]/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+        <div className="fixed inset-0 z-50 overflow-hidden bg-[#592B40]/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <div
             className="fixed inset-0"
             onClick={() => !isBusy && setDeleteTarget(null)}
             aria-hidden="true"
           />
-          <div className="relative z-10 bg-[#FFFDF9] rounded-2xl border border-[#F0D9E0] shadow-xl w-full max-w-md max-h-[90dvh] overflow-y-auto p-6">
-            <h3 className="font-serif text-lg font-bold text-[#382A30]">
+          <div className="relative z-10 bg-[#FFFDFB] rounded-2xl border border-[#A6203F]/30 shadow-xl w-full max-w-md max-h-[90dvh] overflow-y-auto p-6">
+            <h3 className="font-serif text-lg font-bold text-[#592B40]">
               {deleteTarget.type === 'category'
                 ? `¿Eliminar la categoría "${deleteTarget.category.name}"?`
                 : `¿Eliminar la subcategoría "${deleteTarget.subcategory.name}"?`}
             </h3>
-            <p className="text-xs sm:text-sm text-[#6B5860] mt-2 leading-relaxed">
+            <p className="text-xs sm:text-sm text-[#7A4E63] mt-2 leading-relaxed">
               {deleteTarget.type === 'category' ? (
                 <>
                   Esta acción eliminará la categoría y sus subcategorías asociadas.{' '}
-                  <strong className="text-[#382A30]">
+                  <strong className="text-[#592B40]">
                     Los {deleteTarget.productCount} producto(s) vinculados NO serán eliminados
                   </strong>{' '}
                   y permanecerán intactos en el catálogo general.
@@ -1358,8 +1358,8 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
               ) : (
                 <>
                   Esta acción eliminará la subcategoría dentro de{' '}
-                  <strong>{deleteTarget.category.name}</strong>.{' '}
-                  <strong className="text-[#382A30]">
+                  <strong className="text-[#592B40]">{deleteTarget.category.name}</strong>.{' '}
+                  <strong className="text-[#592B40]">
                     Los {deleteTarget.productCount} producto(s) vinculados NO serán eliminados
                   </strong>{' '}
                   y seguirán perteneciendo a {deleteTarget.category.name}.
@@ -1371,7 +1371,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                 type="button"
                 disabled={isBusy}
                 onClick={() => setDeleteTarget(null)}
-                className="px-4 py-2 rounded-xl border border-[#E8BFCB] text-xs font-medium text-[#6B5860] hover:bg-[#FDF4F6] disabled:opacity-40 cursor-pointer"
+                className="btn-dulzara-secondary px-4 py-2 rounded-xl text-xs font-medium disabled:opacity-40 cursor-pointer"
               >
                 Cancelar
               </button>
@@ -1379,7 +1379,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                 type="button"
                 disabled={isBusy}
                 onClick={handleConfirmDelete}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-[#A6203F] hover:bg-[#8C1A35] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer transition-colors"
               >
                 {isBusy ? 'Eliminando...' : 'Sí, eliminar'}
               </button>

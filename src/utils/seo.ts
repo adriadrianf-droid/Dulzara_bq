@@ -6,31 +6,64 @@ import {
   OFFICIAL_CATEGORIES,
 } from '../types/store';
 import { isCatalogProductAvailable, getCommercialAvailability } from './availability';
+import {
+  SITE_CANONICAL_ORIGIN,
+  SITE_DEFAULT_OG_IMAGE,
+  SEMANTIC_HUBS,
+  SEMANTIC_HUB_LIST,
+  isSemanticHubSlug,
+  selectProductsForSemanticHub,
+  buildHomeFaqs,
+  buildHubFaqs,
+  buildCategoryFaqs,
+  buildBrandFaqs,
+  buildStoreOrganizationNode,
+  buildWebSiteNode,
+  buildOfferShippingDetails,
+  buildFaqPageNode,
+  type SemanticHubSlug,
+  type AeoFaqItem,
+} from './seoAeoContent';
 
-export const CANONICAL_ORIGIN = 'https://dulzara.vercel.app';
+export {
+  SEMANTIC_HUBS,
+  SEMANTIC_HUB_LIST,
+  isSemanticHubSlug,
+  selectProductsForSemanticHub,
+  buildHomeFaqs,
+  buildHubFaqs,
+  buildCategoryFaqs,
+  buildBrandFaqs,
+  type SemanticHubSlug,
+  type AeoFaqItem,
+};
+
+export const CANONICAL_ORIGIN = SITE_CANONICAL_ORIGIN;
+const DEFAULT_INDEX_ROBOTS =
+  'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
 
 export const HOME_SEO = {
-  title: 'Dulzara | Maquillaje, belleza y cuidado personal en Barranquilla',
+  title: 'Dulzara Store | Maquillaje Original en Barranquilla',
   description:
-    'Descubre Dulzara, tu tienda multimarca de maquillaje, productos de belleza y cuidado personal con domicilios rápidos y directos en Barranquilla y Soledad. Realiza tus pedidos fácilmente por WhatsApp.',
+    'Compra maquillaje original y skincare en Barranquilla y Soledad. Domicilios rápidos, asesoría de tonos por WhatsApp y marcas top en Dulzara Store.',
 };
 
 export const CATALOG_SEO = {
-  title: 'Catálogo de Maquillaje y Belleza en Barranquilla | Dulzara',
+  title: 'Catálogo de Maquillaje Original | Dulzara Barranquilla',
   description:
-    'Explora el catálogo completo de maquillaje, skincare, cuidado personal y marcas originales en Dulzara con domicilios rápidos en Barranquilla y Soledad.',
+    'Explora el catálogo completo de maquillaje original, skincare y accesorios en Dulzara Store con domicilios rápidos en Barranquilla y Soledad.',
 };
 
 export const CATEGORIES_INDEX_SEO = {
-  title: 'Categorías de Maquillaje, Skincare y Belleza | Dulzara Barranquilla',
+  title: 'Categorías de Maquillaje y Skincare | Dulzara Store',
   description:
-    'Navega por todas las categorías y subcategorías de maquillaje, rostro, ojos, labios, skincare y accesorios originales disponibles en Dulzara Barranquilla.',
+    'Navega por categorías de rostro, labios, ojos y cejas, skincare y accesorios originales disponibles en Dulzara Store Barranquilla y Colombia.',
 };
 
 export const BRANDS_INDEX_SEO = {
-  title: 'Marcas de Maquillaje y Belleza en Barranquilla | Dulzara',
+  title: 'Marcas de Maquillaje Original | Dulzara Barranquilla',
   description:
-    'Explora las marcas de maquillaje, skincare y belleza originales disponibles en Dulzara con domicilios rápidos y directos en Barranquilla y Soledad.',
+    'Explora marcas originales de maquillaje y cuidado facial en Dulzara Store. Domicilios rápidos en Barranquilla y Soledad y pedido por WhatsApp.',
 };
 
 export interface CategorySeoMeta {
@@ -45,45 +78,45 @@ export const CATEGORY_SEO_MAP: Record<string, CategorySeoMeta> = {
   Rostro: {
     category: 'Rostro',
     slug: 'rostro',
-    title: 'Maquillaje para el Rostro en Barranquilla y Soledad | Dulzara',
+    title: 'Maquillaje para Rostro en Barranquilla | Dulzara Store',
     description:
-      'Compra bases líquidas, correctores, rubores, iluminadores y polvos compactos en Dulzara con domicilios rápidos en Barranquilla y Soledad.',
+      'Compra bases, correctores, polvos, rubores e iluminadores originales en Dulzara Store con domicilios rápidos en Barranquilla y Soledad.',
     subtitle:
       'Bases, correctores, rubores, iluminadores y polvos compactos para realzar la luminosidad de tu piel.',
   },
   'Ojos y Cejas': {
     category: 'Ojos y Cejas',
     slug: 'ojos-y-cejas',
-    title: 'Pestañinas, Delineadores, Ojos y Cejas | Dulzara Barranquilla',
+    title: 'Maquillaje para Ojos y Cejas | Dulzara Barranquilla',
     description:
-      'Encuentra pestañinas voluminizadoras, delineadores a prueba de agua y productos para ojos y cejas en Dulzara con domicilios rápidos en Barranquilla y Soledad.',
+      'Encuentra pestañinas, delineadores de larga duración y geles de cejas originales en Dulzara Store con entrega rápida en Barranquilla y Soledad.',
     subtitle:
       'Pestañinas de larga duración, delineadores precisos y fijación duradera para miradas expresivas.',
   },
   Labios: {
     category: 'Labios',
     slug: 'labios',
-    title: 'Tintas de Labios, Delineadores y Gloss | Dulzara Barranquilla',
+    title: 'Tintas de Labios, Labiales y Gloss | Dulzara Store',
     description:
-      'Descubre tintas de labios, lápices delineadores, bálsamos y lip gloss hidratantes en Dulzara. Domicilios directos en Barranquilla y Soledad y pedido fácil por WhatsApp.',
+      'Descubre tintas de labios, labiales, delineadores y gloss hidratantes originales en Dulzara Store con domicilios en Barranquilla y Soledad.',
     subtitle:
       'Tintas, delineadores de larga duración, bálsamos y brillo espejo para unos labios radiantes.',
   },
   'Skincare y Cuidado': {
     category: 'Skincare y Cuidado',
     slug: 'skincare-y-cuidado',
-    title: 'Skincare y Productos de Cuidado Personal | Dulzara Barranquilla',
+    title: 'Skincare y Cuidado Facial en Barranquilla | Dulzara',
     description:
-      'Cuida tu piel con bálsamos hidratantes, sueros faciales y productos de cuidado personal en Dulzara con domicilios rápidos en Barranquilla y Soledad.',
+      'Cuida tu piel con sérums, mascarillas, hidratantes y cuidado facial original en Dulzara Store con envíos rápidos en Barranquilla y Soledad.',
     subtitle:
       'Rutinas de hidratación y cuidado diario para mantener tu piel suave, fresca y luminosa.',
   },
   'Kits y Accesorios': {
     category: 'Kits y Accesorios',
     slug: 'kits-y-accesorios',
-    title: 'Kits de Maquillaje y Accesorios de Belleza | Dulzara Barranquilla',
+    title: 'Kits de Maquillaje y Accesorios | Dulzara Barranquilla',
     description:
-      'Complementa tu rutina con kits de maquillaje y accesorios de belleza en Dulzara. Domicilios directos en Barranquilla y Soledad y atención personalizada por WhatsApp.',
+      'Complementa tu rutina con brochas, esponjas, kits de maquillaje y accesorios originales en Dulzara Store con entrega en Barranquilla y Soledad.',
     subtitle:
       'Kits prácticos y herramientas de belleza para aplicar tu maquillaje con acabado profesional.',
   },
@@ -96,7 +129,8 @@ export type StoreView =
   | 'category-detail'
   | 'brands'
   | 'brand-detail'
-  | 'product-detail';
+  | 'product-detail'
+  | 'semantic-hub';
 
 export interface ParsedStoreRoute {
   view: StoreView;
@@ -108,6 +142,7 @@ export interface ParsedStoreRoute {
   subcategorySlug: string | null;
   brand: Brand | null;
   brandSlug: string | null;
+  hubSlug: SemanticHubSlug | null;
   searchParam: string | null;
   shouldRedirectTo: string | null;
 }
@@ -256,6 +291,7 @@ function emptyRoute(overrides: Partial<ParsedStoreRoute>): ParsedStoreRoute {
     subcategorySlug: null,
     brand: null,
     brandSlug: null,
+    hubSlug: null,
     searchParam: null,
     shouldRedirectTo: null,
     ...overrides,
@@ -281,6 +317,14 @@ export function parseStorePath(
     } catch {
       // Ignored
     }
+  }
+
+  // Semantic Hubs: /maquillaje-barranquilla, /maquillaje-clima-calido, /maquillaje-viral-colombia
+  if (parts.length === 1 && isSemanticHubSlug(parts[0])) {
+    return emptyRoute({
+      view: 'semantic-hub',
+      hubSlug: parts[0],
+    });
   }
 
   // /catalogo
@@ -458,6 +502,29 @@ function setCanonicalUrl(url: string) {
   link.setAttribute('href', url);
 }
 
+function setAlternateHreflang(url: string) {
+  if (typeof document === 'undefined') return;
+  for (const lang of ['es-CO', 'x-default']) {
+    let link = document.head.querySelector(
+      `link[rel="alternate"][hreflang="${lang}"]`
+    ) as HTMLLinkElement | null;
+    if (!link) {
+      link = document.createElement('link');
+      link.setAttribute('rel', 'alternate');
+      link.setAttribute('hreflang', lang);
+      document.head.appendChild(link);
+    }
+    link.setAttribute('href', url);
+  }
+}
+
+function clampMetaDescription(raw: string, fallback: string): string {
+  const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return fallback;
+  if (clean.length <= 155) return clean;
+  return `${clean.slice(0, 152).trimEnd()}...`;
+}
+
 function getSchemaOfferAvailability(product: Product): string {
   const state = getCommercialAvailability(product);
   if (state === 'out_of_stock') return 'https://schema.org/OutOfStock';
@@ -465,29 +532,36 @@ function getSchemaOfferAvailability(product: Product): string {
   return 'https://schema.org/InStock';
 }
 
-function buildProductSchemaObject(product: Product, brands: Brand[] = []) {
+function buildProductSchemaObject(
+  product: Product,
+  brands: Brand[] = [],
+  settings?: StoreSettings
+) {
   const slug = getProductSlug(product);
   const productUrl = `${CANONICAL_ORIGIN}/productos/${slug}`;
 
   const images: string[] = [];
-  if (product.imageUrl && product.imageUrl.startsWith('http')) {
+  if (product.imageUrl && /^https?:\/\//i.test(product.imageUrl)) {
     images.push(product.imageUrl);
   }
   if (Array.isArray(product.galleryImages)) {
     for (const extra of product.galleryImages) {
-      if (extra && extra.startsWith('http') && !images.includes(extra)) {
+      if (extra && /^https?:\/\//i.test(extra) && !images.includes(extra)) {
         images.push(extra);
       }
     }
   }
   if (images.length === 0) {
-    images.push(`${CANONICAL_ORIGIN}/favicon-512x512.png`);
+    images.push(SITE_DEFAULT_OG_IMAGE);
   }
 
   const matchedBrand =
     product.isRecognizedBrand && product.brandId
       ? brands.find((b) => b.id === product.brandId)
       : undefined;
+
+  const safePrice = Math.max(0, Math.round(Number(product.price) || 0));
+  const shippingDetails = buildOfferShippingDetails(safePrice, settings);
 
   return {
     '@type': 'Product',
@@ -503,24 +577,23 @@ function buildProductSchemaObject(product: Product, brands: Brand[] = []) {
     brand: matchedBrand
       ? {
           '@type': 'Brand',
+          '@id': `${CANONICAL_ORIGIN}/marcas/${getBrandSlug(matchedBrand)}#brand`,
           name: matchedBrand.name,
           url: `${CANONICAL_ORIGIN}/marcas/${getBrandSlug(matchedBrand)}`,
         }
       : {
           '@type': 'Brand',
-          name: 'Dulzara',
+          name: 'Dulzara Store',
         },
     offers: {
       '@type': 'Offer',
       url: productUrl,
       priceCurrency: 'COP',
-      price: String(Math.max(0, Math.round(Number(product.price) || 0))),
+      price: String(safePrice),
       availability: getSchemaOfferAvailability(product),
       itemCondition: 'https://schema.org/NewCondition',
-      seller: {
-        '@type': 'Organization',
-        name: 'Dulzara',
-      },
+      seller: { '@id': `${CANONICAL_ORIGIN}/#store` },
+      ...(shippingDetails ? { shippingDetails } : {}),
     },
   };
 }
@@ -534,6 +607,7 @@ export function updatePageSEO(params: {
   view?: StoreView;
   selectedBrand?: Brand | null;
   activeBrandSlug?: string | null;
+  activeHubSlug?: SemanticHubSlug | null;
   brands?: Brand[];
   categories?: CategoryItem[];
   hasActiveFilters?: boolean;
@@ -550,6 +624,7 @@ export function updatePageSEO(params: {
     view = 'home',
     selectedBrand = null,
     activeBrandSlug = null,
+    activeHubSlug = null,
     brands = [],
     categories = [],
     hasActiveFilters = false,
@@ -557,17 +632,26 @@ export function updatePageSEO(params: {
     isNotFound = false,
   } = params;
 
+  if (document.documentElement.lang !== 'es-CO') {
+    document.documentElement.lang = 'es-CO';
+  }
+
   let title = HOME_SEO.title;
   let description = HOME_SEO.description;
   let canonicalPath = '/';
-  let ogImage = `${CANONICAL_ORIGIN}/favicon-512x512.png`;
-  let robots = 'index, follow, max-image-preview:large';
+  let ogImage = SITE_DEFAULT_OG_IMAGE;
+  let robots = DEFAULT_INDEX_ROBOTS;
 
   if (isAdminPanelActive) {
-    title = 'Panel Administrativo | Dulzara';
-    description = 'Panel privado de gestión de tienda Dulzara.';
+    title = 'Panel Administrativo | Dulzara Store';
+    description = 'Panel privado de gestión de tienda Dulzara Store.';
     canonicalPath = '/';
     robots = 'noindex, nofollow';
+  } else if (view === 'semantic-hub' && activeHubSlug && SEMANTIC_HUBS[activeHubSlug]) {
+    const hub = SEMANTIC_HUBS[activeHubSlug];
+    canonicalPath = hub.path;
+    title = hub.seoTitle;
+    description = hub.seoDescription;
   } else if (selectedProduct) {
     const slug = getProductSlug(selectedProduct);
     canonicalPath = `/productos/${slug}`;
@@ -575,19 +659,20 @@ export function updatePageSEO(params: {
       selectedProduct.isRecognizedBrand && selectedProduct.brandId
         ? brands.find((b) => b.id === selectedProduct.brandId)
         : undefined;
-    title = prodBrand
-      ? `${selectedProduct.name} · ${prodBrand.name} | Dulzara Barranquilla`
+    const rawTitle = prodBrand
+      ? `${selectedProduct.name} · ${prodBrand.name} | Dulzara`
       : `${selectedProduct.name} | Dulzara Barranquilla`;
+    title = rawTitle.length > 62 ? `${selectedProduct.name} | Dulzara` : rawTitle;
     const rawDesc =
       selectedProduct.shortDescription && selectedProduct.description
         ? `${selectedProduct.shortDescription} ${selectedProduct.description}`
         : selectedProduct.description || selectedProduct.shortDescription || HOME_SEO.description;
-    description = rawDesc.length > 158 ? `${rawDesc.slice(0, 155).trim()}...` : rawDesc;
-    if (selectedProduct.imageUrl && selectedProduct.imageUrl.startsWith('http')) {
+    description = clampMetaDescription(rawDesc, HOME_SEO.description);
+    if (selectedProduct.imageUrl && /^https?:\/\//i.test(selectedProduct.imageUrl)) {
       ogImage = selectedProduct.imageUrl;
     }
   } else if (view === 'product-detail' && isNotFound) {
-    title = 'Producto no encontrado | Dulzara';
+    title = 'Producto no encontrado | Dulzara Store';
     description = CATALOG_SEO.description;
     canonicalPath = '/catalogo';
     robots = 'noindex, follow';
@@ -595,24 +680,25 @@ export function updatePageSEO(params: {
     if (selectedBrand) {
       const brandSlug = getBrandSlug(selectedBrand);
       canonicalPath = `/marcas/${brandSlug}`;
-      title = `${selectedBrand.name} en Dulzara | Maquillaje y Belleza en Barranquilla`;
+      title = `${selectedBrand.name} Original en Barranquilla | Dulzara`;
       const rawBrandDesc = selectedBrand.description
         ? `${selectedBrand.description} Compra ${selectedBrand.name} original en Dulzara con domicilios rápidos en Barranquilla y Soledad.`
-        : `Compra productos originales de ${selectedBrand.name} en Dulzara. Maquillaje y cuidado personal con domicilios rápidos en Barranquilla y Soledad y pedido fácil por WhatsApp.`;
-      description =
-        rawBrandDesc.length > 158 ? `${rawBrandDesc.slice(0, 155).trim()}...` : rawBrandDesc;
-      if (selectedBrand.logoUrl && selectedBrand.logoUrl.startsWith('http')) {
+        : `Compra productos originales de ${selectedBrand.name} en Dulzara Store. Maquillaje y cuidado facial con domicilios en Barranquilla y Soledad.`;
+      description = clampMetaDescription(rawBrandDesc, BRANDS_INDEX_SEO.description);
+      if (selectedBrand.logoUrl && /^https?:\/\//i.test(selectedBrand.logoUrl)) {
         ogImage = selectedBrand.logoUrl;
       }
       const brandCount = products.filter(
         (p) => p.isRecognizedBrand && p.brandId === selectedBrand.id && isCatalogProductAvailable(p)
       ).length;
-      if (brandCount === 0 || hasActiveFilters) {
+      if (brandCount === 0) {
         robots = 'noindex, follow';
+      } else if (hasActiveFilters) {
+        robots = 'noindex, nofollow';
       }
     } else {
       canonicalPath = activeBrandSlug ? `/marcas/${toSlug(activeBrandSlug)}` : '/marcas';
-      title = isNotFound ? 'Marca no encontrada | Dulzara' : 'Marcas de Belleza | Dulzara Barranquilla';
+      title = isNotFound ? 'Marca no encontrada | Dulzara Store' : BRANDS_INDEX_SEO.title;
       description = BRANDS_INDEX_SEO.description;
       if (isNotFound) robots = 'noindex, follow';
     }
@@ -630,42 +716,49 @@ export function updatePageSEO(params: {
     const dynCat = categories.find(
       (c) => c.name.toLowerCase() === activeCategory.toLowerCase()
     );
-    if (dynCat?.imageUrl && dynCat.imageUrl.startsWith('http')) {
+    if (dynCat?.imageUrl && /^https?:\/\//i.test(dynCat.imageUrl)) {
       ogImage = dynCat.imageUrl;
     }
 
     if (activeSubcategory) {
       const subSlug = getSubcategorySlug(activeSubcategory, activeCategory, categories);
       canonicalPath = `/categorias/${catSlug}/${subSlug}`;
-      title = `${activeSubcategory} de ${activeCategory} en Barranquilla | Dulzara`;
-      description = `Compra ${activeSubcategory.toLowerCase()} en nuestra sección de ${activeCategory} en Dulzara. Productos originales con domicilios rápidos en Barranquilla y Soledad.`;
+      title = `${activeSubcategory} · ${activeCategory} | Dulzara Barranquilla`;
+      description = clampMetaDescription(
+        `Compra ${activeSubcategory.toLowerCase()} de ${activeCategory} originales en Dulzara Store con domicilios rápidos en Barranquilla y Soledad.`,
+        CATALOG_SEO.description
+      );
     } else {
       canonicalPath = `/categorias/${catSlug}`;
       title = catMeta
         ? catMeta.title
-        : `${activeCategory} en Barranquilla y Soledad | Dulzara`;
-      description =
+        : `${activeCategory} en Barranquilla | Dulzara Store`;
+      description = clampMetaDescription(
         dynCat?.description ||
-        catMeta?.description ||
-        `Explora nuestra colección de ${activeCategory} en Dulzara con domicilios en Barranquilla y Soledad y pedido fácil por WhatsApp.`;
+          catMeta?.description ||
+          `Explora nuestra colección de ${activeCategory} original en Dulzara Store con domicilios en Barranquilla y Soledad.`,
+        CATALOG_SEO.description
+      );
     }
 
-    if (hasActiveFilters || isNotFound) {
+    if (isNotFound) {
       robots = 'noindex, follow';
+    } else if (hasActiveFilters) {
+      robots = 'noindex, nofollow';
     }
   } else if (view === 'catalog') {
     canonicalPath = '/catalogo';
     title = CATALOG_SEO.title;
     description = CATALOG_SEO.description;
     if (hasActiveFilters) {
-      robots = 'noindex, follow';
+      robots = 'noindex, nofollow';
     }
   } else {
     canonicalPath = '/';
     title = HOME_SEO.title;
     description = HOME_SEO.description;
     if (hasActiveFilters) {
-      robots = 'noindex, follow';
+      robots = 'noindex, nofollow';
     }
   }
 
@@ -679,72 +772,94 @@ export function updatePageSEO(params: {
   setMetaTag('property', 'og:title', title);
   setMetaTag('property', 'og:description', description);
   setMetaTag('property', 'og:url', canonicalUrl);
-  setMetaTag('property', 'og:site_name', 'Dulzara');
+  setMetaTag('property', 'og:site_name', 'Dulzara Store');
   setMetaTag('property', 'og:image', ogImage);
-  setMetaTag('name', 'application-name', 'Dulzara');
+  setMetaTag('name', 'application-name', 'Dulzara Store');
   setMetaTag('name', 'twitter:card', 'summary_large_image');
   setMetaTag('name', 'twitter:title', title);
   setMetaTag('name', 'twitter:description', description);
   setMetaTag('name', 'twitter:image', ogImage);
   setCanonicalUrl(canonicalUrl);
+  setAlternateHreflang(canonicalUrl);
 
-  // Build Schema.org JSON-LD
-  const websiteGraphNode = {
-    '@type': 'WebSite',
-    '@id': `${CANONICAL_ORIGIN}/#website`,
-    name: 'Dulzara',
-    alternateName: ['Dulzara Cosméticos', 'Dulzara Barranquilla'],
-    url: `${CANONICAL_ORIGIN}/`,
-    potentialAction: {
-      '@type': 'SearchAction',
-      target: {
-        '@type': 'EntryPoint',
-        urlTemplate: `${CANONICAL_ORIGIN}/catalogo?q={search_term_string}`,
-      },
-      'query-input': 'required name=search_term_string',
-    },
-  };
+  // Build Interconnected Schema.org JSON-LD @graph
+  const activeCategoryNames = Array.from(
+    new Set(
+      (categories.length > 0 ? categories.map((c) => c.name) : OFFICIAL_CATEGORIES).filter(Boolean)
+    )
+  );
+  const storeGraphNode = buildStoreOrganizationNode({
+    settings,
+    brands,
+    categories: activeCategoryNames,
+    origin: CANONICAL_ORIGIN,
+  });
+  const websiteGraphNode = buildWebSiteNode(CANONICAL_ORIGIN);
 
-  const storeGraphNode = {
-    '@type': ['Organization', 'OnlineStore'],
-    '@id': `${CANONICAL_ORIGIN}/#store`,
-    name: 'Dulzara',
-    alternateName: 'Dulzara Cosméticos',
-    url: `${CANONICAL_ORIGIN}/`,
-    logo: {
-      '@type': 'ImageObject',
-      url: `${CANONICAL_ORIGIN}/favicon-512x512.png`,
-      width: 512,
-      height: 512,
-    },
-    image: `${CANONICAL_ORIGIN}/favicon-512x512.png`,
-    description: HOME_SEO.description,
-    currenciesAccepted: 'COP',
-    priceRange: '$$',
-    address: {
-      '@type': 'PostalAddress',
-      addressLocality: 'Barranquilla',
-      addressRegion: 'Atlántico',
-      addressCountry: 'CO',
-    },
-    areaServed: [
-      { '@type': 'City', name: 'Barranquilla' },
-      { '@type': 'City', name: 'Soledad' },
-    ],
-    sameAs: settings.instagramHandle
-      ? [`https://instagram.com/${settings.instagramHandle.replace('@', '').trim()}`]
-      : ['https://instagram.com/dulzara_bq'],
-  };
+  const graph: unknown[] = [storeGraphNode, websiteGraphNode];
 
-  const graph: unknown[] = [websiteGraphNode, storeGraphNode];
+  if (view === 'semantic-hub' && activeHubSlug && SEMANTIC_HUBS[activeHubSlug] && !isAdminPanelActive) {
+    const hub = SEMANTIC_HUBS[activeHubSlug];
+    const matchedProducts = selectProductsForSemanticHub(activeHubSlug, products, { limit: 24 });
+    const hubFaqs = buildHubFaqs(activeHubSlug, {
+      settings,
+      matchedProducts,
+      brands,
+    });
 
-  if (selectedProduct && !isAdminPanelActive) {
+    graph.push({
+      '@type': 'CollectionPage',
+      '@id': `${canonicalUrl}#webpage`,
+      url: canonicalUrl,
+      name: title,
+      description,
+      inLanguage: 'es-CO',
+      isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
+      about: { '@id': `${CANONICAL_ORIGIN}/#store` },
+    });
+
+    graph.push({
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'Inicio', item: `${CANONICAL_ORIGIN}/` },
+        { '@type': 'ListItem', position: 2, name: hub.navLabel, item: canonicalUrl },
+      ],
+    });
+
+    if (matchedProducts.length > 0) {
+      graph.push({
+        '@type': 'ItemList',
+        name: hub.h1,
+        url: canonicalUrl,
+        numberOfItems: matchedProducts.length,
+        itemListElement: matchedProducts.slice(0, 24).map((prod, idx) => ({
+          '@type': 'ListItem',
+          position: idx + 1,
+          url: `${CANONICAL_ORIGIN}/productos/${getProductSlug(prod)}`,
+          item: buildProductSchemaObject(prod, brands, settings),
+        })),
+      });
+    }
+
+    const faqNode = buildFaqPageNode(canonicalUrl, hubFaqs);
+    if (faqNode) graph.push(faqNode);
+  } else if (selectedProduct && !isAdminPanelActive) {
     const catSlug = getCategorySlug(selectedProduct.category, categories);
     const subSlug = selectedProduct.subcategory
       ? getSubcategorySlug(selectedProduct.subcategory, selectedProduct.category, categories)
       : null;
 
-    graph.push(buildProductSchemaObject(selectedProduct, brands));
+    graph.push({
+      '@type': 'WebPage',
+      '@id': `${canonicalUrl}#webpage`,
+      url: canonicalUrl,
+      name: title,
+      description,
+      inLanguage: 'es-CO',
+      isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
+      mainEntity: { '@id': `${canonicalUrl}#product` },
+    });
+    graph.push(buildProductSchemaObject(selectedProduct, brands, settings));
     graph.push({
       '@type': 'BreadcrumbList',
       itemListElement: [
@@ -786,6 +901,11 @@ export function updatePageSEO(params: {
     const brandProducts = products.filter(
       (p) => p.isRecognizedBrand && p.brandId === selectedBrand.id
     );
+    const brandFaqs = buildBrandFaqs({
+      brand: selectedBrand,
+      products: brandProducts,
+      settings,
+    });
 
     graph.push({
       '@type': 'Brand',
@@ -793,7 +913,7 @@ export function updatePageSEO(params: {
       name: selectedBrand.name,
       url: brandUrl,
       ...(selectedBrand.description ? { description: selectedBrand.description } : {}),
-      ...(selectedBrand.logoUrl && selectedBrand.logoUrl.startsWith('http')
+      ...(selectedBrand.logoUrl && /^https?:\/\//i.test(selectedBrand.logoUrl)
         ? { logo: selectedBrand.logoUrl }
         : {}),
     });
@@ -804,6 +924,7 @@ export function updatePageSEO(params: {
       url: brandUrl,
       name: title,
       description,
+      inLanguage: 'es-CO',
       isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
       about: { '@id': `${brandUrl}#brand` },
     });
@@ -820,17 +941,20 @@ export function updatePageSEO(params: {
     if (brandProducts.length > 0) {
       graph.push({
         '@type': 'ItemList',
-        name: `Productos de ${selectedBrand.name} en Dulzara`,
+        name: `Productos originales de ${selectedBrand.name} en Dulzara`,
         url: brandUrl,
         numberOfItems: brandProducts.length,
         itemListElement: brandProducts.slice(0, 30).map((prod, idx) => ({
           '@type': 'ListItem',
           position: idx + 1,
           url: `${CANONICAL_ORIGIN}/productos/${getProductSlug(prod)}`,
-          item: buildProductSchemaObject(prod, brands),
+          item: buildProductSchemaObject(prod, brands, settings),
         })),
       });
     }
+
+    const faqNode = buildFaqPageNode(brandUrl, brandFaqs);
+    if (faqNode) graph.push(faqNode);
   } else if (view === 'brands' && !isAdminPanelActive) {
     graph.push({
       '@type': 'CollectionPage',
@@ -838,6 +962,7 @@ export function updatePageSEO(params: {
       url: `${CANONICAL_ORIGIN}/marcas`,
       name: BRANDS_INDEX_SEO.title,
       description: BRANDS_INDEX_SEO.description,
+      inLanguage: 'es-CO',
       isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
     });
 
@@ -852,7 +977,7 @@ export function updatePageSEO(params: {
     if (brands.length > 0) {
       graph.push({
         '@type': 'ItemList',
-        name: 'Marcas de Belleza Disponibles en Dulzara',
+        name: 'Marcas de Belleza Originales en Dulzara Store',
         url: `${CANONICAL_ORIGIN}/marcas`,
         numberOfItems: brands.length,
         itemListElement: brands.map((brand, idx) => ({
@@ -861,6 +986,7 @@ export function updatePageSEO(params: {
           url: `${CANONICAL_ORIGIN}/marcas/${getBrandSlug(brand)}`,
           item: {
             '@type': 'Brand',
+            '@id': `${CANONICAL_ORIGIN}/marcas/${getBrandSlug(brand)}#brand`,
             name: brand.name,
             url: `${CANONICAL_ORIGIN}/marcas/${getBrandSlug(brand)}`,
           },
@@ -874,6 +1000,7 @@ export function updatePageSEO(params: {
       url: `${CANONICAL_ORIGIN}/categorias`,
       name: CATEGORIES_INDEX_SEO.title,
       description: CATEGORIES_INDEX_SEO.description,
+      inLanguage: 'es-CO',
       isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
     });
 
@@ -896,6 +1023,12 @@ export function updatePageSEO(params: {
       }
       return true;
     });
+    const catFaqs = buildCategoryFaqs({
+      categoryName: activeCategory,
+      subcategoryName: activeSubcategory,
+      products: listProducts,
+      settings,
+    });
 
     graph.push({
       '@type': 'CollectionPage',
@@ -903,6 +1036,7 @@ export function updatePageSEO(params: {
       url: canonicalUrl,
       name: title,
       description,
+      inLanguage: 'es-CO',
       isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
     });
 
@@ -927,19 +1061,22 @@ export function updatePageSEO(params: {
       graph.push({
         '@type': 'ItemList',
         name: activeSubcategory
-          ? `${activeSubcategory} en ${activeCategory} - Dulzara`
-          : `Catálogo de ${activeCategory} - Dulzara`,
+          ? `${activeSubcategory} en ${activeCategory} - Dulzara Store`
+          : `Catálogo de ${activeCategory} - Dulzara Store`,
         url: canonicalUrl,
         numberOfItems: listProducts.length,
         itemListElement: listProducts.slice(0, 24).map((prod, idx) => ({
           '@type': 'ListItem',
           position: idx + 1,
           url: `${CANONICAL_ORIGIN}/productos/${getProductSlug(prod)}`,
-          item: buildProductSchemaObject(prod, brands),
+          item: buildProductSchemaObject(prod, brands, settings),
         })),
       });
     }
-  } else if (!isAdminPanelActive && products.length > 0) {
+
+    const faqNode = buildFaqPageNode(canonicalUrl, catFaqs);
+    if (faqNode) graph.push(faqNode);
+  } else if (!isAdminPanelActive) {
     if (view === 'catalog') {
       graph.push({
         '@type': 'CollectionPage',
@@ -947,6 +1084,7 @@ export function updatePageSEO(params: {
         url: `${CANONICAL_ORIGIN}/catalogo`,
         name: CATALOG_SEO.title,
         description: CATALOG_SEO.description,
+        inLanguage: 'es-CO',
         isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
       });
       graph.push({
@@ -956,20 +1094,41 @@ export function updatePageSEO(params: {
           { '@type': 'ListItem', position: 2, name: 'Catálogo', item: `${CANONICAL_ORIGIN}/catalogo` },
         ],
       });
+    } else {
+      graph.push({
+        '@type': 'WebPage',
+        '@id': `${CANONICAL_ORIGIN}/#webpage`,
+        url: `${CANONICAL_ORIGIN}/`,
+        name: HOME_SEO.title,
+        description: HOME_SEO.description,
+        inLanguage: 'es-CO',
+        isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
+        about: { '@id': `${CANONICAL_ORIGIN}/#store` },
+      });
+      const homeFaqs = buildHomeFaqs({
+        settings,
+        productCount: products.length,
+        brands,
+        categories: activeCategoryNames,
+      });
+      const faqNode = buildFaqPageNode(`${CANONICAL_ORIGIN}/`, homeFaqs);
+      if (faqNode) graph.push(faqNode);
     }
 
-    graph.push({
-      '@type': 'ItemList',
-      name: 'Catálogo Oficial Dulzara - Maquillaje y Cuidado Personal',
-      url: canonicalUrl,
-      numberOfItems: products.length,
-      itemListElement: products.slice(0, 24).map((prod, idx) => ({
-        '@type': 'ListItem',
-        position: idx + 1,
-        url: `${CANONICAL_ORIGIN}/productos/${getProductSlug(prod)}`,
-        item: buildProductSchemaObject(prod, brands),
-      })),
-    });
+    if (products.length > 0) {
+      graph.push({
+        '@type': 'ItemList',
+        name: 'Catálogo Oficial Dulzara Store - Maquillaje y Cuidado Personal',
+        url: canonicalUrl,
+        numberOfItems: products.length,
+        itemListElement: products.slice(0, 24).map((prod, idx) => ({
+          '@type': 'ListItem',
+          position: idx + 1,
+          url: `${CANONICAL_ORIGIN}/productos/${getProductSlug(prod)}`,
+          item: buildProductSchemaObject(prod, brands, settings),
+        })),
+      });
+    }
   }
 
   const jsonLdPayload = {
@@ -977,10 +1136,13 @@ export function updatePageSEO(params: {
     '@graph': graph,
   };
 
-  let scriptEl = document.getElementById('dulzara-schema-jsonld') as HTMLScriptElement | null;
+  // Update the unified script tag in-place (avoid duplicate static + dynamic JSON-LD blocks)
+  let scriptEl =
+    (document.getElementById('dulzara-seo-schema') as HTMLScriptElement | null) ||
+    (document.getElementById('dulzara-schema-jsonld') as HTMLScriptElement | null);
   if (!scriptEl) {
     scriptEl = document.createElement('script');
-    scriptEl.id = 'dulzara-schema-jsonld';
+    scriptEl.id = 'dulzara-seo-schema';
     scriptEl.type = 'application/ld+json';
     document.head.appendChild(scriptEl);
   }

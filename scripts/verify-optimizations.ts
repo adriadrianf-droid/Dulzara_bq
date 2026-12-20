@@ -691,6 +691,10 @@ async function run() {
     default: seoPageHandler,
     resetSeoCacheForTesting,
   } = await import('../api/seo-page');
+  const {
+    default: llmsHandler,
+    resetLlmsCacheForTesting,
+  } = await import('../api/llms');
   const realFirestoreSdk = await import('firebase/firestore');
 
   const emulator = new InMemoryFirestoreEmulator();
@@ -755,6 +759,7 @@ async function run() {
     resetCatalogRevalidateStateForTesting();
     resetSitemapCacheForTesting();
     resetSeoCacheForTesting();
+    resetLlmsCacheForTesting();
     delete process.env.ORDER_BACKUP_WEBHOOK_URL;
     delete process.env.ORDER_BACKUP_WEBHOOK_SECRET;
     delete process.env.ORDER_INTEGRITY_SECRET;
@@ -4460,6 +4465,361 @@ async function run() {
         const diskPath = path.join(process.cwd(), 'public', refPath.replace(/^\//, ''));
         assert.ok(fs.existsSync(diskPath), `Referencia rota detectada: ${refPath} no existe en disco`);
       }
+    }
+  );
+
+  // =========================================================================
+  // TEST 39: Unified JSON-LD @graph, AEO FAQs, hreflang, and zero fake AggregateRating across SSR routes
+  // =========================================================================
+  await test(
+    '39. SSR SEO/AEO/GEO (@graph unificado, FAQPage sincronizado con <details>, hreflang es-CO, hubs semánticos y 0 AggregateRating falsos)',
+    async () => {
+      resetAll();
+      const origFetch = globalThis.fetch;
+      let firestoreDirectCalls = 0;
+
+      // Block live network / Firestore so SSR must serve from backup with 0 Firestore reads
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('firestore.googleapis.com')) {
+          firestoreDirectCalls += 1;
+        }
+        return {
+          ok: false,
+          status: 503,
+          text: async () => 'Offline test',
+          json: async () => ({ error: 'offline' }),
+        } as unknown as Response;
+      }) as typeof fetch;
+
+      const extractJsonLd = (html: string): Record<string, unknown> => {
+        const matches = Array.from(
+          html.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)
+        );
+        assert.equal(matches.length, 1, 'Cada página SSR debe emitir exactamente 1 bloque JSON-LD @graph unificado');
+        return JSON.parse(matches[0][1]) as Record<string, unknown>;
+      };
+
+      try {
+        // Sample a real brand with >= 1 available product & a real product slug from backup
+        const firstBrand = (realStaticBackup.brands.find((b) =>
+          realStaticBackup.products.some(
+            (p) =>
+              p.isActive !== false &&
+              p.isRecognizedBrand === true &&
+              p.brandId === b.id &&
+              p.catalogAvailability !== 'out_of_stock'
+          )
+        ) || realStaticBackup.brands[0]) as Record<string, unknown>;
+        const firstBrandSlug = String(firstBrand.slug || firstBrand.name || '')
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9\s-]/g, '')
+          .trim()
+          .replace(/\s+/g, '-');
+        const firstProdSlug = String(validSimpleProduct.slug || validSimpleProduct.name || '')
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9\s-]/g, '')
+          .trim()
+          .replace(/\s+/g, '-');
+
+        const routesToVerify = [
+          '/',
+          '/maquillaje-barranquilla',
+          '/maquillaje-clima-calido',
+          '/maquillaje-viral-colombia',
+          '/categorias/rostro',
+          `/marcas/${firstBrandSlug}`,
+          `/productos/${firstProdSlug}`,
+        ];
+
+        for (const routePath of routesToVerify) {
+          const mock = createMockApiRes();
+          await seoPageHandler(
+            { method: 'GET', url: `/api/seo-page?path=${encodeURIComponent(routePath)}` },
+            mock.res
+          );
+          assert.equal(mock.getStatus(), 200, `Ruta SSR ${routePath} debe responder 200`);
+          const html = String(mock.getBody());
+
+          assert.ok(html.includes('<html lang="es-CO">'), `${routePath} debe declarar lang="es-CO"`);
+          assert.ok(html.includes('hreflang="es-CO"'), `${routePath} debe incluir hreflang="es-CO"`);
+          assert.ok(html.includes('hreflang="x-default"'), `${routePath} debe incluir hreflang="x-default"`);
+          const isBrandWithNoAvailableStock =
+            routePath.startsWith('/marcas/') &&
+            !realStaticBackup.products.some((p) => {
+              if (p.isActive === false || p.isRecognizedBrand !== true || p.brandId !== firstBrand.id) {
+                return false;
+              }
+              if (p.catalogAvailability === 'available') return true;
+              if (p.catalogAvailability === 'unavailable' || p.catalogAvailability === 'out_of_stock') {
+                return false;
+              }
+              const shades = Array.isArray(p.shades) ? (p.shades as Array<{ stock?: number }>) : [];
+              return shades.length > 0 ? shades.some((s) => Number(s.stock) > 0) : Number(p.stock) > 0;
+            });
+          if (isBrandWithNoAvailableStock) {
+            assert.ok(
+              html.includes('content="noindex, follow"'),
+              `${routePath} sin stock disponible debe emitir white-hat noindex, follow`
+            );
+          } else {
+            assert.ok(html.includes('max-snippet:-1'), `${routePath} debe incluir max-snippet:-1`);
+          }
+          assert.equal(
+            html.includes('AggregateRating'),
+            false,
+            `${routePath} nunca debe inventar AggregateRating`
+          );
+
+          const parsed = extractJsonLd(html);
+          assert.equal(parsed['@context'], 'https://schema.org');
+          const graph = parsed['@graph'] as Array<Record<string, unknown>>;
+          assert.ok(Array.isArray(graph) && graph.length >= 2, `${routePath} debe tener @graph poblado`);
+
+          const storeNode = graph.find((n) => Array.isArray(n['@type']) && (n['@type'] as string[]).includes('HealthAndBeautyBusiness'));
+          assert.ok(storeNode, `${routePath} debe incluir entidad Organization + OnlineStore + HealthAndBeautyBusiness`);
+          const areaServedJson = JSON.stringify(storeNode.areaServed || []);
+          assert.ok(areaServedJson.includes('Barranquilla'), 'areaServed debe incluir Barranquilla');
+          assert.ok(areaServedJson.includes('Soledad'), 'areaServed debe incluir Soledad');
+          assert.ok(areaServedJson.includes('Puerto Colombia'), 'areaServed debe incluir Puerto Colombia');
+          assert.ok(areaServedJson.includes('Colombia'), 'areaServed debe incluir Colombia');
+
+          if (routePath === '/' || routePath.startsWith('/maquillaje-') || routePath.startsWith('/categorias/') || routePath.startsWith('/marcas/')) {
+            const faqNode = graph.find((n) => n['@type'] === 'FAQPage');
+            assert.ok(faqNode, `${routePath} debe incluir nodo FAQPage en @graph`);
+            const questions = faqNode.mainEntity as Array<{ name: string; acceptedAnswer: { text: string } }>;
+            assert.ok(Array.isArray(questions) && questions.length >= 3, `${routePath} debe incluir >=3 preguntas FAQ`);
+            assert.ok(html.includes('<details'), `${routePath} debe renderizar preguntas FAQ visibles en <details>`);
+          }
+
+          if (routePath.startsWith('/productos/')) {
+            const prodNode = graph.find((n) => n['@type'] === 'Product');
+            assert.ok(prodNode, 'Ficha de producto debe emitir nodo Product');
+            const offers = prodNode.offers as Record<string, unknown>;
+            assert.equal(offers.priceCurrency, 'COP');
+            assert.ok(Number(offers.price) > 0, 'Product Offer debe tener precio real > 0');
+            assert.equal((offers.seller as Record<string, unknown>)?.['@id'], 'https://dulzara.vercel.app/#store');
+          }
+        }
+
+        assert.equal(firestoreDirectCalls, 0, 'SSR SEO no debe realizar lecturas directas a Firestore cuando existe respaldo');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 40: /llms.txt & /llms-full.txt (GEO Markdown endpoints) — valid, clean, resilient
+  // =========================================================================
+  await test(
+    '40. /llms.txt y /llms-full.txt sirven Markdown válido para motores de IA sin campos privados, sin Base64 y con resiliencia 200 ante 429',
+    async () => {
+      resetAll();
+      const origFetch = globalThis.fetch;
+      let firestoreCalls = 0;
+
+      // Simulate Firestore 429 outage -> must still return HTTP 200 cleanly from static backup
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (String(input).includes('firestore.googleapis.com')) firestoreCalls += 1;
+        return {
+          ok: false,
+          status: 429,
+          text: async () => 'RESOURCE_EXHAUSTED',
+          json: async () => ({ error: { code: 429 } }),
+        } as unknown as Response;
+      }) as typeof fetch;
+
+      try {
+        const sumRes = createMockApiRes();
+        await llmsHandler({ method: 'GET', url: '/llms.txt', query: { mode: 'summary' } }, sumRes.res);
+        assert.equal(sumRes.getStatus(), 200);
+        assert.equal(sumRes.getHeaders()['content-type'], 'text/markdown; charset=utf-8');
+        assert.equal(
+          sumRes.getHeaders()['cache-control'],
+          'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
+        );
+        const sumBody = String(sumRes.getBody());
+        assert.ok(sumBody.startsWith('# Dulzara Store'), '/llms.txt debe iniciar con H1 # Dulzara Store');
+        assert.ok(sumBody.includes('https://dulzara.vercel.app/maquillaje-barranquilla'));
+        assert.ok(sumBody.includes('https://dulzara.vercel.app/maquillaje-clima-calido'));
+        assert.ok(sumBody.includes('https://dulzara.vercel.app/maquillaje-viral-colombia'));
+        assert.ok(sumBody.includes('https://dulzara.vercel.app/llms-full.txt'));
+        assert.ok(sumBody.includes('https://dulzara.vercel.app/sitemap.xml'));
+
+        const fullRes = createMockApiRes();
+        await llmsHandler({ method: 'GET', url: '/llms-full.txt', query: { mode: 'full' } }, fullRes.res);
+        assert.equal(fullRes.getStatus(), 200);
+        assert.equal(fullRes.getHeaders()['content-type'], 'text/markdown; charset=utf-8');
+        const fullBody = String(fullRes.getBody());
+        assert.ok(fullBody.length > sumBody.length, '/llms-full.txt debe ser más extenso que /llms.txt');
+        assert.ok(fullBody.includes('https://dulzara.vercel.app/productos/'), '/llms-full.txt debe listar URLs canónicas de productos');
+        assert.ok(fullBody.includes('COP'), '/llms-full.txt debe incluir precios en COP');
+        assert.ok(fullBody.includes('Preguntas Frecuentes Verificadas (AEO)'), '/llms-full.txt debe incluir bloque AEO');
+
+        // Zero private fields or Base64 leaks in either output
+        for (const forbidden of ['supplierCost', 'supplierStatus', 'supplierName', 'physicalStockBackup', 'data:image/']) {
+          assert.equal(sumBody.includes(forbidden), false, `/llms.txt no debe filtrar ${forbidden}`);
+          assert.equal(fullBody.includes(forbidden), false, `/llms-full.txt no debe filtrar ${forbidden}`);
+        }
+
+        // Method guard
+        const postRes = createMockApiRes();
+        await llmsHandler({ method: 'POST', url: '/llms.txt' }, postRes.res);
+        assert.equal(postRes.getStatus(), 405);
+        assert.equal(postRes.getHeaders()['cache-control'], 'no-store, max-age=0');
+
+        assert.equal(firestoreCalls, 0, '/api/llms no debe consultar Firestore directamente');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 41: Image-enriched XML sitemap & Semantic Hubs presence
+  // =========================================================================
+  await test(
+    '41. /api/sitemap genera XML válido con xmlns:image, <image:image>, <lastmod> reales y los 3 hubs semánticos',
+    async () => {
+      resetAll();
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async () =>
+        ({
+          ok: false,
+          status: 503,
+          text: async () => 'Offline',
+          json: async () => ({}),
+        }) as unknown as Response) as typeof fetch;
+
+      try {
+        const res = createMockApiRes();
+        await sitemapHandler({ method: 'GET', url: '/sitemap.xml' }, res.res);
+        assert.equal(res.getStatus(), 200);
+        const xml = String(res.getBody());
+
+        assert.ok(
+          xml.includes('xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"'),
+          'Sitemap debe declarar namespace xmlns:image'
+        );
+        assert.ok(xml.includes('<image:image>'), 'Sitemap debe contener bloques <image:image>');
+        assert.ok(xml.includes('<image:loc>https://'), 'Sitemap debe contener URLs absolutas en <image:loc>');
+        assert.ok(xml.includes('<image:title>'), 'Sitemap debe contener <image:title>');
+        assert.ok(xml.includes('<lastmod>'), 'Sitemap debe incluir <lastmod>');
+        assert.ok(xml.includes('https://dulzara.vercel.app/maquillaje-barranquilla</loc>'));
+        assert.ok(xml.includes('https://dulzara.vercel.app/maquillaje-clima-calido</loc>'));
+        assert.ok(xml.includes('https://dulzara.vercel.app/maquillaje-viral-colombia</loc>'));
+        assert.equal(xml.includes('data:image/'), false, 'Sitemap nunca debe incluir URIs Base64');
+        assert.equal(
+          fs.existsSync(path.join(process.cwd(), 'public', 'sitemap.xml')),
+          false,
+          'public/sitemap.xml no debe existir para no opacar el rewrite dinámico hacia /api/sitemap en Vercel'
+        );
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 42: robots.txt & vercel.json AI crawler policies and rewrites
+  // =========================================================================
+  await test(
+    '42. public/robots.txt y vercel.json permiten crawlers de Google/IA, protegen rutas privadas y enrutan /llms.txt + hubs semánticos',
+    async () => {
+      const robotsTxt = fs.readFileSync(path.join(process.cwd(), 'public', 'robots.txt'), 'utf8');
+      for (const bot of [
+        'Googlebot',
+        'Bingbot',
+        'OAI-SearchBot',
+        'ChatGPT-User',
+        'PerplexityBot',
+        'ClaudeBot',
+        'Claude-SearchBot',
+        'Applebot',
+        'Google-Extended',
+      ]) {
+        assert.ok(robotsTxt.includes(`User-agent: ${bot}`), `robots.txt debe permitir explícitamente a ${bot}`);
+      }
+      assert.ok(robotsTxt.includes('Allow: /llms.txt'));
+      assert.ok(robotsTxt.includes('Allow: /llms-full.txt'));
+      assert.ok(robotsTxt.includes('Disallow: /admin'));
+      assert.ok(robotsTxt.includes('Disallow: /api/orders'));
+      assert.ok(robotsTxt.includes('Disallow: /api/verify-orders'));
+      assert.ok(robotsTxt.includes('Disallow: /api/catalog-revalidate'));
+      assert.ok(robotsTxt.includes('Sitemap: https://dulzara.vercel.app/sitemap.xml'));
+
+      const vercelConfig = JSON.parse(
+        fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf8')
+      ) as {
+        functions?: Record<string, { includeFiles?: string }>;
+        rewrites?: Array<{ source: string; destination: string; has?: Array<{ value: string }> }>;
+      };
+
+      const includeFiles = vercelConfig.functions?.['api/*.ts']?.includeFiles || '';
+      assert.ok(
+        includeFiles.includes('api/_lib/**'),
+        'vercel.json includeFiles debe incluir api/_lib/**'
+      );
+      const seoPageSrc = fs.readFileSync(path.join(process.cwd(), 'api', 'seo-page.ts'), 'utf8');
+      const llmsSrc = fs.readFileSync(path.join(process.cwd(), 'api', 'llms.ts'), 'utf8');
+      const sitemapSrc = fs.readFileSync(path.join(process.cwd(), 'api', 'sitemap.ts'), 'utf8');
+      assert.ok(
+        seoPageSrc.includes("'./_lib/seoAeoContent.js'") && !seoPageSrc.includes('../src/'),
+        'api/seo-page.ts debe importar ./_lib/seoAeoContent.js (0 imports fuera de api/)'
+      );
+      assert.ok(
+        llmsSrc.includes("'./_lib/seoAeoContent.js'") && !llmsSrc.includes('../src/'),
+        'api/llms.ts debe importar ./_lib/seoAeoContent.js (0 imports fuera de api/)'
+      );
+      assert.ok(
+        sitemapSrc.includes("'./_lib/seoAeoContent.js'") && !sitemapSrc.includes('../src/'),
+        'api/sitemap.ts debe importar ./_lib/seoAeoContent.js (0 imports fuera de api/)'
+      );
+
+      const rewrites = vercelConfig.rewrites || [];
+      assert.ok(rewrites.some((r) => r.source === '/llms.txt' && r.destination === '/api/llms?mode=summary'));
+      assert.ok(rewrites.some((r) => r.source === '/llms-full.txt' && r.destination === '/api/llms?mode=full'));
+
+      for (const hubPath of ['/maquillaje-barranquilla', '/maquillaje-clima-calido', '/maquillaje-viral-colombia']) {
+        const botRule = rewrites.find((r) => r.source === hubPath && Array.isArray(r.has) && r.destination === `/api/seo-page?path=${hubPath}`);
+        assert.ok(botRule, `vercel.json debe tener rewrite SSR para bots en ${hubPath}`);
+        const uaRegex = botRule.has?.[0]?.value || '';
+        assert.ok(uaRegex.includes('OAI-SearchBot') && uaRegex.includes('PerplexityBot') && uaRegex.includes('ClaudeBot'));
+        assert.ok(
+          rewrites.some((r) => r.source === hubPath && !r.has && r.destination === '/index.html'),
+          `vercel.json debe tener SPA fallback a /index.html para ${hubPath}`
+        );
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 43: Technical SEO hygiene (index.html es-CO + hreflang + api/tsconfig.json clean)
+  // =========================================================================
+  await test(
+    '43. Higiene SEO técnica: index.html (lang="es-CO", hreflang, @graph) y api/tsconfig.json limpio sin "types": ["node"]',
+    async () => {
+      const indexHtml = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
+      assert.ok(indexHtml.includes('<html lang="es-CO">'), 'index.html debe usar lang="es-CO"');
+      assert.ok(indexHtml.includes('hreflang="es-CO"'), 'index.html debe incluir hreflang="es-CO"');
+      assert.ok(indexHtml.includes('hreflang="x-default"'), 'index.html debe incluir hreflang="x-default"');
+      assert.ok(indexHtml.includes('max-snippet:-1'), 'index.html debe incluir max-snippet:-1');
+      assert.ok(indexHtml.includes('HealthAndBeautyBusiness'), 'index.html @graph debe incluir HealthAndBeautyBusiness');
+      assert.equal(indexHtml.includes('AggregateRating'), false, 'index.html nunca debe incluir AggregateRating inventado');
+
+      const apiTsconfig = JSON.parse(
+        fs.readFileSync(path.join(process.cwd(), 'api', 'tsconfig.json'), 'utf8')
+      ) as { compilerOptions?: { types?: string[] } };
+      assert.equal(
+        apiTsconfig.compilerOptions?.types,
+        undefined,
+        'api/tsconfig.json NO debe incluir compilerOptions.types para evitar TS2688 en Vercel TypeScript 7'
+      );
     }
   );
 

@@ -16,9 +16,11 @@ import {
   CategoryItem,
   Product,
   SelectedShade,
+  StoreSettings,
   OFFICIAL_CATEGORIES,
 } from '../types/store';
 import { getBrandSlug, CANONICAL_ORIGIN } from '../utils/seo';
+import { buildBrandFaqs } from '../utils/seoAeoContent';
 import {
   formatCOP,
   getSpanishWordVariants,
@@ -26,17 +28,20 @@ import {
   normalizeSearchText,
 } from '../utils/formatters';
 import { ProductCard } from './ProductCard';
+import { BrandLogoStage } from './BrandLogoCard';
 import { CatalogFilterBar } from './CatalogFilterBar';
 import {
   CatalogPaginationFooter,
   useProgressivePagination,
 } from './CatalogPaginationFooter';
+import { AeoFaqSection } from './AeoFaqSection';
 
 interface BrandDetailViewProps {
   brand: Brand | null;
   hasLoadedBrands: boolean;
   customerProducts: Product[];
   categories?: CategoryItem[];
+  settings?: StoreSettings;
   inCartProductIds: Set<string>;
   onAddToCart: (product: Product, selectedShade?: SelectedShade) => void;
   onQuickView: (product: Product) => void;
@@ -50,6 +55,7 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
   hasLoadedBrands,
   customerProducts,
   categories = [],
+  settings,
   inCartProductIds,
   onAddToCart,
   onQuickView,
@@ -119,6 +125,15 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
     if (!brand) return [];
     return customerProducts.filter((p) => p.isRecognizedBrand && p.brandId === brand.id);
   }, [brand, customerProducts]);
+
+  const brandFaqs = useMemo(() => {
+    if (!brand || allBrandProducts.length === 0) return [];
+    return buildBrandFaqs({
+      brand,
+      products: allBrandProducts,
+      settings,
+    });
+  }, [brand, allBrandProducts, settings]);
 
   const brandCategories = useMemo(() => {
     const orderedNames =
@@ -280,7 +295,7 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
     return (
       <>
         {before}
-        <span className="text-[#B9788B] font-bold bg-[#F7E5E9]/90 rounded px-0.5">
+        <span className="text-[#A84B68] font-bold bg-[#F7ECEF] rounded px-0.5">
           {match}
         </span>
         {after}
@@ -443,19 +458,19 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
   if (!brand && !hasLoadedBrands) {
     return (
       <section className="py-10 sm:py-14 max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-8">
-        <div className="h-4 w-48 rounded-full bg-[#F7E5E9]/70 animate-pulse" />
-        <div className="rounded-3xl bg-white border border-[#E8BFCB]/50 p-6 sm:p-8 flex flex-col sm:flex-row items-center gap-6 animate-pulse">
-          <div className="w-28 h-28 rounded-2xl bg-[#F7E5E9]/60 shrink-0" />
+        <div className="h-4 w-48 rounded-full bg-[#F7ECEF] animate-pulse" />
+        <div className="rounded-3xl bg-[#FFFDFB] border border-[#DEC0CA]/45 p-6 sm:p-8 flex flex-col sm:flex-row items-center gap-6 animate-pulse">
+          <div className="w-28 h-28 rounded-2xl bg-[#F7ECEF]/80 shrink-0" />
           <div className="flex-1 space-y-3 w-full">
-            <div className="h-7 w-56 rounded-full bg-[#F7E5E9]/80" />
-            <div className="h-4 w-full max-w-md rounded-full bg-[#F7E5E9]/50" />
+            <div className="h-7 w-56 rounded-full bg-[#F7ECEF]" />
+            <div className="h-4 w-full max-w-md rounded-full bg-[#F7ECEF]/70" />
           </div>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
           {[1, 2, 3, 4, 5].map((i) => (
             <div
               key={i}
-              className="aspect-[3/4] rounded-2xl bg-white border border-[#E8BFCB]/40 animate-pulse"
+              className="aspect-[3/4] rounded-2xl bg-[#FFFDFB] border border-[#DEC0CA]/40 animate-pulse"
             />
           ))}
         </div>
@@ -467,14 +482,14 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
   if (!brand) {
     return (
       <section className="py-12 sm:py-16 max-w-3xl mx-auto px-4 text-center space-y-5">
-        <div className="w-16 h-16 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+        <div className="w-16 h-16 rounded-full bg-[#F7ECEF] flex items-center justify-center mx-auto text-[#A84B68]">
           <Sparkles className="w-7 h-7" />
         </div>
         <div className="space-y-2">
-          <h1 className="text-2xl sm:text-3xl font-serif-brand font-semibold text-[#382A30]">
+          <h1 className="text-2xl sm:text-3xl font-serif-brand font-semibold text-[#592B40]">
             No encontramos esta marca
           </h1>
-          <p className="text-xs sm:text-sm text-[#382A30]/70 max-w-md mx-auto">
+          <p className="text-xs sm:text-sm text-[#7A4E63] max-w-md mx-auto">
             Es posible que el enlace haya cambiado o que la marca ya no esté activa en nuestro catálogo.
           </p>
         </div>
@@ -482,14 +497,14 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
           <a
             href="/marcas"
             onClick={(e) => handleLinkClick(e, onNavigateBrands)}
-            className="px-5 py-2.5 bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs sm:text-sm font-semibold rounded-full transition-all shadow-xs"
+            className="btn-dulzara-primary inline-flex items-center justify-center min-h-[40px] px-5 py-2.5 text-xs sm:text-sm font-semibold leading-none rounded-full transition-all"
           >
             Ver todas las marcas
           </a>
           <a
             href="/"
             onClick={(e) => handleLinkClick(e, onNavigateHome)}
-            className="px-5 py-2.5 bg-white hover:bg-[#F7E5E9]/60 text-[#382A30] border border-[#E8BFCB] text-xs sm:text-sm font-semibold rounded-full transition-colors"
+            className="btn-dulzara-secondary inline-flex items-center justify-center min-h-[40px] px-5 py-2.5 text-xs sm:text-sm font-semibold leading-none rounded-full transition-colors"
           >
             Ir al inicio
           </a>
@@ -504,25 +519,25 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <nav
           aria-label="Ruta de navegación"
-          className="flex items-center flex-wrap gap-1.5 text-xs text-[#382A30]/60"
+          className="flex items-center flex-wrap gap-1.5 text-xs text-[#7A4E63]"
         >
           <a
             href="/"
             onClick={(e) => handleLinkClick(e, onNavigateHome)}
-            className="hover:text-[#B9788B] transition-colors"
+            className="hover:text-[#A84B68] transition-colors"
           >
             Inicio
           </a>
-          <ChevronRight className="w-3.5 h-3.5 text-[#E8BFCB]" aria-hidden="true" />
+          <ChevronRight className="w-3.5 h-3.5 text-[#DEC0CA]" aria-hidden="true" />
           <a
             href="/marcas"
             onClick={(e) => handleLinkClick(e, onNavigateBrands)}
-            className="hover:text-[#B9788B] transition-colors"
+            className="hover:text-[#A84B68] transition-colors"
           >
             Marcas
           </a>
-          <ChevronRight className="w-3.5 h-3.5 text-[#E8BFCB]" aria-hidden="true" />
-          <span className="text-[#382A30] font-medium" aria-current="page">
+          <ChevronRight className="w-3.5 h-3.5 text-[#DEC0CA]" aria-hidden="true" />
+          <span className="text-[#592B40] font-medium" aria-current="page">
             {brand.name}
           </span>
         </nav>
@@ -530,7 +545,7 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
         <a
           href="/marcas"
           onClick={(e) => handleLinkClick(e, onNavigateBrands)}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B9788B] hover:text-[#382A30] transition-colors"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#A84B68] hover:text-[#8F3B56] transition-colors"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
           <span>Todas las marcas</span>
@@ -538,32 +553,29 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
       </div>
 
       {/* Brand Editorial Header Banner */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-white via-[#FFFDF9] to-[#FDF3F6] border border-[#E8BFCB]/65 p-5 sm:p-7 lg:p-9 shadow-[0_6px_24px_-12px_rgba(185,120,139,0.22)]">
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#FFFDFB] via-[#FCF8FA] to-[#FBF5F7] border border-[#DEC0CA]/55 p-5 sm:p-7 lg:p-9 shadow-[0_6px_24px_-12px_rgba(168,75,104,0.18)]">
         <div className="flex flex-col sm:flex-row items-center sm:items-center gap-5 sm:gap-7 lg:gap-9">
           {/* Brand Logo Frame */}
-          <div className="w-28 h-28 sm:w-32 sm:h-32 lg:w-36 lg:h-36 rounded-2xl bg-white border border-[#E8BFCB]/70 shadow-xs flex items-center justify-center p-4 shrink-0 overflow-hidden">
-            <img
-              src={brand.logoUrl}
-              alt={`Logotipo oficial de ${brand.name}`}
-              decoding="async"
-              referrerPolicy="no-referrer"
-              className="max-w-full max-h-full object-contain"
-            />
-          </div>
+          <BrandLogoStage
+            logoUrl={brand.logoUrl}
+            brandName={brand.name}
+            loading="eager"
+            className="w-28 h-28 sm:w-32 sm:h-32 lg:w-36 lg:h-36 rounded-2xl border border-[#DEC0CA]/55 shadow-sm p-3.5 sm:p-4 shrink-0"
+          />
 
           {/* Brand Copy & Share Action */}
           <div className="flex-1 min-w-0 text-center sm:text-left space-y-2.5">
-            <div className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#B9788B]">
-              <span aria-hidden="true" className="w-4 h-[1.5px] bg-[#B9788B]/60 rounded-full" />
+            <div className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#A84B68]">
+              <span aria-hidden="true" className="w-4 h-[1.5px] bg-[#A84B68]/55 rounded-full" />
               <span>Colección Oficial</span>
               <span aria-hidden="true" className="text-[10px] font-serif">✦</span>
             </div>
 
-            <h1 className="text-2xl sm:text-3xl lg:text-4xl font-serif-brand font-semibold text-[#382A30] leading-tight">
+            <h1 className="text-2xl sm:text-3xl lg:text-4xl font-serif-brand font-semibold text-[#592B40] leading-tight">
               {brand.name}
             </h1>
 
-            <p className="text-xs sm:text-sm text-[#382A30]/75 max-w-2xl leading-relaxed">
+            <p className="text-xs sm:text-sm text-[#7A4E63] max-w-2xl leading-relaxed">
               {brand.description ||
                 `Descubre nuestra selección de productos originales de ${brand.name} disponibles en Dulzara.`}
             </p>
@@ -572,12 +584,12 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
               <button
                 type="button"
                 onClick={handleShareBrand}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B9788B] hover:text-[#382A30] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#A84B68] hover:text-[#8F3B56] transition-colors cursor-pointer"
               >
                 {linkCopied ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-emerald-700" />
-                    <span className="text-emerald-700">¡Enlace copiado!</span>
+                    <Check className="w-3.5 h-3.5 text-[#215B44]" />
+                    <span className="text-[#215B44]">¡Enlace copiado!</span>
                   </>
                 ) : (
                   <>
@@ -597,7 +609,7 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
           {/* Search & Category Pills */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div ref={searchContainerRef} className="relative w-full md:w-80">
-              <Search className="w-4 h-4 text-[#B9788B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-[#A84B68] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 ref={searchInputRef}
                 type="text"
@@ -617,7 +629,7 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
                 aria-label={`Buscar productos de ${brand.name}`}
                 aria-expanded={searchDropdownOpen && normalizedLocalSearch.length > 0}
                 aria-autocomplete="list"
-                className="w-full pl-10 pr-8 py-2 text-xs sm:text-[13px] bg-white border border-[#E8BFCB] focus:border-[#B9788B] focus:ring-2 focus:ring-[#F7E5E9] rounded-xl focus:outline-none text-[#382A30] placeholder-[#382A30]/45 transition-all"
+                className="w-full pl-10 pr-8 py-2 text-xs sm:text-[13px] bg-[#FFFDFB] border border-[#DEC0CA]/60 focus:border-[#A84B68] rounded-xl focus:outline-none text-[#592B40] placeholder-[#7A4E63]/70 transition-all"
               />
               {localSearch && (
                 <button
@@ -628,7 +640,7 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
                     searchInputRef.current?.focus();
                   }}
                   aria-label="Limpiar búsqueda"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#382A30]/50 hover:text-[#382A30] cursor-pointer"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#7A4E63] hover:text-[#592B40] cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -636,22 +648,22 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
 
               {/* Brand-Scoped Live Predictive Search Dropdown */}
               {searchDropdownOpen && normalizedLocalSearch.length > 0 && (
-                <div className="absolute left-0 right-0 sm:right-auto sm:w-96 max-w-full sm:max-w-[calc(100vw-2rem)] top-full mt-2 bg-white/98 backdrop-blur-md rounded-2xl shadow-2xl border border-[#E8BFCB] overflow-hidden z-50 animate-in fade-in slide-in-from-top-2 duration-150">
+                <div className="absolute left-0 right-0 sm:right-auto sm:w-96 max-w-full sm:max-w-[calc(100vw-2rem)] top-full mt-2 bg-[#FFFDFB]/98 backdrop-blur-md rounded-2xl shadow-2xl border border-[#DEC0CA]/60 overflow-hidden z-50 animate-in fade-in slide-in-from-top-2 duration-150">
                   {brandSuggestions.length > 0 ? (
                     <div>
-                      <div className="px-3.5 py-2 bg-[#F7E5E9]/50 border-b border-[#E8BFCB]/40 flex items-center justify-between text-[11px] font-medium text-[#382A30]/70">
+                      <div className="px-3.5 py-2 bg-[#F7ECEF]/70 border-b border-[#DEC0CA]/40 flex items-center justify-between text-[11px] font-medium text-[#7A4E63]">
                         <span className="flex items-center gap-1.5 min-w-0 truncate">
-                          <Sparkles className="w-3 h-3 text-[#B9788B] shrink-0" />
+                          <Sparkles className="w-3 h-3 text-[#A84B68] shrink-0" />
                           <span className="truncate">
                             En {brand.name} ({totalBrandMatches})
                           </span>
                         </span>
-                        <span className="text-[10px] text-[#B9788B] hidden sm:inline-flex items-center gap-1 shrink-0 ml-2">
+                        <span className="text-[10px] text-[#A84B68] hidden sm:inline-flex items-center gap-1 shrink-0 ml-2">
                           Presiona <CornerDownLeft className="w-2.5 h-2.5 inline" /> Enter para filtrar
                         </span>
                       </div>
 
-                      <div className="divide-y divide-[#F7E5E9]/70 max-h-80 overflow-y-auto">
+                      <div className="divide-y divide-[#DEC0CA]/25 max-h-80 overflow-y-auto">
                         {brandSuggestions.map((item, idx) => (
                           <button
                             key={item.id}
@@ -660,12 +672,18 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
                             onMouseEnter={() => setHighlightedIndex(idx)}
                             className={`w-full text-left p-2.5 sm:p-3 flex items-center gap-3 transition-colors cursor-pointer group ${
                               highlightedIndex === idx
-                                ? 'bg-[#F7E5E9]/80'
-                                : 'hover:bg-[#F7E5E9]/40'
+                                ? 'bg-[#F7ECEF]'
+                                : 'hover:bg-[#FBF5F7]'
                             }`}
                           >
                             {/* Product Thumbnail with Elegant Fallback */}
-                            <div className="w-11 h-11 rounded-xl bg-[#F7E5E9] overflow-hidden shrink-0 border border-[#E8BFCB]/50 flex items-center justify-center relative">
+                            <div className="w-11 h-11 rounded-xl bg-[#FBF5F7] overflow-hidden shrink-0 border border-[#DEC0CA]/45 flex items-center justify-center relative">
+                              <span
+                                aria-hidden="true"
+                                className="absolute inset-0 flex items-center justify-center text-xs text-[#A84B68] font-serif select-none pointer-events-none"
+                              >
+                                ✦
+                              </span>
                               {item.imageUrl ? (
                                 <img
                                   src={item.imageUrl}
@@ -673,41 +691,38 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
                                   loading="lazy"
                                   decoding="async"
                                   referrerPolicy="no-referrer"
-                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                  className="relative z-10 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                   onError={(e) => {
                                     (e.currentTarget as HTMLElement).style.display = 'none';
                                   }}
                                 />
                               ) : null}
-                              <span className="text-xs text-[#B9788B] font-serif select-none">
-                                ✦
-                              </span>
                             </div>
 
                             {/* Product Meta & Price */}
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-1.5">
-                                <span className="text-[9px] font-semibold uppercase tracking-wider text-[#B9788B] truncate">
+                                <span className="text-[9px] font-semibold uppercase tracking-wider text-[#A84B68] truncate">
                                   {item.category}
                                   {item.subcategory ? ` › ${item.subcategory}` : ''}
                                 </span>
                                 {item.catalogAvailability !== 'available' &&
                                   item.stock <= 3 &&
                                   item.stock > 0 && (
-                                    <span className="text-[9px] bg-rose-100 text-rose-700 px-1 rounded-sm font-medium shrink-0">
+                                    <span className="text-[9px] bg-[#F7ECEF] text-[#A84B68] border border-[#DEC0CA]/50 px-1 rounded-sm font-semibold shrink-0">
                                       ¡Últimas unidades!
                                     </span>
                                   )}
                               </div>
-                              <h5 className="text-xs font-medium text-[#382A30] truncate group-hover:text-[#B9788B] transition-colors">
+                              <h5 className="text-xs font-medium text-[#592B40] truncate group-hover:text-[#A84B68] transition-colors">
                                 {renderHighlightedText(item.name, localSearch)}
                               </h5>
                               <div className="flex items-center gap-2 mt-0.5">
-                                <span className="text-xs font-bold text-[#382A30] tabular-nums">
+                                <span className="text-xs font-bold text-[#592B40] tabular-nums">
                                   {formatCOP(item.price)}
                                 </span>
                                 {item.originalPrice && item.originalPrice > item.price && (
-                                  <span className="text-[10px] text-[#382A30]/50 line-through tabular-nums">
+                                  <span className="text-[10px] text-[#7A4E63]/75 line-through tabular-nums">
                                     {formatCOP(item.originalPrice)}
                                   </span>
                                 )}
@@ -715,7 +730,7 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
                             </div>
 
                             {/* Selection indicator icon */}
-                            <div className="shrink-0 p-1 rounded-full text-[#B9788B]/60 group-hover:text-[#B9788B] group-hover:translate-x-0.5 transition-all">
+                            <div className="shrink-0 p-1 rounded-full text-[#A84B68]/65 group-hover:text-[#A84B68] group-hover:translate-x-0.5 transition-all">
                               <ArrowRight className="w-3.5 h-3.5" />
                             </div>
                           </button>
@@ -726,7 +741,7 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
                       <button
                         type="button"
                         onClick={handleCommitBrandSearch}
-                        className="w-full py-2.5 px-4 bg-[#F7E5E9]/60 hover:bg-[#F7E5E9] text-xs font-semibold text-[#B9788B] flex items-center justify-center gap-2 border-t border-[#E8BFCB]/50 transition-colors cursor-pointer"
+                        className="w-full py-2.5 px-4 bg-[#F7ECEF]/75 hover:bg-[#F7ECEF] text-xs font-semibold text-[#A84B68] flex items-center justify-center gap-2 border-t border-[#DEC0CA]/45 transition-colors cursor-pointer"
                       >
                         <span className="truncate">
                           {totalBrandMatches === 1
@@ -738,13 +753,13 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
                     </div>
                   ) : (
                     <div className="p-5 text-center space-y-2">
-                      <div className="w-10 h-10 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+                      <div className="w-10 h-10 rounded-full bg-[#F7ECEF] flex items-center justify-center mx-auto text-[#A84B68]">
                         <Search className="w-5 h-5" />
                       </div>
-                      <p className="text-xs font-semibold text-[#382A30]">
+                      <p className="text-xs font-semibold text-[#592B40]">
                         No encontramos coincidencias en {brand.name} para "{localSearch.trim()}"
                       </p>
-                      <p className="text-[11px] text-[#382A30]/60 max-w-xs mx-auto">
+                      <p className="text-[11px] text-[#7A4E63] max-w-xs mx-auto">
                         Prueba con otra palabra clave o tono disponible de esta marca.
                       </p>
                     </div>
@@ -754,14 +769,14 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
             </div>
 
             {brandCategories.length > 1 && (
-              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1 -my-1 px-0.5 -mx-0.5">
                 <button
                   type="button"
                   onClick={() => setSelectedCategory(null)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`inline-flex items-center justify-center px-3.5 py-2 rounded-full text-xs font-semibold leading-none border transition-colors whitespace-nowrap cursor-pointer ${
                     selectedCategory === null
-                      ? 'bg-[#382A30] text-white border-[#382A30]'
-                      : 'bg-white text-[#382A30]/75 border-[#E8BFCB] hover:border-[#B9788B]'
+                      ? 'bg-[#A84B68] text-white border-[#A84B68]'
+                      : 'bg-[#F7ECEF] text-[#592B40] border-[#DEC0CA]/50 hover:border-[#A84B68]'
                   }`}
                 >
                   Todo
@@ -771,10 +786,10 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
                     key={cat}
                     type="button"
                     onClick={() => setSelectedCategory(cat)}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`inline-flex items-center justify-center px-3.5 py-2 rounded-full text-xs font-semibold leading-none border transition-colors whitespace-nowrap cursor-pointer ${
                       selectedCategory === cat
-                        ? 'bg-[#382A30] text-white border-[#382A30]'
-                        : 'bg-white text-[#382A30]/75 border-[#E8BFCB] hover:border-[#B9788B]'
+                        ? 'bg-[#A84B68] text-white border-[#A84B68]'
+                        : 'bg-[#F7ECEF] text-[#592B40] border-[#DEC0CA]/50 hover:border-[#A84B68]'
                     }`}
                   >
                     {cat}
@@ -786,14 +801,14 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
 
           {/* Subcategories if selected category has any */}
           {selectedCategory && activeCategorySubcategories.length > 0 && (
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1 -my-1 px-0.5 -mx-0.5">
               <button
                 type="button"
                 onClick={() => setSelectedSubcategory(null)}
-                className={`px-3 py-1 rounded-xl text-[11px] font-semibold border cursor-pointer whitespace-nowrap ${
+                className={`inline-flex items-center justify-center px-3 py-1.5 rounded-xl text-[11px] font-semibold leading-none border cursor-pointer whitespace-nowrap transition-colors ${
                   !selectedSubcategory
-                    ? 'bg-[#382A30] text-white border-[#382A30]'
-                    : 'bg-white text-[#5C4952] border-[#E8BFCB]'
+                    ? 'bg-[#A84B68] text-white border-[#A84B68]'
+                    : 'bg-[#FFFDFB] text-[#7A4E63] border-[#DEC0CA]/50 hover:bg-[#F7ECEF] hover:text-[#592B40]'
                 }`}
               >
                 Todo en {selectedCategory}
@@ -806,10 +821,10 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
                     key={sub.id}
                     type="button"
                     onClick={() => setSelectedSubcategory(active ? null : sub.name)}
-                    className={`px-3 py-1 rounded-xl text-[11px] font-medium border cursor-pointer whitespace-nowrap ${
+                    className={`inline-flex items-center justify-center px-3 py-1.5 rounded-xl text-[11px] font-medium leading-none border cursor-pointer whitespace-nowrap transition-colors ${
                       active
-                        ? 'bg-[#FDF4F6] border-[#B9788B] text-[#382A30] font-semibold'
-                        : 'bg-white border-[#E8BFCB] text-[#5C4952]'
+                        ? 'bg-[#F7ECEF] border-[#A84B68] text-[#592B40] font-semibold'
+                        : 'bg-[#FFFDFB] border-[#DEC0CA]/50 text-[#7A4E63] hover:bg-[#F7ECEF] hover:text-[#592B40]'
                     }`}
                   >
                     {sub.name}
@@ -842,45 +857,45 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
 
       {/* Brand Product Grid or Empty States */}
       {allBrandProducts.length === 0 ? (
-        <div className="py-14 px-6 text-center bg-white rounded-3xl border border-[#E8BFCB]/60 space-y-3.5 shadow-2xs">
-          <div className="w-14 h-14 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+        <div className="py-14 px-6 text-center bg-[#FFFDFB] rounded-3xl border border-[#DEC0CA]/55 space-y-3.5 shadow-2xs">
+          <div className="w-14 h-14 rounded-full bg-[#F7ECEF] flex items-center justify-center mx-auto text-[#A84B68]">
             <Sparkles className="w-6 h-6" />
           </div>
-          <h2 className="text-lg font-serif-brand font-semibold text-[#382A30]">
+          <h2 className="text-lg font-serif-brand font-semibold text-[#592B40]">
             Pronto tendremos nuevos productos de {brand.name}
           </h2>
-          <p className="text-xs sm:text-sm text-[#382A30]/70 max-w-md mx-auto">
+          <p className="text-xs sm:text-sm text-[#7A4E63] max-w-md mx-auto">
             En este momento no hay referencias publicadas para esta marca. Puedes explorar otras marcas o el catálogo completo de Dulzara.
           </p>
-          <div className="flex flex-wrap justify-center gap-2.5 pt-2">
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
             <a
               href="/marcas"
               onClick={(e) => handleLinkClick(e, onNavigateBrands)}
-              className="px-5 py-2.5 bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs font-semibold rounded-full transition-all shadow-xs"
+              className="btn-dulzara-primary inline-flex items-center justify-center min-h-[38px] px-5 py-2.5 text-xs font-semibold leading-none rounded-full transition-all"
             >
               Ver otras marcas
             </a>
             <a
               href="/"
               onClick={(e) => handleLinkClick(e, onNavigateHome)}
-              className="px-5 py-2.5 bg-white hover:bg-[#F7E5E9]/60 text-[#382A30] border border-[#E8BFCB] text-xs font-semibold rounded-full transition-colors"
+              className="btn-dulzara-secondary inline-flex items-center justify-center min-h-[38px] px-5 py-2.5 text-xs font-semibold leading-none rounded-full transition-colors"
             >
               Ir al catálogo general
             </a>
           </div>
         </div>
       ) : filteredProducts.length === 0 ? (
-        <div className="py-12 px-6 text-center bg-white rounded-3xl border border-[#E8BFCB]/60 space-y-3">
-          <h2 className="text-base font-serif-brand font-semibold text-[#382A30]">
+        <div className="py-12 px-6 text-center bg-[#FFFDFB] rounded-3xl border border-[#DEC0CA]/55 space-y-3">
+          <h2 className="text-base font-serif-brand font-semibold text-[#592B40]">
             No encontramos productos de {brand.name} con ese filtro
           </h2>
-          <p className="text-xs text-[#382A30]/65">
+          <p className="text-xs text-[#7A4E63]">
             Intenta limpiando los filtros o ajustando el rango de precio.
           </p>
           <button
             type="button"
             onClick={resetAllBrandFilters}
-            className="px-5 py-2 rounded-full bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs font-semibold transition-colors cursor-pointer"
+            className="btn-dulzara-primary inline-flex items-center justify-center min-h-[38px] px-5 py-2.5 rounded-full text-xs font-semibold leading-none transition-colors cursor-pointer"
           >
             Ver todos los productos de {brand.name}
           </button>
@@ -933,6 +948,15 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
             scrollTopLabel={`Volver al inicio de ${brand.name}`}
           />
         </div>
+      )}
+
+      {brandFaqs.length > 0 && (
+        <AeoFaqSection
+          title={`Preguntas frecuentes sobre ${brand.name}`}
+          subtitle="Disponibilidad real, precios en pesos colombianos y envíos desde Barranquilla."
+          faqs={brandFaqs}
+          className="!px-0 !py-4"
+        />
       )}
     </section>
   );

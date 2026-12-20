@@ -63,16 +63,16 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
   return (
     <section
       aria-labelledby="home-brands-heading"
-      className="bg-gradient-to-b from-[#FFFDF9] via-[#FDF7F9] to-[#FFFDF9] border-b border-[#E8BFCB]/35 py-5 sm:py-6 lg:py-7"
+      className="bg-gradient-to-b from-[#FCF8FA] via-[#FBF5F7] to-[#FCF8FA] border-b border-[#DEC0CA]/40 py-5 sm:py-6 lg:py-7"
     >
       <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-3.5 sm:space-y-4">
         {/* Editorial Section Header */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
           <div className="space-y-0.5">
-            <span className="inline-flex items-center gap-2 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#B9788B]">
+            <span className="inline-flex items-center gap-2 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#A84B68]">
               <span
                 aria-hidden="true"
-                className="w-3.5 h-[1.5px] bg-[#B9788B]/60 rounded-full"
+                className="w-3.5 h-[1.5px] bg-[#A84B68]/70 rounded-full"
               />
               <span>Descubre tus favoritas</span>
               <span aria-hidden="true" className="text-[10px] font-serif">
@@ -81,7 +81,7 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
             </span>
             <h2
               id="home-brands-heading"
-              className="text-lg sm:text-xl lg:text-[22px] font-serif-brand font-semibold text-[#382A30] leading-tight text-balance"
+              className="text-lg sm:text-xl lg:text-[22px] font-serif-brand font-semibold text-[#592B40] leading-tight text-balance"
             >
               Belleza de las marcas que amas
             </h2>
@@ -95,7 +95,7 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
                   onClick={() => scrollByAmount('left')}
                   disabled={!canScrollLeft}
                   aria-label="Ver marcas anteriores"
-                  className="w-7 h-7 rounded-full bg-white border border-[#E8BFCB]/80 hover:border-[#B9788B] text-[#382A30] disabled:opacity-35 disabled:cursor-default flex items-center justify-center transition-colors cursor-pointer"
+                  className="w-7 h-7 rounded-full bg-[#FFFDFB] border border-[#DEC0CA]/60 hover:bg-[#F7ECEF] hover:border-[#A84B68] text-[#592B40] disabled:opacity-35 disabled:cursor-default flex items-center justify-center transition-colors cursor-pointer"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
@@ -104,7 +104,7 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
                   onClick={() => scrollByAmount('right')}
                   disabled={!canScrollRight}
                   aria-label="Ver más marcas"
-                  className="w-7 h-7 rounded-full bg-white border border-[#E8BFCB]/80 hover:border-[#B9788B] text-[#382A30] disabled:opacity-35 disabled:cursor-default flex items-center justify-center transition-colors cursor-pointer"
+                  className="w-7 h-7 rounded-full bg-[#FFFDFB] border border-[#DEC0CA]/60 hover:bg-[#F7ECEF] hover:border-[#A84B68] text-[#592B40] disabled:opacity-35 disabled:cursor-default flex items-center justify-center transition-colors cursor-pointer"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
@@ -114,10 +114,10 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
             <a
               href="/marcas"
               onClick={(e) => handleLinkClick(e, onNavigateBrands)}
-              className="group inline-flex items-center gap-1.5 text-xs sm:text-[13px] font-semibold text-[#9A5A6D] hover:text-[#382A30] transition-colors whitespace-nowrap"
+              className="group inline-flex items-center gap-1.5 text-xs sm:text-[13px] font-semibold text-[#A84B68] hover:text-[#8F3B56] transition-colors whitespace-nowrap"
             >
               <span>Explorar todas las marcas</span>
-              <ArrowRight className="w-3.5 h-3.5 text-[#B9788B] group-hover:translate-x-0.5 transition-transform" />
+              <ArrowRight className="w-3.5 h-3.5 text-[#A84B68] group-hover:translate-x-0.5 transition-transform" />
             </a>
           </div>
         </div>
@@ -125,7 +125,7 @@ export const HomeBrandsShowcase: React.FC<HomeBrandsShowcaseProps> = ({
         {/* Single Horizontal Boutique Tile Row across Mobile, Tablet, and Desktop */}
         <div
           ref={scrollRef}
-          className="flex flex-nowrap items-stretch gap-2.5 sm:gap-3 lg:gap-3.5 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1"
+          className="flex flex-nowrap items-stretch gap-2.5 sm:gap-3 lg:gap-3.5 overflow-x-auto no-scrollbar snap-x snap-mandatory pt-2 pb-3.5 -mt-2 -mb-2.5 px-1 -mx-1"
         >
           {brands.map((brand) => (
             <BrandLogoCard

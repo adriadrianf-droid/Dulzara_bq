@@ -190,8 +190,8 @@ export const ProductGallery: React.FC<ProductGalleryProps> = ({
 
   const fadeFromClass =
     variant === 'modal'
-      ? 'from-white via-white/75 to-transparent'
-      : 'from-[#FFFDF9] via-[#FFFDF9]/75 to-transparent';
+      ? 'from-[#FFFDFB] via-[#FFFDFB]/80 to-transparent'
+      : 'from-[#FCF8FA] via-[#FCF8FA]/80 to-transparent';
 
   return (
     <div className={`space-y-2.5 ${containerMaxWidth}`}>
@@ -202,7 +202,7 @@ export const ProductGallery: React.FC<ProductGalleryProps> = ({
           <div
             onTouchStart={handleTouchStart}
             onTouchEnd={handleTouchEnd}
-            className={`relative w-full aspect-square overflow-hidden border border-[#E8BFCB]/55 bg-[#FAF3F5] shadow-[0_6px_22px_-12px_rgba(56,42,48,0.16)] select-none ${
+            className={`relative w-full aspect-square overflow-hidden border border-[#DEC0CA]/50 bg-[#FBF5F7] shadow-md select-none ${
               variant === 'modal' ? 'rounded-2xl' : 'rounded-2xl sm:rounded-3xl'
             }`}
           >
@@ -220,11 +220,17 @@ export const ProductGallery: React.FC<ProductGalleryProps> = ({
             />
 
             {hasDiscount && (
-              <div className="absolute top-2.5 left-2.5 sm:top-3 sm:left-3 z-10 inline-flex items-center justify-center gap-1.5 h-[25px] px-2.5 sm:px-3 rounded-full bg-[#B9788B] text-[#FFFDF9] border border-white/35 shadow-[0_4px_12px_-3px_rgba(185,120,139,0.55)] backdrop-blur-xs">
-                <span aria-hidden="true" className="font-serif text-[10.5px] leading-none">
+              <div
+                aria-label="Producto en descuento"
+                className="absolute top-2.5 left-2.5 sm:top-3 sm:left-3 z-10 overflow-hidden inline-flex items-center justify-center gap-1.5 h-[26px] sm:h-[28px] px-3 rounded-full bg-gradient-to-r from-[#B85E7A] via-[#A64A67] to-[#913D58] text-[#FFFDFB] border border-[#FFFDFB]/50 ring-1 ring-[#592B40]/10 shadow-[0_6px_14px_-4px_rgba(89,43,64,0.28),inset_0_1px_0_rgba(255,253,251,0.38)] backdrop-blur-xs"
+              >
+                <span
+                  aria-hidden="true"
+                  className="font-serif text-[10.5px] text-[#F7DFE7] leading-none shrink-0"
+                >
                   ✦
                 </span>
-                <span className="font-sans text-[10.5px] sm:text-[11px] font-semibold tracking-[0.02em] leading-none">
+                <span className="font-sans text-[10.5px] sm:text-[11px] font-semibold tracking-[0.03em] leading-none drop-shadow-[0_1px_1px_rgba(89,43,64,0.18)]">
                   Descuento
                 </span>
               </div>
@@ -236,7 +242,7 @@ export const ProductGallery: React.FC<ProductGalleryProps> = ({
                   type="button"
                   onClick={() => navigateToIndex(safeIndex - 1)}
                   aria-label="Foto anterior"
-                  className="absolute left-2 sm:left-2.5 top-1/2 -translate-y-1/2 z-10 w-8 h-8 rounded-full bg-white/90 hover:bg-white text-[#382A30] hover:text-[#B9788B] shadow-sm border border-[#E8BFCB]/65 flex items-center justify-center cursor-pointer transition-all active:scale-95"
+                  className="absolute left-2 sm:left-2.5 top-1/2 -translate-y-1/2 z-10 w-8 h-8 rounded-full bg-[#FFFDFB]/95 hover:bg-[#F7ECEF] text-[#592B40] hover:text-[#A84B68] shadow-sm border border-[#DEC0CA]/55 flex items-center justify-center cursor-pointer transition-all active:scale-95"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -244,7 +250,7 @@ export const ProductGallery: React.FC<ProductGalleryProps> = ({
                   type="button"
                   onClick={() => navigateToIndex(safeIndex + 1)}
                   aria-label="Foto siguiente"
-                  className="absolute right-2 sm:right-2.5 top-1/2 -translate-y-1/2 z-10 w-8 h-8 rounded-full bg-white/90 hover:bg-white text-[#382A30] hover:text-[#B9788B] shadow-sm border border-[#E8BFCB]/65 flex items-center justify-center cursor-pointer transition-all active:scale-95"
+                  className="absolute right-2 sm:right-2.5 top-1/2 -translate-y-1/2 z-10 w-8 h-8 rounded-full bg-[#FFFDFB]/95 hover:bg-[#F7ECEF] text-[#592B40] hover:text-[#A84B68] shadow-sm border border-[#DEC0CA]/55 flex items-center justify-center cursor-pointer transition-all active:scale-95"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -289,15 +295,15 @@ export const ProductGallery: React.FC<ProductGalleryProps> = ({
                     aria-current={isActive ? 'true' : undefined}
                     className={`group/thumb w-full flex flex-col items-center gap-1 p-1 rounded-2xl transition-all duration-200 shrink-0 cursor-pointer focus:outline-none ${
                       isActive
-                        ? 'bg-[#FDF2F5] ring-1 ring-[#B9788B]/50 shadow-2xs'
-                        : 'hover:bg-[#FDF7F9]'
+                        ? 'bg-[#F7ECEF] ring-1 ring-[#A84B68]/55 shadow-2xs'
+                        : 'hover:bg-[#FBF5F7]'
                     }`}
                   >
                     <div
-                      className={`relative w-full aspect-square rounded-xl overflow-hidden border-[1.5px] transition-all duration-200 bg-[#FAF3F5] ${
+                      className={`relative w-full aspect-square rounded-xl overflow-hidden border-[1.5px] transition-all duration-200 bg-[#FBF5F7] ${
                         isActive
-                          ? 'border-[#B9788B] shadow-xs'
-                          : 'border-[#F0D9E0] opacity-85 group-hover/thumb:opacity-100 group-hover/thumb:border-[#D9A7B7]'
+                          ? 'border-[#A84B68] shadow-xs'
+                          : 'border-[#DEC0CA]/45 opacity-85 group-hover/thumb:opacity-100 group-hover/thumb:border-[#DEC0CA]'
                       }`}
                     >
                       <img
@@ -314,7 +320,7 @@ export const ProductGallery: React.FC<ProductGalleryProps> = ({
                         }`}
                       />
                       {!shadeAvailable && (
-                        <span className="absolute inset-x-0 bottom-0 bg-[#382A30]/75 text-white text-[8px] font-semibold text-center py-0.5 leading-none">
+                        <span className="absolute inset-x-0 bottom-0 bg-[#A6203F]/90 text-white text-[8px] font-semibold text-center py-0.5 leading-none">
                           Agotado
                         </span>
                       )}
@@ -335,8 +341,8 @@ export const ProductGallery: React.FC<ProductGalleryProps> = ({
                       <span
                         className={`text-[9.5px] sm:text-[10px] leading-tight truncate transition-colors ${
                           isActive
-                            ? 'font-semibold text-[#382A30]'
-                            : 'font-medium text-[#382A30]/65 group-hover/thumb:text-[#382A30]'
+                            ? 'font-semibold text-[#592B40]'
+                            : 'font-medium text-[#7A4E63] group-hover/thumb:text-[#592B40]'
                         }`}
                         title={slideShade ? slideShade.name : slide.label}
                       >
@@ -362,7 +368,7 @@ export const ProductGallery: React.FC<ProductGalleryProps> = ({
 
       {/* Live Shade / View Caption Bar Directly Underneath Main Photo */}
       {(hasMultipleSlides || activeSlideShade) && (
-        <div className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-2xl bg-[#FDF7F9] border border-[#E8BFCB]/60">
+        <div className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-2xl bg-[#FBF5F7] border border-[#DEC0CA]/50">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             {activeSlideShade ? (
               <>
@@ -373,24 +379,24 @@ export const ProductGallery: React.FC<ProductGalleryProps> = ({
                   stock={activeSlideShade.stock}
                   isAvailable={activeSlideShadeAvailable}
                   size="sm"
-                  className="ring-[1.5px] ring-white shadow-2xs"
+                  className="ring-[1.5px] ring-[#FFFDFB] shadow-2xs"
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[10.5px] font-medium text-[#7D6670] shrink-0">
+                    <span className="text-[10.5px] font-medium text-[#7A4E63] shrink-0">
                       {variantLabel}:
                     </span>
-                    <span className="text-xs font-semibold text-[#382A30] truncate">
+                    <span className="text-xs font-semibold text-[#592B40] truncate">
                       {activeSlideShade.name}
                     </span>
                     {!activeSlideShadeAvailable && (
-                      <span className="text-[10px] font-medium text-[#B9788B] italic shrink-0">
+                      <span className="text-[10px] font-medium text-[#A6203F] italic shrink-0">
                         · Agotado
                       </span>
                     )}
                   </div>
                   {activeSlideShade.hint && (
-                    <p className="text-[10.5px] text-[#382A30]/65 truncate leading-snug">
+                    <p className="text-[10.5px] text-[#7A4E63] truncate leading-snug">
                       {activeSlideShade.hint}
                     </p>
                   )}
@@ -398,11 +404,11 @@ export const ProductGallery: React.FC<ProductGalleryProps> = ({
               </>
             ) : (
               <div className="flex items-center gap-1.5 min-w-0 text-xs">
-                <span className="font-semibold text-[#382A30] truncate">
+                <span className="font-semibold text-[#592B40] truncate">
                   {activeSlide?.isMain ? 'Vista principal' : activeSlide?.label || 'Galería'}
                 </span>
                 {hasAnyShadePhotos && (
-                  <span className="text-[11px] text-[#7D6670] truncate hidden sm:inline">
+                  <span className="text-[11px] text-[#7A4E63] truncate hidden sm:inline">
                     · Elige un {variantLabel.toLowerCase()} a la derecha
                   </span>
                 )}
@@ -411,7 +417,7 @@ export const ProductGallery: React.FC<ProductGalleryProps> = ({
           </div>
 
           {hasMultipleSlides && (
-            <span className="text-[11px] font-semibold text-[#9A5D6F] tabular-nums shrink-0">
+            <span className="text-[11px] font-semibold text-[#A84B68] tabular-nums shrink-0">
               {safeIndex + 1} / {slides.length}
             </span>
           )}

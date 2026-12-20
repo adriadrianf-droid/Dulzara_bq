@@ -117,30 +117,30 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
       {/* Breadcrumbs */}
       <nav
         aria-label="Ruta de navegación"
-        className="flex items-center flex-wrap gap-1.5 text-xs text-[#382A30]/60"
+        className="flex items-center flex-wrap gap-1.5 text-xs text-[#7A4E63]"
       >
         <a
           href="/"
           onClick={(e) => handleLinkClick(e, onNavigateHome)}
-          className="hover:text-[#B9788B] transition-colors"
+          className="hover:text-[#A84B68] transition-colors"
         >
           Inicio
         </a>
-        <ChevronRight className="w-3.5 h-3.5 text-[#E8BFCB]" aria-hidden="true" />
-        <span className="text-[#382A30] font-medium" aria-current="page">
+        <ChevronRight className="w-3.5 h-3.5 text-[#DEC0CA]" aria-hidden="true" />
+        <span className="text-[#592B40] font-medium" aria-current="page">
           Categorías
         </span>
       </nav>
 
       {/* Editorial Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-[#E8BFCB]/40 pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-[#DEC0CA]/45 pb-5">
         <div className="space-y-1">
-          <span className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#B9788B]">
-            <span aria-hidden="true" className="w-4 h-[1.5px] bg-[#B9788B]/60 rounded-full" />
+          <span className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#A84B68]">
+            <span aria-hidden="true" className="w-4 h-[1.5px] bg-[#A84B68]/55 rounded-full" />
             <span>Explorar por Sección</span>
             <span aria-hidden="true" className="text-[10px] font-serif">✦</span>
           </span>
-          <h1 className="text-2xl sm:text-3xl font-serif-brand font-semibold text-[#382A30] leading-tight text-balance">
+          <h1 className="text-2xl sm:text-3xl font-serif-brand font-semibold text-[#592B40] leading-tight text-balance">
             Categorías de Belleza
           </h1>
         </div>
@@ -148,23 +148,23 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
         <a
           href="/catalogo"
           onClick={(e) => handleLinkClick(e, onNavigateCatalog)}
-          className="group inline-flex items-center gap-1.5 text-xs sm:text-[13px] font-semibold text-[#9A5A6D] hover:text-[#382A30] transition-colors shrink-0 self-start sm:self-auto"
+          className="group inline-flex items-center gap-1.5 text-xs sm:text-[13px] font-semibold text-[#A84B68] hover:text-[#8F3B56] transition-colors shrink-0 self-start sm:self-auto"
         >
           <span>Ver todo el catálogo</span>
-          <ArrowRight className="w-3.5 h-3.5 text-[#B9788B] group-hover:translate-x-0.5 transition-transform" />
+          <ArrowRight className="w-3.5 h-3.5 text-[#A84B68] group-hover:translate-x-0.5 transition-transform" />
         </a>
       </div>
 
       {/* Editorial Full-Bleed Category Cards */}
       {activeCategoryCards.length === 0 ? (
-        <div className="py-12 text-center bg-white rounded-3xl border border-[#E8BFCB]/60 space-y-3">
-          <div className="w-12 h-12 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+        <div className="py-12 text-center bg-[#FFFDFB] rounded-3xl border border-[#DEC0CA]/55 space-y-3">
+          <div className="w-12 h-12 rounded-full bg-[#F7ECEF] flex items-center justify-center mx-auto text-[#A84B68]">
             <Sparkles className="w-5 h-5" />
           </div>
-          <h2 className="text-lg font-serif-brand font-semibold text-[#382A30]">
+          <h2 className="text-lg font-serif-brand font-semibold text-[#592B40]">
             Estamos organizando nuestras categorías
           </h2>
-          <p className="text-xs text-[#382A30]/65 max-w-sm mx-auto">
+          <p className="text-xs text-[#7A4E63] max-w-sm mx-auto">
             Pronto podrás explorar todas las secciones activas de Dulzara.
           </p>
         </div>
@@ -184,7 +184,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
               <article
                 key={cat.slug}
                 onClick={() => onSelectCategory(cat.name, null)}
-                className="group relative bg-white rounded-2xl sm:rounded-3xl border border-[#E8BFCB]/60 hover:border-[#B9788B]/85 transition-all duration-300 shadow-[0_4px_18px_-10px_rgba(56,42,48,0.12)] hover:shadow-[0_14px_30px_-14px_rgba(185,120,139,0.34)] hover:-translate-y-0.5 overflow-hidden flex flex-col h-full cursor-pointer"
+                className="group relative bg-[#FFFDFB] rounded-2xl sm:rounded-3xl border border-[#DEC0CA]/55 hover:border-[#A84B68]/80 transition-all duration-300 shadow-[0_4px_18px_-10px_rgba(89,43,64,0.10)] hover:shadow-[0_14px_30px_-14px_rgba(168,75,104,0.24)] hover:-translate-y-0.5 overflow-hidden flex flex-col h-full cursor-pointer"
               >
                 {/* Full-Bleed Editorial Cover Image */}
                 <a
@@ -193,7 +193,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                     e.stopPropagation();
                     handleLinkClick(e, () => onSelectCategory(cat.name, null));
                   }}
-                  className="relative aspect-[4/3] w-full bg-[#FAF2F4] overflow-hidden block shrink-0"
+                  className="relative aspect-[4/3] w-full bg-[#FBF5F7] overflow-hidden block shrink-0"
                 >
                   {cat.imageUrl ? (
                     <img
@@ -205,14 +205,14 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                       className="w-full h-full object-cover object-center group-hover:scale-[1.04] transition-transform duration-500 ease-out"
                     />
                   ) : (
-                    <div className="w-full h-full bg-gradient-to-br from-[#FDF4F6] to-[#F5E0E6] flex items-center justify-center text-[#B9788B]/55">
+                    <div className="w-full h-full bg-gradient-to-br from-[#FBF5F7] to-[#F7ECEF] flex items-center justify-center text-[#A84B68]/55">
                       <Layers className="w-9 h-9" strokeWidth={1.5} />
                     </div>
                   )}
                 </a>
 
                 {/* Refined Editorial Footer: Category Name + Arrow + Optional Subcategories */}
-                <div className="px-3.5 py-3.5 sm:px-5 sm:py-4 flex-1 flex flex-col justify-between gap-2.5 bg-white">
+                <div className="px-3.5 py-3.5 sm:px-5 sm:py-4 flex-1 flex flex-col justify-between gap-2.5 bg-[#FFFDFB]">
                   <a
                     href={`/categorias/${cat.slug}`}
                     onClick={(e) => {
@@ -221,10 +221,10 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                     }}
                     className="flex items-center justify-between gap-2.5 group/title"
                   >
-                    <h2 className="text-[16px] sm:text-lg font-serif-brand font-semibold text-[#382A30] group-hover:text-[#B9788B] transition-colors leading-snug">
+                    <h2 className="text-[16px] sm:text-lg font-serif-brand font-semibold text-[#592B40] group-hover:text-[#A84B68] transition-colors leading-snug">
                       {cat.name}
                     </h2>
-                    <span className="w-7 h-7 rounded-full bg-[#FDF5F7] border border-[#E8BFCB]/70 group-hover:bg-[#B9788B] group-hover:border-[#B9788B] text-[#B9788B] group-hover:text-white flex items-center justify-center shrink-0 transition-all duration-200">
+                    <span className="w-7 h-7 rounded-full bg-[#F7ECEF] border border-[#DEC0CA]/55 group-hover:bg-[#A84B68] group-hover:border-[#A84B68] text-[#A84B68] group-hover:text-white flex items-center justify-center shrink-0 transition-all duration-200">
                       <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
                     </span>
                   </a>
@@ -232,7 +232,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                   {hasSubcategories && (
                     <div
                       onClick={(e) => e.stopPropagation()}
-                      className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-[#F6E6EB]"
+                      className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-[#DEC0CA]/35"
                     >
                       {shownSubcategories.map((sub) => (
                         <a
@@ -242,7 +242,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                             e.stopPropagation();
                             handleLinkClick(e, () => onSelectCategory(cat.name, sub.name));
                           }}
-                          className="px-2.5 py-1 rounded-full bg-[#FDF7F8] hover:bg-[#F7E5E9] border border-[#E8BFCB]/65 hover:border-[#B9788B]/75 text-[11px] font-medium text-[#4A3840] transition-colors leading-none"
+                          className="px-2.5 py-1 rounded-full bg-[#F7ECEF] hover:bg-[#E6C1CC]/45 border border-[#DEC0CA]/45 hover:border-[#A84B68]/70 text-[11px] font-medium text-[#592B40] transition-colors leading-none"
                         >
                           {sub.name}
                         </a>
@@ -253,7 +253,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                           type="button"
                           onClick={(e) => toggleExpandSubcategories(e, cat.slug)}
                           aria-expanded={isExpanded}
-                          className="inline-flex items-center gap-0.5 px-2 py-1 rounded-full text-[11px] font-semibold text-[#B9788B] hover:text-[#382A30] hover:bg-[#FDF6F8] transition-colors cursor-pointer leading-none"
+                          className="inline-flex items-center gap-0.5 px-2 py-1 rounded-full text-[11px] font-semibold text-[#A84B68] hover:text-[#8F3B56] hover:bg-[#F7ECEF] transition-colors cursor-pointer leading-none"
                         >
                           <span>{isExpanded ? 'Menos' : `+${hiddenCount}`}</span>
                           <ChevronDown

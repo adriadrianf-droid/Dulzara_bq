@@ -1,7 +1,104 @@
+# Dulzara Store — Robots & AI Search Crawler Policy (Barranquilla & Colombia)
+
+User-agent: Googlebot
+Allow: /
+Allow: /sitemap.xml
+Allow: /llms.txt
+Allow: /llms-full.txt
+Disallow: /admin
+Disallow: /api/orders
+Disallow: /api/verify-orders
+Disallow: /api/catalog-revalidate
+
+User-agent: Bingbot
+Allow: /
+Allow: /sitemap.xml
+Allow: /llms.txt
+Allow: /llms-full.txt
+Disallow: /admin
+Disallow: /api/orders
+Disallow: /api/verify-orders
+Disallow: /api/catalog-revalidate
+
+User-agent: OAI-SearchBot
+Allow: /
+Allow: /sitemap.xml
+Allow: /llms.txt
+Allow: /llms-full.txt
+Disallow: /admin
+Disallow: /api/orders
+Disallow: /api/verify-orders
+Disallow: /api/catalog-revalidate
+
+User-agent: ChatGPT-User
+Allow: /
+Allow: /sitemap.xml
+Allow: /llms.txt
+Allow: /llms-full.txt
+Disallow: /admin
+Disallow: /api/orders
+Disallow: /api/verify-orders
+Disallow: /api/catalog-revalidate
+
+User-agent: PerplexityBot
+Allow: /
+Allow: /sitemap.xml
+Allow: /llms.txt
+Allow: /llms-full.txt
+Disallow: /admin
+Disallow: /api/orders
+Disallow: /api/verify-orders
+Disallow: /api/catalog-revalidate
+
+User-agent: ClaudeBot
+Allow: /
+Allow: /sitemap.xml
+Allow: /llms.txt
+Allow: /llms-full.txt
+Disallow: /admin
+Disallow: /api/orders
+Disallow: /api/verify-orders
+Disallow: /api/catalog-revalidate
+
+User-agent: Claude-SearchBot
+Allow: /
+Allow: /sitemap.xml
+Allow: /llms.txt
+Allow: /llms-full.txt
+Disallow: /admin
+Disallow: /api/orders
+Disallow: /api/verify-orders
+Disallow: /api/catalog-revalidate
+
+User-agent: Applebot
+Allow: /
+Allow: /sitemap.xml
+Allow: /llms.txt
+Allow: /llms-full.txt
+Disallow: /admin
+Disallow: /api/orders
+Disallow: /api/verify-orders
+Disallow: /api/catalog-revalidate
+
+User-agent: Google-Extended
+Allow: /
+Allow: /sitemap.xml
+Allow: /llms.txt
+Allow: /llms-full.txt
+Disallow: /admin
+Disallow: /api/orders
+Disallow: /api/verify-orders
+Disallow: /api/catalog-revalidate
+
 User-agent: *
 Allow: /
+Allow: /sitemap.xml
+Allow: /llms.txt
+Allow: /llms-full.txt
 Disallow: /admin
-Disallow: /api/
+Disallow: /api/orders
+Disallow: /api/verify-orders
+Disallow: /api/catalog-revalidate
 Disallow: /*?q=
 Disallow: /*?*q=
 Disallow: /*?*min=

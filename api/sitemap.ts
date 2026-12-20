@@ -5,6 +5,10 @@ import {
   loadServerCatalog,
   loadStaticOrExternalBackup,
 } from './_lib/catalogCore.js';
+import {
+  SEMANTIC_HUB_LIST,
+  SITE_DEFAULT_OG_IMAGE,
+} from './_lib/seoAeoContent.js';
 
 interface ApiRequestLike {
   method?: string;
@@ -51,6 +55,10 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
+function isSafeHttpUrl(url: string | undefined | null): url is string {
+  return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
+}
+
 function getStringField(
   fields: Record<string, FirestoreValue> | undefined,
   key: string
@@ -60,6 +68,17 @@ function getStringField(
   if (typeof val.stringValue === 'string') return val.stringValue;
   if (typeof val.timestampValue === 'string') return val.timestampValue;
   return '';
+}
+
+function getStringArrayField(
+  fields: Record<string, FirestoreValue> | undefined,
+  key: string
+): string[] {
+  const vals = fields?.[key]?.arrayValue?.values;
+  if (!Array.isArray(vals)) return [];
+  return vals
+    .map((v) => (typeof v.stringValue === 'string' ? v.stringValue.trim() : ''))
+    .filter(Boolean);
 }
 
 function getNumberField(
@@ -116,6 +135,7 @@ interface CachedSitemapData {
   brandDocs: FirestoreDocument[];
   categoryDocs: FirestoreDocument[];
   productDocs: FirestoreDocument[];
+  generatedAt: string;
   fetchedAt: number;
 }
 
@@ -124,6 +144,7 @@ let inflightSitemapFetch: Promise<{
   brandDocs: FirestoreDocument[];
   categoryDocs: FirestoreDocument[];
   productDocs: FirestoreDocument[];
+  generatedAt: string;
   canCache: boolean;
 }> | null = null;
 
@@ -136,6 +157,7 @@ interface SitemapPlainSnapshot {
   brands: Array<Record<string, unknown>>;
   categories: Array<Record<string, unknown>>;
   products: Array<Record<string, unknown>>;
+  generatedAt: string;
 }
 
 function encodePlainValue(val: unknown): FirestoreValue {
@@ -191,6 +213,7 @@ async function fetchFromCachedCatalogApi(): Promise<SitemapPlainSnapshot | null>
     if (!res.ok) return null;
     const data = (await res.json()) as {
       ok?: boolean;
+      generatedAt?: string;
       products?: Array<Record<string, unknown>>;
       brands?: Array<Record<string, unknown>>;
       categories?: Array<Record<string, unknown>>;
@@ -202,6 +225,7 @@ async function fetchFromCachedCatalogApi(): Promise<SitemapPlainSnapshot | null>
       brands: Array.isArray(data.brands) ? data.brands : [],
       categories: Array.isArray(data.categories) ? data.categories : [],
       products: data.products,
+      generatedAt: typeof data.generatedAt === 'string' ? data.generatedAt : '',
     };
   } catch {
     clearTimeout(timer);
@@ -216,6 +240,7 @@ async function getSitemapData() {
       brandDocs: cachedSitemapData.brandDocs,
       categoryDocs: cachedSitemapData.categoryDocs,
       productDocs: cachedSitemapData.productDocs,
+      generatedAt: cachedSitemapData.generatedAt,
       canCache: true,
     };
   }
@@ -232,13 +257,15 @@ async function getSitemapData() {
         const brandDocs = plainListToFirestoreDocs('brands', warmCore.brands);
         const categoryDocs = plainListToFirestoreDocs('categories', warmCore.categories);
         const productDocs = plainListToFirestoreDocs('products', warmCore.products);
+        const generatedAt = warmCore.generatedAt || '';
         cachedSitemapData = {
           brandDocs,
           categoryDocs,
           productDocs,
+          generatedAt,
           fetchedAt: Date.now(),
         };
-        return { brandDocs, categoryDocs, productDocs, canCache: true };
+        return { brandDocs, categoryDocs, productDocs, generatedAt, canCache: true };
       }
 
       // 1. Prefer shared Edge-cached /api/catalog snapshot (0 extra Firestore Read Units!)
@@ -251,9 +278,16 @@ async function getSitemapData() {
           brandDocs,
           categoryDocs,
           productDocs,
+          generatedAt: edgeSnapshot.generatedAt,
           fetchedAt: Date.now(),
         };
-        return { brandDocs, categoryDocs, productDocs, canCache: true };
+        return {
+          brandDocs,
+          categoryDocs,
+          productDocs,
+          generatedAt: edgeSnapshot.generatedAt,
+          canCache: true,
+        };
       }
 
       // 2. Fallback to persistent static/external backup first (0 Firestore reads during outage!)
@@ -262,13 +296,15 @@ async function getSitemapData() {
         const brandDocs = plainListToFirestoreDocs('brands', backup.brands);
         const categoryDocs = plainListToFirestoreDocs('categories', backup.categories);
         const productDocs = plainListToFirestoreDocs('products', backup.products);
+        const generatedAt = backup.generatedAt || '';
         cachedSitemapData = {
           brandDocs,
           categoryDocs,
           productDocs,
+          generatedAt,
           fetchedAt: Date.now(),
         };
-        return { brandDocs, categoryDocs, productDocs, canCache: true };
+        return { brandDocs, categoryDocs, productDocs, generatedAt, canCache: true };
       }
 
       // 3. Last resort: shared paginated catalogCore loader (no 500-doc truncation)
@@ -277,13 +313,21 @@ async function getSitemapData() {
         const brandDocs = plainListToFirestoreDocs('brands', coreCatalog.brands);
         const categoryDocs = plainListToFirestoreDocs('categories', coreCatalog.categories);
         const productDocs = plainListToFirestoreDocs('products', coreCatalog.products);
+        const generatedAt = coreCatalog.generatedAt || '';
         cachedSitemapData = {
           brandDocs,
           categoryDocs,
           productDocs,
+          generatedAt,
           fetchedAt: Date.now(),
         };
-        return { brandDocs, categoryDocs, productDocs, canCache: !coreCatalog.stale };
+        return {
+          brandDocs,
+          categoryDocs,
+          productDocs,
+          generatedAt,
+          canCache: !coreCatalog.stale,
+        };
       }
 
       if (cachedSitemapData) {
@@ -291,6 +335,7 @@ async function getSitemapData() {
           brandDocs: cachedSitemapData.brandDocs,
           categoryDocs: cachedSitemapData.categoryDocs,
           productDocs: cachedSitemapData.productDocs,
+          generatedAt: cachedSitemapData.generatedAt,
           canCache: true,
         };
       }
@@ -299,6 +344,7 @@ async function getSitemapData() {
         brandDocs: [],
         categoryDocs: [],
         productDocs: [],
+        generatedAt: '',
         canCache: false,
       };
     } finally {
@@ -309,11 +355,17 @@ async function getSitemapData() {
   return inflightSitemapFetch;
 }
 
+interface SitemapImage {
+  loc: string;
+  title: string;
+}
+
 interface SitemapEntry {
   loc: string;
   lastmod: string;
   changefreq: 'daily' | 'weekly' | 'monthly';
   priority: string;
+  images?: SitemapImage[];
 }
 
 export default async function handler(
@@ -329,22 +381,27 @@ export default async function handler(
 
   const today = new Date().toISOString().slice(0, 10);
 
-  const { brandDocs, categoryDocs, productDocs, canCache } =
+  const { brandDocs, categoryDocs, productDocs, generatedAt, canCache } =
     await getSitemapData();
+
+  const catalogLastmod = toIsoDate(generatedAt, today);
 
   // Index available products first so we only publish non-empty brands, categories & subcategories
   const availableProducts: Array<{
     slug: string;
+    name: string;
     categorySlug: string;
     subcategorySlug: string;
     brandId: string;
     isRecognizedBrand: boolean;
     lastmod: string;
+    images: SitemapImage[];
   }> = [];
 
   const activeCategorySlugs = new Set<string>();
   const activeSubcategoryKeys = new Set<string>();
   const activeBrandIds = new Set<string>();
+  const categorySampleImage = new Map<string, SitemapImage>();
 
   for (const doc of productDocs) {
     const fields = doc.fields;
@@ -363,8 +420,30 @@ export default async function handler(
     const isRecognizedBrand = getBoolField(fields, 'isRecognizedBrand');
     const brandId = getStringField(fields, 'brandId').trim();
 
+    const prodImages: SitemapImage[] = [];
+    const seenImgLocs = new Set<string>();
+    const pushImg = (url: string, title: string) => {
+      if (!isSafeHttpUrl(url)) return;
+      const trimmed = url.trim();
+      if (seenImgLocs.has(trimmed)) return;
+      seenImgLocs.add(trimmed);
+      prodImages.push({ loc: trimmed, title });
+    };
+
+    const primaryImg = getStringField(fields, 'imageUrl').trim();
+    pushImg(primaryImg, `${name} | Dulzara Store`);
+    for (const extra of getStringArrayField(fields, 'galleryImages').slice(0, 4)) {
+      pushImg(extra, `${name} - Vista galería | Dulzara Store`);
+    }
+
     if (categorySlug) {
       activeCategorySlugs.add(categorySlug);
+      if (prodImages.length > 0 && !categorySampleImage.has(categorySlug)) {
+        categorySampleImage.set(categorySlug, {
+          loc: prodImages[0].loc,
+          title: `${categoryName} en Dulzara Store`,
+        });
+      }
       if (subcategorySlug) {
         activeSubcategoryKeys.add(`${categorySlug}::${subcategorySlug}`);
       }
@@ -377,44 +456,65 @@ export default async function handler(
       getStringField(fields, 'updatedAt') ||
         getStringField(fields, 'createdAt') ||
         doc.updateTime,
-      today
+      catalogLastmod
     );
 
     availableProducts.push({
       slug,
+      name: name || slug,
       categorySlug,
       subcategorySlug,
       brandId,
       isRecognizedBrand,
       lastmod,
+      images: prodImages,
     });
   }
 
   const entries: SitemapEntry[] = [
     {
       loc: `${CANONICAL_ORIGIN}/`,
-      lastmod: today,
+      lastmod: catalogLastmod,
       changefreq: 'daily',
       priority: '1.0',
+      images: [
+        {
+          loc: SITE_DEFAULT_OG_IMAGE,
+          title: 'Dulzara Store · Maquillaje original y belleza en Barranquilla',
+        },
+      ],
     },
     {
       loc: `${CANONICAL_ORIGIN}/catalogo`,
-      lastmod: today,
+      lastmod: catalogLastmod,
       changefreq: 'daily',
       priority: '0.95',
     },
     {
       loc: `${CANONICAL_ORIGIN}/categorias`,
-      lastmod: today,
+      lastmod: catalogLastmod,
       changefreq: 'daily',
       priority: '0.9',
     },
     {
       loc: `${CANONICAL_ORIGIN}/marcas`,
-      lastmod: today,
+      lastmod: catalogLastmod,
       changefreq: 'daily',
       priority: '0.9',
     },
+    // Curated Semantic Hubs (Barranquilla, Clima Cálido, Viral Colombia)
+    ...SEMANTIC_HUB_LIST.map((hub) => ({
+      loc: `${CANONICAL_ORIGIN}${hub.path}`,
+      lastmod: catalogLastmod,
+      changefreq: 'weekly' as const,
+      priority: '0.9',
+      images: [
+        {
+          loc: SITE_DEFAULT_OG_IMAGE,
+          title: hub.h1,
+        },
+      ],
+    })),
   ];
 
   const seenLocs = new Set<string>(entries.map((e) => e.loc));
@@ -442,14 +542,23 @@ export default async function handler(
       getStringField(fields, 'updatedAt') ||
         getStringField(fields, 'createdAt') ||
         doc.updateTime,
-      today
+      catalogLastmod
     );
+
+    const catImg = getStringField(fields, 'imageUrl').trim();
+    const fallbackCatImg = categorySampleImage.get(slug) || categorySampleImage.get(nameSlug);
+    const catImages: SitemapImage[] = isSafeHttpUrl(catImg)
+      ? [{ loc: catImg, title: `${name} en Dulzara Store` }]
+      : fallbackCatImg
+      ? [fallbackCatImg]
+      : [];
 
     pushEntry({
       loc: `${CANONICAL_ORIGIN}/categorias/${slug}`,
       lastmod,
       changefreq: 'weekly',
       priority: '0.85',
+      images: catImages,
     });
 
     const subValues = fields?.subcategories?.arrayValue?.values || [];
@@ -478,11 +587,13 @@ export default async function handler(
 
   // Fallback for any active product category/subcategory not yet registered in /categories
   for (const catSlug of activeCategorySlugs) {
+    const fallbackImg = categorySampleImage.get(catSlug);
     pushEntry({
       loc: `${CANONICAL_ORIGIN}/categorias/${catSlug}`,
-      lastmod: today,
+      lastmod: catalogLastmod,
       changefreq: 'weekly',
       priority: '0.85',
+      images: fallbackImg ? [fallbackImg] : undefined,
     });
   }
   for (const pair of activeSubcategoryKeys) {
@@ -490,7 +601,7 @@ export default async function handler(
     if (catSlug && subSlug) {
       pushEntry({
         loc: `${CANONICAL_ORIGIN}/categorias/${catSlug}/${subSlug}`,
-        lastmod: today,
+        lastmod: catalogLastmod,
         changefreq: 'weekly',
         priority: '0.8',
       });
@@ -512,34 +623,47 @@ export default async function handler(
       getStringField(fields, 'updatedAt') ||
         getStringField(fields, 'createdAt') ||
         doc.updateTime,
-      today
+      catalogLastmod
     );
+    const logoUrl = getStringField(fields, 'logoUrl').trim();
 
     pushEntry({
       loc: `${CANONICAL_ORIGIN}/marcas/${slug}`,
       lastmod,
       changefreq: 'weekly',
       priority: '0.85',
+      images: isSafeHttpUrl(logoUrl)
+        ? [{ loc: logoUrl, title: `${name} original en Dulzara Store` }]
+        : undefined,
     });
   }
 
-  // Canonical Product Detail Pages (available products only)
+  // Canonical Product Detail Pages (available products only, with Google Images tags)
   for (const prod of availableProducts) {
     pushEntry({
       loc: `${CANONICAL_ORIGIN}/productos/${prod.slug}`,
       lastmod: prod.lastmod,
       changefreq: 'weekly',
       priority: '0.8',
+      images: prod.images,
     });
   }
 
   const xmlLines = [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-    ...entries.map(
-      (entry) =>
-        `  <url>\n    <loc>${escapeXml(entry.loc)}</loc>\n    <lastmod>${escapeXml(entry.lastmod)}</lastmod>\n    <changefreq>${entry.changefreq}</changefreq>\n    <priority>${entry.priority}</priority>\n  </url>`
-    ),
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">',
+    ...entries.map((entry) => {
+      const imageXml =
+        entry.images && entry.images.length > 0
+          ? entry.images
+              .map(
+                (img) =>
+                  `\n    <image:image>\n      <image:loc>${escapeXml(img.loc)}</image:loc>\n      <image:title>${escapeXml(img.title)}</image:title>\n    </image:image>`
+              )
+              .join('')
+          : '';
+      return `  <url>\n    <loc>${escapeXml(entry.loc)}</loc>\n    <lastmod>${escapeXml(entry.lastmod)}</lastmod>\n    <changefreq>${entry.changefreq}</changefreq>\n    <priority>${entry.priority}</priority>${imageXml}\n  </url>`;
+    }),
     '</urlset>',
   ];
 

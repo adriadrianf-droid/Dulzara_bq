@@ -4,11 +4,31 @@ import {
   loadServerCatalog,
   loadStaticOrExternalBackup,
 } from './_lib/catalogCore.js';
-const DEFAULT_OG_IMAGE = `${CANONICAL_ORIGIN}/favicon-512x512.png`;
+import {
+  SITE_DEFAULT_OG_IMAGE,
+  SEMANTIC_HUBS,
+  SEMANTIC_HUB_LIST,
+  isSemanticHubSlug,
+  selectProductsForSemanticHub,
+  buildHomeFaqs,
+  buildHubFaqs,
+  buildCategoryFaqs,
+  buildBrandFaqs,
+  buildStoreOrganizationNode,
+  buildWebSiteNode,
+  buildOfferShippingDetails,
+  buildFaqPageNode,
+  type AeoFaqItem,
+  type SeoStoreSettingsLike,
+} from './_lib/seoAeoContent.js';
 
-const HOME_TITLE = 'Dulzara | Maquillaje, belleza y cuidado personal en Barranquilla';
+const DEFAULT_OG_IMAGE = SITE_DEFAULT_OG_IMAGE;
+const DEFAULT_INDEX_ROBOTS =
+  'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
+
+const HOME_TITLE = 'Dulzara Store | Maquillaje Original en Barranquilla';
 const HOME_DESCRIPTION =
-  'Descubre Dulzara, tu tienda multimarca de maquillaje, productos de belleza y cuidado personal con domicilios rápidos y directos en Barranquilla y Soledad. Realiza tu pedido fácilmente por WhatsApp.';
+  'Compra maquillaje original y skincare en Barranquilla y Soledad. Domicilios rápidos, asesoría de tonos por WhatsApp y marcas top en Dulzara Store.';
 
 const CATEGORY_SEO_FALLBACK: Record<
   string,
@@ -17,37 +37,37 @@ const CATEGORY_SEO_FALLBACK: Record<
   rostro: {
     name: 'Rostro',
     slug: 'rostro',
-    title: 'Maquillaje para el Rostro en Barranquilla y Soledad | Dulzara',
+    title: 'Maquillaje para Rostro en Barranquilla | Dulzara Store',
     description:
-      'Compra bases líquidas, correctores, rubores, iluminadores y polvos compactos originales en Dulzara con domicilios rápidos en Barranquilla y Soledad.',
+      'Compra bases, correctores, polvos, rubores e iluminadores originales en Dulzara Store con domicilios rápidos en Barranquilla y Soledad.',
   },
   'ojos-y-cejas': {
     name: 'Ojos y Cejas',
     slug: 'ojos-y-cejas',
-    title: 'Pestañinas, Delineadores, Ojos y Cejas | Dulzara Barranquilla',
+    title: 'Maquillaje para Ojos y Cejas | Dulzara Barranquilla',
     description:
-      'Encuentra pestañinas voluminizadoras, delineadores a prueba de agua y productos para ojos y cejas en Dulzara con domicilios rápidos en Barranquilla y Soledad.',
+      'Encuentra pestañinas, delineadores de larga duración y geles de cejas originales en Dulzara Store con entrega rápida en Barranquilla y Soledad.',
   },
   labios: {
     name: 'Labios',
     slug: 'labios',
-    title: 'Tintas de Labios, Delineadores y Gloss | Dulzara Barranquilla',
+    title: 'Tintas de Labios, Labiales y Gloss | Dulzara Store',
     description:
-      'Descubre tintas de labios, lápices delineadores, bálsamos y lip gloss hidratantes en Dulzara con domicilios en Barranquilla y Soledad.',
+      'Descubre tintas de labios, labiales, delineadores y gloss hidratantes originales en Dulzara Store con domicilios en Barranquilla y Soledad.',
   },
   'skincare-y-cuidado': {
     name: 'Skincare y Cuidado',
     slug: 'skincare-y-cuidado',
-    title: 'Skincare y Productos de Cuidado Personal | Dulzara Barranquilla',
+    title: 'Skincare y Cuidado Facial en Barranquilla | Dulzara',
     description:
-      'Cuida tu piel con hidratantes, sérums faciales y productos de cuidado personal en Dulzara con domicilios rápidos en Barranquilla y Soledad.',
+      'Cuida tu piel con sérums, mascarillas, hidratantes y cuidado facial original en Dulzara Store con envíos rápidos en Barranquilla y Soledad.',
   },
   'kits-y-accesorios': {
     name: 'Kits y Accesorios',
     slug: 'kits-y-accesorios',
-    title: 'Kits de Maquillaje y Accesorios de Belleza | Dulzara Barranquilla',
+    title: 'Kits de Maquillaje y Accesorios | Dulzara Barranquilla',
     description:
-      'Complementa tu rutina con brochas, esponjas, kits de maquillaje y accesorios de belleza en Dulzara con domicilios en Barranquilla y Soledad.',
+      'Complementa tu rutina con brochas, esponjas, kits de maquillaje y accesorios originales en Dulzara Store con entrega en Barranquilla y Soledad.',
   },
 };
 
@@ -61,24 +81,6 @@ interface ApiResponseLike {
   status: (code: number) => ApiResponseLike;
   setHeader: (name: string, value: string) => void;
   send: (body: string) => void;
-}
-
-interface FirestoreValue {
-  stringValue?: string;
-  integerValue?: string;
-  doubleValue?: number;
-  booleanValue?: boolean;
-  arrayValue?: { values?: FirestoreValue[] };
-  mapValue?: { fields?: Record<string, FirestoreValue> };
-}
-
-interface FirestoreDocument {
-  name?: string;
-  fields?: Record<string, FirestoreValue>;
-}
-
-interface FirestoreRunQueryRow {
-  document?: FirestoreDocument;
 }
 
 interface SubcategoryRecord {
@@ -158,6 +160,13 @@ function isSafeHttpUrl(url: string | undefined | null): url is string {
   return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
 }
 
+function clampMetaDescription(raw: string, fallback: string): string {
+  const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return fallback;
+  if (clean.length <= 155) return clean;
+  return `${clean.slice(0, 152).trimEnd()}...`;
+}
+
 function formatCOP(amount: number): string {
   try {
     return new Intl.NumberFormat('es-CO', {
@@ -168,42 +177,6 @@ function formatCOP(amount: number): string {
   } catch {
     return `$${Math.max(0, Math.round(amount || 0))}`;
   }
-}
-
-function getStr(
-  fields: Record<string, FirestoreValue> | undefined,
-  key: string
-): string {
-  return fields?.[key]?.stringValue ?? '';
-}
-
-function getNum(
-  fields: Record<string, FirestoreValue> | undefined,
-  key: string
-): number {
-  const val = fields?.[key];
-  if (!val) return 0;
-  if (typeof val.integerValue === 'string') return Number(val.integerValue) || 0;
-  if (typeof val.doubleValue === 'number') return val.doubleValue;
-  return 0;
-}
-
-function getBool(
-  fields: Record<string, FirestoreValue> | undefined,
-  key: string
-): boolean {
-  return Boolean(fields?.[key]?.booleanValue);
-}
-
-function getStringArray(
-  fields: Record<string, FirestoreValue> | undefined,
-  key: string
-): string[] {
-  const vals = fields?.[key]?.arrayValue?.values;
-  if (!Array.isArray(vals)) return [];
-  return vals
-    .map((v) => String(v.stringValue || '').trim())
-    .filter(Boolean);
 }
 
 function isProductAvailable(product: ProductRecord): boolean {
@@ -221,15 +194,34 @@ function getSchemaAvailabilityUrl(product: ProductRecord): string {
   return 'https://schema.org/InStock';
 }
 
+function extractPublicSettings(raw: Record<string, unknown> | null | undefined): SeoStoreSettingsLike {
+  if (!raw || typeof raw !== 'object') return {};
+  return {
+    brandName: typeof raw.brandName === 'string' ? raw.brandName : undefined,
+    whatsappNumber: typeof raw.whatsappNumber === 'string' ? raw.whatsappNumber : undefined,
+    instagramHandle: typeof raw.instagramHandle === 'string' ? raw.instagramHandle : undefined,
+    tiktokHandle: typeof raw.tiktokHandle === 'string' ? raw.tiktokHandle : undefined,
+    contactEmail: typeof raw.contactEmail === 'string' ? raw.contactEmail : undefined,
+    cityOrigin: typeof raw.cityOrigin === 'string' ? raw.cityOrigin : undefined,
+    freeShippingThreshold:
+      typeof raw.freeShippingThreshold === 'number' ? raw.freeShippingThreshold : undefined,
+    barranquillaShippingCost:
+      typeof raw.barranquillaShippingCost === 'number' ? raw.barranquillaShippingCost : undefined,
+    soledadShippingCost:
+      typeof raw.soledadShippingCost === 'number' ? raw.soledadShippingCost : undefined,
+    standardShippingCost:
+      typeof raw.standardShippingCost === 'number' ? raw.standardShippingCost : undefined,
+  };
+}
 
 // Direct unpaginated Firestore queries removed: SEO pages strictly share /api/catalog and catalogCore backups.
-
 const SEO_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours in-memory cache per warm instance
 
 interface SeoDataSnapshot {
   brands: BrandRecord[];
   categories: CategoryRecord[];
   products: ProductRecord[];
+  settings: SeoStoreSettingsLike;
   fetchedAt: number;
 }
 
@@ -238,6 +230,7 @@ let inflightSeoFetch: Promise<{
   brands: BrandRecord[];
   categories: CategoryRecord[];
   products: ProductRecord[];
+  settings: SeoStoreSettingsLike;
   brandsOk: boolean;
   productsOk: boolean;
   canCache: boolean;
@@ -378,6 +371,7 @@ async function fetchFromCachedCatalogApi(): Promise<SeoDataSnapshot | null> {
       products?: Array<Record<string, unknown>>;
       brands?: Array<Record<string, unknown>>;
       categories?: Array<Record<string, unknown>>;
+      settings?: Record<string, unknown> | null;
     };
     if (!data || !data.ok || !Array.isArray(data.products) || data.products.length === 0) {
       return null;
@@ -386,6 +380,7 @@ async function fetchFromCachedCatalogApi(): Promise<SeoDataSnapshot | null> {
       brands: mapPlainBrands(Array.isArray(data.brands) ? data.brands : []),
       categories: mapPlainCategories(Array.isArray(data.categories) ? data.categories : []),
       products: mapPlainProducts(data.products),
+      settings: extractPublicSettings(data.settings),
       fetchedAt: Date.now(),
     };
   } catch {
@@ -398,6 +393,7 @@ async function getSeoData(): Promise<{
   brands: BrandRecord[];
   categories: CategoryRecord[];
   products: ProductRecord[];
+  settings: SeoStoreSettingsLike;
   brandsOk: boolean;
   productsOk: boolean;
   canCache: boolean;
@@ -408,6 +404,7 @@ async function getSeoData(): Promise<{
       brands: cachedSeoSnapshot.brands,
       categories: cachedSeoSnapshot.categories,
       products: cachedSeoSnapshot.products,
+      settings: cachedSeoSnapshot.settings,
       brandsOk: true,
       productsOk: true,
       canCache: true,
@@ -427,6 +424,7 @@ async function getSeoData(): Promise<{
           brands: mapPlainBrands(warmCore.brands),
           categories: mapPlainCategories(warmCore.categories),
           products: mapPlainProducts(warmCore.products),
+          settings: extractPublicSettings(warmCore.settings),
           fetchedAt: Date.now(),
         };
         cachedSeoSnapshot = snapshot;
@@ -434,6 +432,7 @@ async function getSeoData(): Promise<{
           brands: snapshot.brands,
           categories: snapshot.categories,
           products: snapshot.products,
+          settings: snapshot.settings,
           brandsOk: true,
           productsOk: true,
           canCache: true,
@@ -448,6 +447,7 @@ async function getSeoData(): Promise<{
           brands: edgeSnapshot.brands,
           categories: edgeSnapshot.categories,
           products: edgeSnapshot.products,
+          settings: edgeSnapshot.settings,
           brandsOk: true,
           productsOk: true,
           canCache: true,
@@ -461,6 +461,7 @@ async function getSeoData(): Promise<{
           brands: mapPlainBrands(backup.brands),
           categories: mapPlainCategories(backup.categories),
           products: mapPlainProducts(backup.products),
+          settings: extractPublicSettings(backup.settings),
           fetchedAt: Date.now(),
         };
         cachedSeoSnapshot = snapshot;
@@ -468,6 +469,7 @@ async function getSeoData(): Promise<{
           brands: snapshot.brands,
           categories: snapshot.categories,
           products: snapshot.products,
+          settings: snapshot.settings,
           brandsOk: true,
           productsOk: true,
           canCache: true,
@@ -481,6 +483,7 @@ async function getSeoData(): Promise<{
           brands: mapPlainBrands(coreCatalog.brands),
           categories: mapPlainCategories(coreCatalog.categories),
           products: mapPlainProducts(coreCatalog.products),
+          settings: extractPublicSettings(coreCatalog.settings),
           fetchedAt: Date.now(),
         };
         cachedSeoSnapshot = snapshot;
@@ -488,6 +491,7 @@ async function getSeoData(): Promise<{
           brands: snapshot.brands,
           categories: snapshot.categories,
           products: snapshot.products,
+          settings: snapshot.settings,
           brandsOk: true,
           productsOk: true,
           canCache: !coreCatalog.stale,
@@ -500,6 +504,7 @@ async function getSeoData(): Promise<{
           brands: cachedSeoSnapshot.brands,
           categories: cachedSeoSnapshot.categories,
           products: cachedSeoSnapshot.products,
+          settings: cachedSeoSnapshot.settings,
           brandsOk: true,
           productsOk: true,
           canCache: true,
@@ -510,6 +515,7 @@ async function getSeoData(): Promise<{
         brands: [],
         categories: [],
         products: [],
+        settings: {},
         brandsOk: false,
         productsOk: false,
         canCache: false,
@@ -522,118 +528,10 @@ async function getSeoData(): Promise<{
   return inflightSeoFetch;
 }
 
-function mapBrands(docs: FirestoreDocument[]): BrandRecord[] {
-  return docs
-    .map((doc) => {
-      const id = doc.name ? doc.name.split('/').pop() || '' : '';
-      const name = getStr(doc.fields, 'name').trim();
-      const rawSlug = getStr(doc.fields, 'slug').trim();
-      return {
-        id,
-        name,
-        slug: toSlug(rawSlug || name || id),
-        logoUrl: getStr(doc.fields, 'logoUrl').trim(),
-        description: getStr(doc.fields, 'description').trim(),
-      };
-    })
-    .filter((b) => Boolean(b.id && b.name && b.slug))
-    .sort((a, b) => a.name.localeCompare(b.name, 'es'));
-}
-
-function mapCategories(docs: FirestoreDocument[]): CategoryRecord[] {
-  return docs
-    .map((doc, index) => {
-      const id = doc.name ? doc.name.split('/').pop() || '' : '';
-      const name = getStr(doc.fields, 'name').trim();
-      const rawSlug = getStr(doc.fields, 'slug').trim();
-      const subValues = doc.fields?.subcategories?.arrayValue?.values || [];
-      const subcategories: SubcategoryRecord[] = subValues
-        .map((val, idx) => {
-          const sf = val.mapValue?.fields;
-          const subName = getStr(sf, 'name').trim();
-          const subSlug = toSlug(getStr(sf, 'slug').trim() || subName);
-          return {
-            id: getStr(sf, 'id').trim() || `${id}-sub-${idx}`,
-            name: subName,
-            slug: subSlug,
-            order: getNum(sf, 'order') || idx,
-          };
-        })
-        .filter((s) => Boolean(s.name && s.slug))
-        .sort((a, b) => a.order - b.order);
-
-      return {
-        id,
-        name,
-        slug: toSlug(rawSlug || name || id),
-        description: getStr(doc.fields, 'description').trim(),
-        imageUrl: getStr(doc.fields, 'imageUrl').trim(),
-        order: getNum(doc.fields, 'order') || index,
-        subcategories,
-      };
-    })
-    .filter((c) => Boolean(c.id && c.name && c.slug))
-    .sort((a, b) => a.order - b.order);
-}
-
-function mapProducts(docs: FirestoreDocument[]): ProductRecord[] {
-  return docs
-    .map((doc) => {
-      const id = doc.name ? doc.name.split('/').pop() || '' : '';
-      const name = getStr(doc.fields, 'name').trim();
-      const rawSlug = getStr(doc.fields, 'slug').trim();
-      const catalogAvailability = getStr(doc.fields, 'catalogAvailability').trim();
-      const shadeValues = doc.fields?.shades?.arrayValue?.values || [];
-      const hasShades = shadeValues.length > 0;
-      const shadeNames: string[] = [];
-      let hasAvailableShade = false;
-
-      for (const sVal of shadeValues) {
-        const sf = sVal.mapValue?.fields;
-        if (!sf) continue;
-        const sName = getStr(sf, 'name').trim();
-        if (sName) shadeNames.push(sName);
-        if (catalogAvailability === 'available') {
-          if (sf.available === undefined || Boolean(sf.available.booleanValue)) {
-            hasAvailableShade = true;
-          }
-        } else if (getNum(sf, 'stock') > 0) {
-          hasAvailableShade = true;
-        }
-      }
-
-      return {
-        id,
-        name,
-        slug: toSlug(rawSlug || name || id),
-        category: getStr(doc.fields, 'category').trim() || 'Rostro',
-        subcategory: getStr(doc.fields, 'subcategory').trim(),
-        price: getNum(doc.fields, 'price'),
-        originalPrice: getNum(doc.fields, 'originalPrice'),
-        stock: getNum(doc.fields, 'stock'),
-        catalogAvailability,
-        shortDescription: getStr(doc.fields, 'shortDescription').trim(),
-        description: getStr(doc.fields, 'description').trim(),
-        imageUrl: getStr(doc.fields, 'imageUrl').trim(),
-        galleryImages: getStringArray(doc.fields, 'galleryImages'),
-        isFeatured: getBool(doc.fields, 'isFeatured'),
-        isRecognizedBrand: getBool(doc.fields, 'isRecognizedBrand'),
-        brandId: getStr(doc.fields, 'brandId').trim(),
-        benefits: getStringArray(doc.fields, 'benefits'),
-        howToUse: getStr(doc.fields, 'howToUse').trim(),
-        ingredients: getStr(doc.fields, 'ingredients').trim(),
-        shadeNames,
-        hasAvailableShade,
-        hasShades,
-        createdAt: getStr(doc.fields, 'createdAt').trim(),
-      };
-    })
-    .filter((p) => Boolean(p.id && p.name && p.slug));
-}
-
 function buildProductSchema(
   product: ProductRecord,
-  brandsById: Map<string, BrandRecord>
+  brandsById: Map<string, BrandRecord>,
+  settings?: SeoStoreSettingsLike
 ) {
   const productUrl = `${CANONICAL_ORIGIN}/productos/${product.slug}`;
   const brand =
@@ -650,6 +548,9 @@ function buildProductSchema(
   }
   if (images.length === 0) images.push(DEFAULT_OG_IMAGE);
 
+  const safePrice = Math.max(0, Math.round(product.price || 0));
+  const shippingDetails = buildOfferShippingDetails(safePrice, settings);
+
   return {
     '@type': 'Product',
     '@id': `${productUrl}#product`,
@@ -664,26 +565,36 @@ function buildProductSchema(
     brand: brand
       ? {
           '@type': 'Brand',
+          '@id': `${CANONICAL_ORIGIN}/marcas/${brand.slug}#brand`,
           name: brand.name,
           url: `${CANONICAL_ORIGIN}/marcas/${brand.slug}`,
         }
       : {
           '@type': 'Brand',
-          name: 'Dulzara',
+          name: 'Dulzara Store',
         },
     offers: {
       '@type': 'Offer',
       url: productUrl,
       priceCurrency: 'COP',
-      price: String(Math.max(0, Math.round(product.price || 0))),
+      price: String(safePrice),
       availability: getSchemaAvailabilityUrl(product),
       itemCondition: 'https://schema.org/NewCondition',
-      seller: {
-        '@type': 'Organization',
-        name: 'Dulzara',
-      },
+      seller: { '@id': `${CANONICAL_ORIGIN}/#store` },
+      ...(shippingDetails ? { shippingDetails } : {}),
     },
   };
+}
+
+function renderFaqSectionHtml(title: string, faqs: AeoFaqItem[]): string {
+  if (!faqs || faqs.length === 0) return '';
+  const itemsHtml = faqs
+    .map(
+      (faq, idx) =>
+        `<details${idx === 0 ? ' open' : ''} style="border:1px solid rgba(222,192,202,0.6);border-radius:14px;padding:12px 16px;margin-bottom:10px;background:#FFFDFB;"><summary style="font-weight:600;color:#592B40;cursor:pointer;">${escapeHtml(faq.question)}</summary><p style="margin:8px 0 0;color:#7A4E63;font-size:14px;">${escapeHtml(faq.answer)}</p></details>`
+    )
+    .join('');
+  return `<section aria-label="Preguntas frecuentes" style="margin-top:32px;padding-top:20px;border-top:1px solid rgba(222,192,202,0.5);"><h2>${escapeHtml(title)}</h2>${itemsHtml}</section>`;
 }
 
 function renderHtmlDocument(opts: {
@@ -703,7 +614,7 @@ function renderHtmlDocument(opts: {
     canonicalUrl,
     ogImage,
     ogType = 'website',
-    robots = 'index, follow, max-image-preview:large',
+    robots = DEFAULT_INDEX_ROBOTS,
     jsonLd,
     navCategories,
     bodyHtml,
@@ -713,22 +624,31 @@ function renderHtmlDocument(opts: {
     .slice(0, 6)
     .map(
       (cat) =>
-        `<a href="${CANONICAL_ORIGIN}/categorias/${escapeHtml(cat.slug)}" style="color:#8F5769;text-decoration:none;">${escapeHtml(cat.name)}</a>`
+        `<a href="${CANONICAL_ORIGIN}/categorias/${escapeHtml(cat.slug)}" style="color:#A84B68;text-decoration:none;">${escapeHtml(cat.name)}</a>`
     )
     .join('');
+
+  const hubLinksHtml = SEMANTIC_HUB_LIST.map(
+    (hub) =>
+      `<a href="${CANONICAL_ORIGIN}${escapeHtml(hub.path)}" style="color:#A84B68;text-decoration:none;">${escapeHtml(hub.navLabel)}</a>`
+  ).join(' · ');
 
   return `<!doctype html>
 <html lang="es-CO">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="geo.region" content="CO-ATL" />
+  <meta name="geo.placename" content="Barranquilla, Atlántico, Colombia" />
   <title>${escapeHtml(title)}</title>
   <meta name="description" content="${escapeHtml(description)}" />
   <meta name="robots" content="${escapeHtml(robots)}" />
   <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />
+  <link rel="alternate" hreflang="es-CO" href="${escapeHtml(canonicalUrl)}" />
+  <link rel="alternate" hreflang="x-default" href="${escapeHtml(canonicalUrl)}" />
   <meta property="og:locale" content="es_CO" />
   <meta property="og:type" content="${escapeHtml(ogType)}" />
-  <meta property="og:site_name" content="Dulzara" />
+  <meta property="og:site_name" content="Dulzara Store" />
   <meta property="og:title" content="${escapeHtml(title)}" />
   <meta property="og:description" content="${escapeHtml(description)}" />
   <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
@@ -737,24 +657,25 @@ function renderHtmlDocument(opts: {
   <meta name="twitter:title" content="${escapeHtml(title)}" />
   <meta name="twitter:description" content="${escapeHtml(description)}" />
   <meta name="twitter:image" content="${escapeHtml(ogImage)}" />
-  <script type="application/ld+json">${safeJsonLd(jsonLd)}</script>
+  <script id="dulzara-seo-schema" type="application/ld+json">${safeJsonLd(jsonLd)}</script>
 </head>
-<body style="font-family:system-ui,-apple-system,sans-serif;background:#FFFDF9;color:#382A30;margin:0;padding:24px;line-height:1.6;">
-  <header style="max-width:980px;margin:0 auto 24px;border-bottom:1px solid #F0DFE4;padding-bottom:16px;">
-    <a href="${CANONICAL_ORIGIN}/" style="font-size:22px;font-weight:700;color:#382A30;text-decoration:none;">Dulzara</a>
+<body style="font-family:system-ui,-apple-system,sans-serif;background:#FCF8FA;color:#592B40;margin:0;padding:24px;line-height:1.6;">
+  <header style="max-width:980px;margin:0 auto 24px;border-bottom:1px solid rgba(222,192,202,0.5);padding-bottom:16px;">
+    <a href="${CANONICAL_ORIGIN}/" style="font-size:22px;font-weight:700;color:#592B40;text-decoration:none;">Dulzara Store</a>
     <nav aria-label="Navegación principal" style="margin-top:10px;display:flex;gap:16px;flex-wrap:wrap;font-size:14px;">
-      <a href="${CANONICAL_ORIGIN}/" style="color:#8F5769;text-decoration:none;">Inicio</a>
-      <a href="${CANONICAL_ORIGIN}/catalogo" style="color:#8F5769;text-decoration:none;">Catálogo</a>
-      <a href="${CANONICAL_ORIGIN}/categorias" style="color:#8F5769;text-decoration:none;">Categorías</a>
-      <a href="${CANONICAL_ORIGIN}/marcas" style="color:#8F5769;text-decoration:none;">Marcas</a>
+      <a href="${CANONICAL_ORIGIN}/" style="color:#A84B68;text-decoration:none;">Inicio</a>
+      <a href="${CANONICAL_ORIGIN}/catalogo" style="color:#A84B68;text-decoration:none;">Catálogo</a>
+      <a href="${CANONICAL_ORIGIN}/categorias" style="color:#A84B68;text-decoration:none;">Categorías</a>
+      <a href="${CANONICAL_ORIGIN}/marcas" style="color:#A84B68;text-decoration:none;">Marcas</a>
       ${navLinksHtml}
     </nav>
   </header>
   <main style="max-width:980px;margin:0 auto;">
     ${bodyHtml}
   </main>
-  <footer style="max-width:980px;margin:40px auto 0;border-top:1px solid #F0DFE4;padding-top:16px;font-size:13px;color:#7D6670;">
-    <p>Dulzara · Tienda multimarca de maquillaje, belleza y cuidado personal en Barranquilla y Soledad, Colombia.</p>
+  <footer style="max-width:980px;margin:40px auto 0;border-top:1px solid rgba(222,192,202,0.5);padding-top:16px;font-size:13px;color:#7A4E63;">
+    <p><strong>Guías y colecciones:</strong> ${hubLinksHtml}</p>
+    <p>Dulzara Store · Tienda multimarca de maquillaje original, skincare y belleza en Barranquilla, Soledad, Puerto Colombia, Atlántico y Colombia.</p>
   </footer>
 </body>
 </html>`;
@@ -816,6 +737,7 @@ export default async function handler(
     brands,
     categories,
     products,
+    settings,
     brandsOk,
     productsOk,
     canCache,
@@ -856,7 +778,7 @@ export default async function handler(
         description:
           cat.description ||
           CATEGORY_SEO_FALLBACK[cat.slug]?.description ||
-          `Explora productos originales de ${cat.name} en Dulzara.`,
+          `Explora productos originales de ${cat.name} en Dulzara Store.`,
         subcategories: cat.subcategories,
       });
     }
@@ -870,67 +792,125 @@ export default async function handler(
         slug,
         description:
           CATEGORY_SEO_FALLBACK[slug]?.description ||
-          `Explora productos originales de ${prod.category} en Dulzara.`,
+          `Explora productos originales de ${prod.category} en Dulzara Store.`,
         subcategories: [],
       });
     }
   }
 
   const baseGraph: unknown[] = [
-    {
-      '@type': 'WebSite',
-      '@id': `${CANONICAL_ORIGIN}/#website`,
-      name: 'Dulzara',
-      alternateName: ['Dulzara Cosméticos', 'Dulzara Barranquilla'],
-      url: `${CANONICAL_ORIGIN}/`,
-      potentialAction: {
-        '@type': 'SearchAction',
-        target: {
-          '@type': 'EntryPoint',
-          urlTemplate: `${CANONICAL_ORIGIN}/catalogo?q={search_term_string}`,
-        },
-        'query-input': 'required name=search_term_string',
-      },
-    },
-    {
-      '@type': ['Organization', 'OnlineStore'],
-      '@id': `${CANONICAL_ORIGIN}/#store`,
-      name: 'Dulzara',
-      alternateName: 'Dulzara Cosméticos',
-      url: `${CANONICAL_ORIGIN}/`,
-      logo: {
-        '@type': 'ImageObject',
-        url: DEFAULT_OG_IMAGE,
-        width: 512,
-        height: 512,
-      },
-      image: DEFAULT_OG_IMAGE,
-      description: HOME_DESCRIPTION,
-      currenciesAccepted: 'COP',
-      priceRange: '$$',
-      address: {
-        '@type': 'PostalAddress',
-        addressLocality: 'Barranquilla',
-        addressRegion: 'Atlántico',
-        addressCountry: 'CO',
-      },
-      areaServed: [
-        { '@type': 'City', name: 'Barranquilla' },
-        { '@type': 'City', name: 'Soledad' },
-      ],
-    },
+    buildStoreOrganizationNode({
+      settings,
+      brands,
+      categories: activeNavCategories.map((c) => c.name),
+      origin: CANONICAL_ORIGIN,
+    }),
+    buildWebSiteNode(CANONICAL_ORIGIN),
   ];
 
-  const defaultRobots = hasFilterQuery
-    ? 'noindex, follow'
-    : 'index, follow, max-image-preview:large';
+  const defaultRobots = hasFilterQuery ? 'noindex, nofollow' : DEFAULT_INDEX_ROBOTS;
+
+  // Route 0: Curated Semantic Hubs (/maquillaje-barranquilla, /maquillaje-clima-calido, /maquillaje-viral-colombia)
+  if (parts.length === 1 && isSemanticHubSlug(parts[0])) {
+    const hubSlug = parts[0];
+    const hub = SEMANTIC_HUBS[hubSlug];
+    const canonicalUrl = `${CANONICAL_ORIGIN}${hub.path}`;
+    const matchedProducts = selectProductsForSemanticHub(hubSlug, availableProducts, { limit: 24 });
+    const hubFaqs = buildHubFaqs(hubSlug, {
+      settings,
+      matchedProducts,
+      brands,
+    });
+    const faqNode = buildFaqPageNode(canonicalUrl, hubFaqs);
+
+    const graph: unknown[] = [
+      ...baseGraph,
+      {
+        '@type': 'CollectionPage',
+        '@id': `${canonicalUrl}#webpage`,
+        url: canonicalUrl,
+        name: hub.seoTitle,
+        description: hub.seoDescription,
+        inLanguage: 'es-CO',
+        isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
+        about: { '@id': `${CANONICAL_ORIGIN}/#store` },
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Inicio', item: `${CANONICAL_ORIGIN}/` },
+          { '@type': 'ListItem', position: 2, name: hub.navLabel, item: canonicalUrl },
+        ],
+      },
+      ...(matchedProducts.length > 0
+        ? [
+            {
+              '@type': 'ItemList',
+              name: hub.h1,
+              url: canonicalUrl,
+              numberOfItems: matchedProducts.length,
+              itemListElement: matchedProducts.map((prod, idx) => ({
+                '@type': 'ListItem',
+                position: idx + 1,
+                url: `${CANONICAL_ORIGIN}/productos/${prod.slug}`,
+                item: buildProductSchema(prod, brandsById, settings),
+              })),
+            },
+          ]
+        : []),
+      ...(faqNode ? [faqNode] : []),
+    ];
+
+    const tipsHtml = `<section><h2>Guía clave</h2><ul>${hub.editorialTips
+      .map(
+        (tip) =>
+          `<li style="margin-bottom:8px;"><strong>${escapeHtml(tip.title)}:</strong> ${escapeHtml(tip.detail)}</li>`
+      )
+      .join('')}</ul></section>`;
+
+    const productsListHtml =
+      matchedProducts.length > 0
+        ? `<section><h2>Selección disponible (${matchedProducts.length})</h2><ul>${matchedProducts
+            .map((prod) => {
+              const brand =
+                prod.isRecognizedBrand && prod.brandId ? brandsById.get(prod.brandId) : undefined;
+              return `<li style="margin-bottom:12px;"><a href="${CANONICAL_ORIGIN}/productos/${escapeHtml(prod.slug)}" style="font-weight:600;color:#592B40;">${escapeHtml(prod.name)}</a>${brand ? ` · <a href="${CANONICAL_ORIGIN}/marcas/${escapeHtml(brand.slug)}" style="color:#A84B68;">${escapeHtml(brand.name)}</a>` : ''} — <strong>${escapeHtml(formatCOP(prod.price))}</strong></li>`;
+            })
+            .join('')}</ul></section>`
+        : `<p>${escapeHtml(hub.emptyFallbackNote)}</p>`;
+
+    const otherHubsHtml = `<section><h2>Otras guías de Dulzara</h2><p>${SEMANTIC_HUB_LIST.filter(
+      (h) => h.slug !== hubSlug
+    )
+      .map(
+        (h) =>
+          `<a href="${CANONICAL_ORIGIN}${escapeHtml(h.path)}" style="color:#A84B68;margin-right:14px;">${escapeHtml(h.h1)}</a>`
+      )
+      .join('')}</p></section>`;
+
+    const html = renderHtmlDocument({
+      title: hub.seoTitle,
+      description: hub.seoDescription,
+      canonicalUrl,
+      ogImage: DEFAULT_OG_IMAGE,
+      robots: defaultRobots,
+      jsonLd: { '@context': 'https://schema.org', '@graph': graph },
+      navCategories: activeNavCategories,
+      bodyHtml: `<nav aria-label="Breadcrumb"><a href="${CANONICAL_ORIGIN}/">Inicio</a> / <span>${escapeHtml(hub.navLabel)}</span></nav><h1>${escapeHtml(hub.h1)}</h1><p>${escapeHtml(hub.intro)}</p>${tipsHtml}${productsListHtml}${otherHubsHtml}${renderFaqSectionHtml(`Preguntas frecuentes sobre ${hub.navLabel}`, hubFaqs)}`,
+    });
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', seoCacheControl);
+    res.status(200).send(html);
+    return;
+  }
 
   // Route 1: /catalogo
   if (parts.length === 1 && parts[0] === 'catalogo') {
     const canonicalUrl = `${CANONICAL_ORIGIN}/catalogo`;
-    const title = 'Catálogo de Maquillaje y Belleza en Barranquilla | Dulzara';
+    const title = 'Catálogo de Maquillaje Original | Dulzara Barranquilla';
     const description =
-      'Explora el catálogo completo de maquillaje, skincare, cuidado personal y marcas originales en Dulzara con domicilios rápidos en Barranquilla y Soledad.';
+      'Explora el catálogo completo de maquillaje original, skincare y accesorios en Dulzara Store con domicilios rápidos en Barranquilla y Soledad.';
 
     const graph: unknown[] = [
       ...baseGraph,
@@ -940,6 +920,7 @@ export default async function handler(
         url: canonicalUrl,
         name: title,
         description,
+        inLanguage: 'es-CO',
         isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
       },
       {
@@ -953,14 +934,14 @@ export default async function handler(
         ? [
             {
               '@type': 'ItemList',
-              name: 'Catálogo Completo Dulzara',
+              name: 'Catálogo Completo Dulzara Store',
               url: canonicalUrl,
               numberOfItems: availableProducts.length,
               itemListElement: availableProducts.slice(0, 40).map((prod, idx) => ({
                 '@type': 'ListItem',
                 position: idx + 1,
                 url: `${CANONICAL_ORIGIN}/productos/${prod.slug}`,
-                item: buildProductSchema(prod, brandsById),
+                item: buildProductSchema(prod, brandsById, settings),
               })),
             },
           ]
@@ -971,7 +952,7 @@ export default async function handler(
       .slice(0, 60)
       .map((prod) => {
         const brand = prod.isRecognizedBrand && prod.brandId ? brandsById.get(prod.brandId) : undefined;
-        return `<li style="margin-bottom:12px;"><a href="${CANONICAL_ORIGIN}/productos/${escapeHtml(prod.slug)}" style="font-weight:600;color:#382A30;">${escapeHtml(prod.name)}</a>${brand ? ` · <a href="${CANONICAL_ORIGIN}/marcas/${escapeHtml(brand.slug)}" style="color:#8F5769;">${escapeHtml(brand.name)}</a>` : ''} — <strong>${escapeHtml(formatCOP(prod.price))}</strong></li>`;
+        return `<li style="margin-bottom:12px;"><a href="${CANONICAL_ORIGIN}/productos/${escapeHtml(prod.slug)}" style="font-weight:600;color:#592B40;">${escapeHtml(prod.name)}</a>${brand ? ` · <a href="${CANONICAL_ORIGIN}/marcas/${escapeHtml(brand.slug)}" style="color:#A84B68;">${escapeHtml(brand.name)}</a>` : ''} — <strong>${escapeHtml(formatCOP(prod.price))}</strong></li>`;
       })
       .join('');
 
@@ -995,9 +976,9 @@ export default async function handler(
   // Route 2: /categorias (Directory)
   if (parts.length === 1 && (parts[0] === 'categorias' || parts[0] === 'categoria')) {
     const canonicalUrl = `${CANONICAL_ORIGIN}/categorias`;
-    const title = 'Categorías de Maquillaje, Skincare y Belleza | Dulzara Barranquilla';
+    const title = 'Categorías de Maquillaje y Skincare | Dulzara Store';
     const description =
-      'Navega por todas las categorías y subcategorías de maquillaje, rostro, ojos, labios, skincare y accesorios disponibles en Dulzara Barranquilla.';
+      'Navega por categorías de rostro, labios, ojos y cejas, skincare y accesorios originales disponibles en Dulzara Store Barranquilla y Colombia.';
 
     const graph: unknown[] = [
       ...baseGraph,
@@ -1007,6 +988,7 @@ export default async function handler(
         url: canonicalUrl,
         name: title,
         description,
+        inLanguage: 'es-CO',
         isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
       },
       {
@@ -1020,7 +1002,7 @@ export default async function handler(
         ? [
             {
               '@type': 'ItemList',
-              name: 'Categorías de Belleza en Dulzara',
+              name: 'Categorías de Belleza en Dulzara Store',
               url: canonicalUrl,
               numberOfItems: activeNavCategories.length,
               itemListElement: activeNavCategories.map((cat, idx) => ({
@@ -1050,11 +1032,11 @@ export default async function handler(
           ? `<p style="margin:4px 0 0;font-size:13px;">Subcategorías: ${activeSubs
               .map(
                 (sub) =>
-                  `<a href="${CANONICAL_ORIGIN}/categorias/${escapeHtml(cat.slug)}/${escapeHtml(sub.slug)}" style="color:#8F5769;">${escapeHtml(sub.name)}</a>`
+                  `<a href="${CANONICAL_ORIGIN}/categorias/${escapeHtml(cat.slug)}/${escapeHtml(sub.slug)}" style="color:#A84B68;">${escapeHtml(sub.name)}</a>`
               )
               .join(' · ')}</p>`
           : '';
-        return `<li style="margin-bottom:16px;"><h2><a href="${CANONICAL_ORIGIN}/categorias/${escapeHtml(cat.slug)}" style="color:#382A30;">${escapeHtml(cat.name)}</a></h2><p style="margin:4px 0;">${escapeHtml(cat.description)} (${catCount} productos)</p>${subLinks}</li>`;
+        return `<li style="margin-bottom:16px;"><h2><a href="${CANONICAL_ORIGIN}/categorias/${escapeHtml(cat.slug)}" style="color:#592B40;">${escapeHtml(cat.name)}</a></h2><p style="margin:4px 0;">${escapeHtml(cat.description)} (${catCount} productos)</p>${subLinks}</li>`;
       })
       .join('');
 
@@ -1102,9 +1084,9 @@ export default async function handler(
 
     if (!categoryName || catProducts.length === 0) {
       const html = renderHtmlDocument({
-        title: 'Categoría no disponible | Dulzara',
+        title: 'Categoría no disponible | Dulzara Store',
         description:
-          'Explora las categorías activas de maquillaje y belleza en Dulzara Barranquilla.',
+          'Explora las categorías activas de maquillaje y belleza en Dulzara Store Barranquilla.',
         canonicalUrl: `${CANONICAL_ORIGIN}/categorias`,
         ogImage: DEFAULT_OG_IMAGE,
         robots: 'noindex, follow',
@@ -1139,7 +1121,7 @@ export default async function handler(
       if (!subName || subProducts.length === 0) {
         const html = renderHtmlDocument({
           title: `${categoryName} | Dulzara Barranquilla`,
-          description: `Explora productos de ${categoryName} disponibles en Dulzara.`,
+          description: `Explora productos de ${categoryName} disponibles en Dulzara Store.`,
           canonicalUrl: `${CANONICAL_ORIGIN}/categorias/${categorySlug}`,
           ogImage: DEFAULT_OG_IMAGE,
           robots: 'noindex, follow',
@@ -1154,8 +1136,18 @@ export default async function handler(
       }
 
       const canonicalUrl = `${CANONICAL_ORIGIN}/categorias/${categorySlug}/${subSlug}`;
-      const title = `${subName} de ${categoryName} en Barranquilla | Dulzara`;
-      const description = `Compra ${subName.toLowerCase()} en nuestra sección de ${categoryName} en Dulzara. Productos originales con domicilios rápidos en Barranquilla y Soledad.`;
+      const title = `${subName} · ${categoryName} | Dulzara Barranquilla`;
+      const description = clampMetaDescription(
+        `Compra ${subName.toLowerCase()} de ${categoryName} originales en Dulzara Store con domicilios rápidos en Barranquilla y Soledad.`,
+        HOME_DESCRIPTION
+      );
+      const subFaqs = buildCategoryFaqs({
+        categoryName,
+        subcategoryName: subName,
+        products: subProducts,
+        settings,
+      });
+      const faqNode = buildFaqPageNode(canonicalUrl, subFaqs);
 
       const graph: unknown[] = [
         ...baseGraph,
@@ -1165,6 +1157,7 @@ export default async function handler(
           url: canonicalUrl,
           name: title,
           description,
+          inLanguage: 'es-CO',
           isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
         },
         {
@@ -1183,16 +1176,17 @@ export default async function handler(
         },
         {
           '@type': 'ItemList',
-          name: `${subName} en ${categoryName} - Dulzara`,
+          name: `${subName} en ${categoryName} - Dulzara Store`,
           url: canonicalUrl,
           numberOfItems: subProducts.length,
           itemListElement: subProducts.slice(0, 30).map((prod, idx) => ({
             '@type': 'ListItem',
             position: idx + 1,
             url: `${CANONICAL_ORIGIN}/productos/${prod.slug}`,
-            item: buildProductSchema(prod, brandsById),
+            item: buildProductSchema(prod, brandsById, settings),
           })),
         },
+        ...(faqNode ? [faqNode] : []),
       ];
 
       const html = renderHtmlDocument({
@@ -1210,7 +1204,7 @@ export default async function handler(
             (prod) =>
               `<li style="margin-bottom:10px;"><a href="${CANONICAL_ORIGIN}/productos/${escapeHtml(prod.slug)}">${escapeHtml(prod.name)}</a> — <strong>${escapeHtml(formatCOP(prod.price))}</strong></li>`
           )
-          .join('')}</ul>`,
+          .join('')}</ul>${renderFaqSectionHtml(`Preguntas frecuentes sobre ${subName}`, subFaqs)}`,
       });
 
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -1222,15 +1216,23 @@ export default async function handler(
     // Category page
     const canonicalUrl = `${CANONICAL_ORIGIN}/categorias/${categorySlug}`;
     const title =
-      fallbackMeta?.title || `${categoryName} en Barranquilla y Soledad | Dulzara`;
-    const description =
+      fallbackMeta?.title || `${categoryName} en Barranquilla | Dulzara Store`;
+    const description = clampMetaDescription(
       matchedDynCat?.description ||
-      fallbackMeta?.description ||
-      `Explora nuestra colección de ${categoryName} original en Dulzara con domicilios rápidos en Barranquilla y Soledad.`;
+        fallbackMeta?.description ||
+        `Explora nuestra colección de ${categoryName} original en Dulzara Store con domicilios rápidos en Barranquilla y Soledad.`,
+      HOME_DESCRIPTION
+    );
 
     const activeSubs = (matchedDynCat?.subcategories || []).filter((sub) =>
       catProducts.some((p) => toSlug(p.subcategory) === sub.slug)
     );
+    const catFaqs = buildCategoryFaqs({
+      categoryName,
+      products: catProducts,
+      settings,
+    });
+    const faqNode = buildFaqPageNode(canonicalUrl, catFaqs);
 
     const graph: unknown[] = [
       ...baseGraph,
@@ -1240,6 +1242,7 @@ export default async function handler(
         url: canonicalUrl,
         name: title,
         description,
+        inLanguage: 'es-CO',
         isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
       },
       {
@@ -1252,23 +1255,24 @@ export default async function handler(
       },
       {
         '@type': 'ItemList',
-        name: `Catálogo de ${categoryName} - Dulzara`,
+        name: `Catálogo de ${categoryName} - Dulzara Store`,
         url: canonicalUrl,
         numberOfItems: catProducts.length,
         itemListElement: catProducts.slice(0, 36).map((prod, idx) => ({
           '@type': 'ListItem',
           position: idx + 1,
           url: `${CANONICAL_ORIGIN}/productos/${prod.slug}`,
-          item: buildProductSchema(prod, brandsById),
+          item: buildProductSchema(prod, brandsById, settings),
         })),
       },
+      ...(faqNode ? [faqNode] : []),
     ];
 
     const subNavHtml = activeSubs.length
       ? `<section><h2>Subcategorías de ${escapeHtml(categoryName)}</h2><p>${activeSubs
           .map(
             (sub) =>
-              `<a href="${CANONICAL_ORIGIN}/categorias/${escapeHtml(categorySlug)}/${escapeHtml(sub.slug)}" style="color:#8F5769;margin-right:12px;">${escapeHtml(sub.name)}</a>`
+              `<a href="${CANONICAL_ORIGIN}/categorias/${escapeHtml(categorySlug)}/${escapeHtml(sub.slug)}" style="color:#A84B68;margin-right:12px;">${escapeHtml(sub.name)}</a>`
           )
           .join('')}</p></section>`
       : '';
@@ -1283,12 +1287,12 @@ export default async function handler(
       robots: defaultRobots,
       jsonLd: { '@context': 'https://schema.org', '@graph': graph },
       navCategories: activeNavCategories,
-      bodyHtml: `<nav aria-label="Breadcrumb"><a href="${CANONICAL_ORIGIN}/">Inicio</a> / <a href="${CANONICAL_ORIGIN}/categorias">Categorías</a> / <span>${escapeHtml(categoryName)}</span></nav><h1>${escapeHtml(categoryName)} en Dulzara</h1><p>${escapeHtml(description)}</p>${subNavHtml}<section><h2>Productos disponibles (${catProducts.length})</h2><ul>${catProducts
+      bodyHtml: `<nav aria-label="Breadcrumb"><a href="${CANONICAL_ORIGIN}/">Inicio</a> / <a href="${CANONICAL_ORIGIN}/categorias">Categorías</a> / <span>${escapeHtml(categoryName)}</span></nav><h1>${escapeHtml(categoryName)} en Dulzara Store</h1><p>${escapeHtml(description)}</p>${subNavHtml}<section><h2>Productos disponibles (${catProducts.length})</h2><ul>${catProducts
         .map(
           (prod) =>
             `<li style="margin-bottom:10px;"><a href="${CANONICAL_ORIGIN}/productos/${escapeHtml(prod.slug)}">${escapeHtml(prod.name)}</a> — <strong>${escapeHtml(formatCOP(prod.price))}</strong></li>`
         )
-        .join('')}</ul></section>`,
+        .join('')}</ul></section>${renderFaqSectionHtml(`Preguntas frecuentes sobre ${categoryName}`, catFaqs)}`,
     });
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -1300,9 +1304,9 @@ export default async function handler(
   // Route 4: /marcas
   if (parts.length === 1 && (parts[0] === 'marcas' || parts[0] === 'marca')) {
     const canonicalUrl = `${CANONICAL_ORIGIN}/marcas`;
-    const title = 'Marcas de Maquillaje y Belleza en Barranquilla | Dulzara';
+    const title = 'Marcas de Maquillaje Original | Dulzara Barranquilla';
     const description =
-      'Explora las marcas de maquillaje, skincare y belleza originales disponibles en Dulzara con domicilios rápidos y directos en Barranquilla y Soledad.';
+      'Explora marcas originales de maquillaje y cuidado facial en Dulzara Store. Domicilios rápidos en Barranquilla y Soledad y pedido por WhatsApp.';
 
     const activeBrands = brands.filter((brand) =>
       availableProducts.some((p) => p.isRecognizedBrand && p.brandId === brand.id)
@@ -1316,6 +1320,7 @@ export default async function handler(
         url: canonicalUrl,
         name: title,
         description,
+        inLanguage: 'es-CO',
         isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
       },
       {
@@ -1329,7 +1334,7 @@ export default async function handler(
         ? [
             {
               '@type': 'ItemList',
-              name: 'Marcas de Belleza Disponibles en Dulzara',
+              name: 'Marcas de Belleza Disponibles en Dulzara Store',
               url: canonicalUrl,
               numberOfItems: activeBrands.length,
               itemListElement: activeBrands.map((brand, idx) => ({
@@ -1338,6 +1343,7 @@ export default async function handler(
                 url: `${CANONICAL_ORIGIN}/marcas/${brand.slug}`,
                 item: {
                   '@type': 'Brand',
+                  '@id': `${CANONICAL_ORIGIN}/marcas/${brand.slug}#brand`,
                   name: brand.name,
                   url: `${CANONICAL_ORIGIN}/marcas/${brand.slug}`,
                 },
@@ -1354,10 +1360,10 @@ export default async function handler(
               const count = availableProducts.filter(
                 (p) => p.isRecognizedBrand && p.brandId === brand.id
               ).length;
-              return `<li style="margin-bottom:14px;"><a href="${CANONICAL_ORIGIN}/marcas/${escapeHtml(brand.slug)}" style="font-weight:600;color:#382A30;">${escapeHtml(brand.name)}</a> (${count} ${count === 1 ? 'producto disponible' : 'productos disponibles'})${brand.description ? `<p style="margin:4px 0 0;color:#6E5A63;">${escapeHtml(brand.description)}</p>` : ''}</li>`;
+              return `<li style="margin-bottom:14px;"><a href="${CANONICAL_ORIGIN}/marcas/${escapeHtml(brand.slug)}" style="font-weight:600;color:#592B40;">${escapeHtml(brand.name)}</a> (${count} ${count === 1 ? 'producto disponible' : 'productos disponibles'})${brand.description ? `<p style="margin:4px 0 0;color:#7A4E63;">${escapeHtml(brand.description)}</p>` : ''}</li>`;
             })
             .join('')}</ul></section>`
-        : '<p>Estamos preparando nuestras colecciones de marcas de belleza en Dulzara.</p>';
+        : '<p>Estamos preparando nuestras colecciones de marcas de belleza en Dulzara Store.</p>';
 
     const html = renderHtmlDocument({
       title,
@@ -1367,7 +1373,7 @@ export default async function handler(
       robots: defaultRobots,
       jsonLd: { '@context': 'https://schema.org', '@graph': graph },
       navCategories: activeNavCategories,
-      bodyHtml: `<nav aria-label="Breadcrumb"><a href="${CANONICAL_ORIGIN}/">Inicio</a> / <span>Marcas</span></nav><h1>Marcas en Dulzara</h1><p>${escapeHtml(description)}</p>${brandCardsHtml}`,
+      bodyHtml: `<nav aria-label="Breadcrumb"><a href="${CANONICAL_ORIGIN}/">Inicio</a> / <span>Marcas</span></nav><h1>Marcas en Dulzara Store</h1><p>${escapeHtml(description)}</p>${brandCardsHtml}`,
     });
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -1388,15 +1394,15 @@ export default async function handler(
 
     if (!brand) {
       const html = renderHtmlDocument({
-        title: 'Marca no encontrada | Dulzara',
+        title: 'Marca no encontrada | Dulzara Store',
         description:
-          'Explora las marcas disponibles en Dulzara, tu tienda de maquillaje y belleza en Barranquilla y Soledad.',
+          'Explora las marcas disponibles en Dulzara Store, tu tienda de maquillaje y belleza en Barranquilla y Soledad.',
         canonicalUrl: `${CANONICAL_ORIGIN}/marcas`,
         ogImage: DEFAULT_OG_IMAGE,
         robots: 'noindex, follow',
         jsonLd: { '@context': 'https://schema.org', '@graph': baseGraph },
         navCategories: activeNavCategories,
-        bodyHtml: `<h1>Marca no encontrada</h1><p>Esta marca no se encuentra disponible actualmente en Dulzara.</p><p><a href="${CANONICAL_ORIGIN}/marcas">Explorar todas las marcas</a></p>`,
+        bodyHtml: `<h1>Marca no encontrada</h1><p>Esta marca no se encuentra disponible actualmente en Dulzara Store.</p><p><a href="${CANONICAL_ORIGIN}/marcas">Explorar todas las marcas</a></p>`,
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
@@ -1405,17 +1411,22 @@ export default async function handler(
     }
 
     const canonicalUrl = `${CANONICAL_ORIGIN}/marcas/${brand.slug}`;
-    const title = `${brand.name} en Dulzara | Maquillaje y Belleza en Barranquilla`;
+    const title = `${brand.name} Original en Barranquilla | Dulzara`;
     const rawDesc = brand.description
-      ? `${brand.description} Compra ${brand.name} original en Dulzara con domicilios rápidos en Barranquilla y Soledad.`
-      : `Compra productos originales de ${brand.name} en Dulzara. Maquillaje y cuidado personal con domicilios rápidos en Barranquilla y Soledad y pedido fácil por WhatsApp.`;
-    const description =
-      rawDesc.length > 158 ? `${rawDesc.slice(0, 155).trim()}...` : rawDesc;
+      ? `${brand.description} Compra ${brand.name} original en Dulzara Store con domicilios rápidos en Barranquilla y Soledad.`
+      : `Compra productos originales de ${brand.name} en Dulzara Store. Maquillaje y cuidado facial con domicilios en Barranquilla y Soledad.`;
+    const description = clampMetaDescription(rawDesc, HOME_DESCRIPTION);
     const ogImage = isSafeHttpUrl(brand.logoUrl) ? brand.logoUrl : DEFAULT_OG_IMAGE;
 
     const brandProducts = availableProducts.filter(
       (p) => p.isRecognizedBrand && p.brandId === brand.id
     );
+    const brandFaqs = buildBrandFaqs({
+      brand,
+      products: brandProducts,
+      settings,
+    });
+    const faqNode = buildFaqPageNode(canonicalUrl, brandFaqs);
 
     const brandRobots =
       brandProducts.length === 0 ? 'noindex, follow' : defaultRobots;
@@ -1436,6 +1447,7 @@ export default async function handler(
         url: canonicalUrl,
         name: title,
         description,
+        inLanguage: 'es-CO',
         isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
         about: { '@id': `${canonicalUrl}#brand` },
       },
@@ -1451,18 +1463,19 @@ export default async function handler(
         ? [
             {
               '@type': 'ItemList',
-              name: `Productos de ${brand.name} en Dulzara`,
+              name: `Productos de ${brand.name} en Dulzara Store`,
               url: canonicalUrl,
               numberOfItems: brandProducts.length,
               itemListElement: brandProducts.slice(0, 40).map((prod, idx) => ({
                 '@type': 'ListItem',
                 position: idx + 1,
                 url: `${CANONICAL_ORIGIN}/productos/${prod.slug}`,
-                item: buildProductSchema(prod, brandsById),
+                item: buildProductSchema(prod, brandsById, settings),
               })),
             },
           ]
         : []),
+      ...(faqNode ? [faqNode] : []),
     ];
 
     const productsHtml =
@@ -1470,10 +1483,10 @@ export default async function handler(
         ? `<section><h2>Productos de ${escapeHtml(brand.name)}</h2><ul>${brandProducts
             .map(
               (prod) =>
-                `<li style="margin-bottom:14px;"><article><h3><a href="${CANONICAL_ORIGIN}/productos/${escapeHtml(prod.slug)}" style="color:#382A30;">${escapeHtml(prod.name)}</a></h3><p style="margin:4px 0;"><strong>${escapeHtml(formatCOP(prod.price))}</strong> · ${escapeHtml(prod.category)}</p>${prod.shortDescription || prod.description ? `<p style="margin:4px 0;color:#6E5A63;">${escapeHtml(prod.shortDescription || prod.description)}</p>` : ''}</article></li>`
+                `<li style="margin-bottom:14px;"><article><h3><a href="${CANONICAL_ORIGIN}/productos/${escapeHtml(prod.slug)}" style="color:#592B40;">${escapeHtml(prod.name)}</a></h3><p style="margin:4px 0;"><strong>${escapeHtml(formatCOP(prod.price))}</strong> · ${escapeHtml(prod.category)}</p>${prod.shortDescription || prod.description ? `<p style="margin:4px 0;color:#7A4E63;">${escapeHtml(prod.shortDescription || prod.description)}</p>` : ''}</article></li>`
             )
             .join('')}</ul></section>`
-        : `<p>Pronto añadiremos nuevas referencias de ${escapeHtml(brand.name)} en Dulzara.</p>`;
+        : `<p>Pronto añadiremos nuevas referencias de ${escapeHtml(brand.name)} en Dulzara Store.</p>`;
 
     const html = renderHtmlDocument({
       title,
@@ -1483,7 +1496,7 @@ export default async function handler(
       robots: brandRobots,
       jsonLd: { '@context': 'https://schema.org', '@graph': graph },
       navCategories: activeNavCategories,
-      bodyHtml: `<nav aria-label="Breadcrumb"><a href="${CANONICAL_ORIGIN}/">Inicio</a> / <a href="${CANONICAL_ORIGIN}/marcas">Marcas</a> / <span>${escapeHtml(brand.name)}</span></nav><h1>${escapeHtml(brand.name)}</h1><p>${escapeHtml(brand.description || description)}</p>${productsHtml}`,
+      bodyHtml: `<nav aria-label="Breadcrumb"><a href="${CANONICAL_ORIGIN}/">Inicio</a> / <a href="${CANONICAL_ORIGIN}/marcas">Marcas</a> / <span>${escapeHtml(brand.name)}</span></nav><h1>${escapeHtml(brand.name)}</h1><p>${escapeHtml(brand.description || description)}</p>${productsHtml}${renderFaqSectionHtml(`Preguntas frecuentes sobre ${brand.name}`, brandFaqs)}`,
     });
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -1504,15 +1517,15 @@ export default async function handler(
 
     if (!product) {
       const html = renderHtmlDocument({
-        title: 'Producto no encontrado | Dulzara',
+        title: 'Producto no encontrado | Dulzara Store',
         description:
-          'Explora nuestro catálogo de maquillaje y cuidado personal en Dulzara Barranquilla.',
+          'Explora nuestro catálogo de maquillaje y cuidado personal en Dulzara Store Barranquilla.',
         canonicalUrl: `${CANONICAL_ORIGIN}/catalogo`,
         ogImage: DEFAULT_OG_IMAGE,
         robots: 'noindex, follow',
         jsonLd: { '@context': 'https://schema.org', '@graph': baseGraph },
         navCategories: activeNavCategories,
-        bodyHtml: `<h1>Producto no encontrado</h1><p>Este producto no se encuentra disponible actualmente en Dulzara.</p><p><a href="${CANONICAL_ORIGIN}/catalogo">Explorar catálogo completo</a></p>`,
+        bodyHtml: `<h1>Producto no encontrado</h1><p>Este producto no se encuentra disponible actualmente en Dulzara Store.</p><p><a href="${CANONICAL_ORIGIN}/catalogo">Explorar catálogo completo</a></p>`,
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
@@ -1527,15 +1540,15 @@ export default async function handler(
       product.isRecognizedBrand && product.brandId
         ? brandsById.get(product.brandId)
         : undefined;
-    const title = brand
-      ? `${product.name} · ${brand.name} | Dulzara Barranquilla`
+    const rawTitle = brand
+      ? `${product.name} · ${brand.name} | Dulzara`
       : `${product.name} | Dulzara Barranquilla`;
+    const title = rawTitle.length > 62 ? `${product.name} | Dulzara` : rawTitle;
     const rawDesc =
       product.shortDescription && product.description
         ? `${product.shortDescription} ${product.description}`
         : product.description || product.shortDescription || title;
-    const description =
-      rawDesc.length > 158 ? `${rawDesc.slice(0, 155).trim()}...` : rawDesc;
+    const description = clampMetaDescription(rawDesc, HOME_DESCRIPTION);
     const ogImage = isSafeHttpUrl(product.imageUrl)
       ? product.imageUrl
       : DEFAULT_OG_IMAGE;
@@ -1564,7 +1577,17 @@ export default async function handler(
 
     const graph: unknown[] = [
       ...baseGraph,
-      buildProductSchema(product, brandsById),
+      {
+        '@type': 'WebPage',
+        '@id': `${canonicalUrl}#webpage`,
+        url: canonicalUrl,
+        name: title,
+        description,
+        inLanguage: 'es-CO',
+        isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
+        mainEntity: { '@id': `${canonicalUrl}#product` },
+      },
+      buildProductSchema(product, brandsById, settings),
       {
         '@type': 'BreadcrumbList',
         itemListElement: breadcrumbItems,
@@ -1636,14 +1659,31 @@ export default async function handler(
   const recentProducts = [...availableProducts]
     .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
     .slice(0, 12);
+  const homeFaqs = buildHomeFaqs({
+    settings,
+    productCount: availableProducts.length,
+    brands,
+    categories: activeNavCategories.map((c) => c.name),
+  });
+  const homeFaqNode = buildFaqPageNode(`${CANONICAL_ORIGIN}/`, homeFaqs);
 
   const homeGraph: unknown[] = [
     ...baseGraph,
+    {
+      '@type': 'WebPage',
+      '@id': `${CANONICAL_ORIGIN}/#webpage`,
+      url: `${CANONICAL_ORIGIN}/`,
+      name: HOME_TITLE,
+      description: HOME_DESCRIPTION,
+      inLanguage: 'es-CO',
+      isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
+      about: { '@id': `${CANONICAL_ORIGIN}/#store` },
+    },
     ...(availableProducts.length > 0
       ? [
           {
             '@type': 'ItemList',
-            name: 'Catálogo Oficial Dulzara - Maquillaje y Cuidado Personal',
+            name: 'Catálogo Oficial Dulzara Store - Maquillaje y Cuidado Personal',
             url: `${CANONICAL_ORIGIN}/`,
             numberOfItems: availableProducts.length,
             itemListElement: (featuredProducts.length > 0 ? featuredProducts : recentProducts)
@@ -1652,11 +1692,12 @@ export default async function handler(
                 '@type': 'ListItem',
                 position: idx + 1,
                 url: `${CANONICAL_ORIGIN}/productos/${prod.slug}`,
-                item: buildProductSchema(prod, brandsById),
+                item: buildProductSchema(prod, brandsById, settings),
               })),
           },
         ]
       : []),
+    ...(homeFaqNode ? [homeFaqNode] : []),
   ];
 
   const featuredHtml =
@@ -1690,6 +1731,11 @@ export default async function handler(
           .join('')}</ul></section>`
       : '';
 
+  const hubsLinksHtml = `<section><h2>Guías destacadas</h2><ul>${SEMANTIC_HUB_LIST.map(
+    (h) =>
+      `<li><a href="${CANONICAL_ORIGIN}${escapeHtml(h.path)}">${escapeHtml(h.h1)}</a></li>`
+  ).join('')}</ul></section>`;
+
   const html = renderHtmlDocument({
     title: HOME_TITLE,
     description: HOME_DESCRIPTION,
@@ -1698,7 +1744,7 @@ export default async function handler(
     robots: defaultRobots,
     jsonLd: { '@context': 'https://schema.org', '@graph': homeGraph },
     navCategories: activeNavCategories,
-    bodyHtml: `<h1>Dulzara · Tienda de Maquillaje y Belleza en Barranquilla</h1><p>${escapeHtml(HOME_DESCRIPTION)}</p><p><a href="${CANONICAL_ORIGIN}/catalogo">Explorar catálogo completo</a> · <a href="${CANONICAL_ORIGIN}/categorias">Ver categorías</a> · <a href="${CANONICAL_ORIGIN}/marcas">Ver marcas</a></p>${featuredHtml}${categoriesLinksHtml}${brandsLinksHtml}`,
+    bodyHtml: `<h1>Dulzara Store · Maquillaje Original y Belleza en Barranquilla</h1><p>${escapeHtml(HOME_DESCRIPTION)}</p><p><a href="${CANONICAL_ORIGIN}/catalogo">Explorar catálogo completo</a> · <a href="${CANONICAL_ORIGIN}/categorias">Ver categorías</a> · <a href="${CANONICAL_ORIGIN}/marcas">Ver marcas</a></p>${featuredHtml}${categoriesLinksHtml}${brandsLinksHtml}${hubsLinksHtml}${renderFaqSectionHtml('Preguntas frecuentes sobre Dulzara Store', homeFaqs)}`,
   });
 
   res.setHeader('Content-Type', 'text/html; charset=utf-8');

@@ -3,20 +3,154 @@
 @theme {
   --font-serif: 'Playfair Display', Georgia, serif;
   --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-  --color-brand-soft: #F7E5E9;
-  --color-brand-dusty: #E8BFCB;
-  --color-brand-deep: #B9788B;
-  --color-brand-cream: #FFFDF9;
-  --color-brand-plum: #382A30;
+
+  /* Dulzara Refined Dusty Rose & Editorial Stationery Palette (Eye-Friendly, Zero Glare) */
+  --color-brand-bg: #FCF8FA;
+  --color-brand-surface: #FFFDFB;
+  --color-brand-soft: #F7ECEF;
+  --color-brand-highlight: #FBF5F7;
+  --color-brand-dusty: #DEC0CA;
+  --color-brand-pastel: #E6C1CC;
+  --color-brand-deep: #A84B68;
+  --color-brand-cherry: #8F3B56;
+  --color-brand-cream: #FFFDFB;
+  --color-brand-plum: #592B40;
+  --color-brand-plum-soft: #7A4E63;
+  --color-brand-dark: #4A2334;
+  --color-brand-dark-hover: #3A1B29;
+  --color-brand-success: #215B44;
+  --color-brand-success-hover: #184734;
+  --color-brand-success-bg: #E8F3EC;
+  --color-brand-error: #A6203F;
+  --color-brand-error-bg: #FDF0F3;
+
+  /* Warm Rose-Plum Shadows (soft, balanced, zero neon tint) */
+  --shadow-2xs: 0 1px 2px 0 rgba(89, 43, 64, 0.05);
+  --shadow-xs: 0 1px 2px 0 rgba(89, 43, 64, 0.06);
+  --shadow-sm: 0 2px 6px -1px rgba(89, 43, 64, 0.06), 0 1px 3px -1px rgba(168, 75, 104, 0.08);
+  --shadow-md: 0 6px 16px -4px rgba(168, 75, 104, 0.12), 0 2px 6px -2px rgba(89, 43, 64, 0.06);
+  --shadow-lg: 0 12px 26px -6px rgba(168, 75, 104, 0.12), 0 4px 12px -4px rgba(89, 43, 64, 0.06);
+  --shadow-xl: 0 18px 36px -8px rgba(168, 75, 104, 0.14), 0 8px 18px -6px rgba(89, 43, 64, 0.08);
+  --shadow-2xl: 0 26px 52px -12px rgba(89, 43, 64, 0.15), 0 12px 28px -10px rgba(168, 75, 104, 0.12);
+}
+
+:root {
+  --dulzara-bg: #FCF8FA;
+  --dulzara-surface: #FFFDFB;
+  --dulzara-surface-soft: #F7ECEF;
+  --dulzara-surface-highlight: #FBF5F7;
+  --dulzara-ink: #592B40;
+  --dulzara-ink-soft: #7A4E63;
+  --dulzara-selection-bg: #EAD0D9;
+  --dulzara-primary: #A84B68;
+  --dulzara-primary-hover: #8F3B56;
+  --dulzara-primary-gradient: linear-gradient(125deg, #BC6480 0%, #A84B68 55%, #913D58 100%);
+  --dulzara-pastel: #E6C1CC;
+  --dulzara-border: rgba(222, 192, 202, 0.65);
+  --dulzara-border-secondary: rgba(212, 174, 187, 0.78);
+  --dulzara-dark: #4A2334;
+  --dulzara-dark-hover: #3A1B29;
+  --dulzara-success: #215B44;
+  --dulzara-success-hover: #184734;
+  --dulzara-success-bg: #E8F3EC;
+  --dulzara-error: #A6203F;
+  --dulzara-error-bg: #FDF0F3;
+  --dulzara-shadow-rose: rgba(168, 75, 104, 0.12);
+  --dulzara-shadow-plum: rgba(89, 43, 64, 0.06);
 }
 
 body {
   font-family: var(--font-sans);
-  background-color: #FFFDF9;
-  color: #382A30;
+  background-color: var(--dulzara-bg);
+  background-image:
+    radial-gradient(640px circle at 0% 0%, rgba(230, 193, 204, 0.16), transparent 62%),
+    radial-gradient(600px circle at 100% 6%, rgba(230, 193, 204, 0.13), transparent 58%),
+    radial-gradient(680px circle at 100% 100%, rgba(230, 193, 204, 0.15), transparent 62%);
+  background-attachment: fixed;
+  color: var(--dulzara-ink);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background-color: #EAD0D9;
+  color: #592B40;
+}
+
+::-moz-selection {
+  background-color: #EAD0D9;
+  color: #592B40;
+}
+
+:focus-visible {
+  outline: 2px solid #8F3B56;
+  outline-offset: 2px;
+}
+
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']):focus,
+textarea:focus,
+select:focus {
+  border-color: #A84B68 !important;
+  box-shadow: 0 0 0 3.5px rgba(230, 193, 204, 0.45) !important;
+  outline: none;
+}
+
+@layer components {
+  .btn-dulzara-primary {
+    background-color: #A84B68;
+    background-image: linear-gradient(125deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 52%, rgba(62, 18, 35, 0.16) 100%);
+    color: #FFFFFF;
+    box-shadow: 0 6px 16px -6px rgba(168, 75, 104, 0.34), 0 2px 5px rgba(89, 43, 64, 0.06);
+    transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease;
+  }
+
+  .btn-dulzara-primary:hover:not(:disabled) {
+    background-color: #8F3B56;
+    box-shadow: 0 10px 22px -6px rgba(143, 59, 86, 0.42), 0 3px 8px rgba(89, 43, 64, 0.08);
+  }
+
+  .btn-dulzara-primary:active:not(:disabled) {
+    background-color: #7D314A;
+    box-shadow: 0 4px 12px -4px rgba(143, 59, 86, 0.34), 0 1px 4px rgba(89, 43, 64, 0.08);
+  }
+
+  .btn-dulzara-secondary {
+    background-color: #FFFDFB;
+    background-image: linear-gradient(180deg, rgba(255, 253, 251, 0.6) 0%, rgba(247, 236, 239, 0.42) 100%);
+    color: #592B40;
+    border: 1px solid rgba(212, 174, 187, 0.8);
+    box-shadow: 0 2px 6px -2px rgba(89, 43, 64, 0.06);
+    transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, color 220ms ease, box-shadow 220ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .btn-dulzara-secondary:hover:not(:disabled) {
+    background-color: #F7ECEF;
+    border-color: #A84B68;
+    box-shadow: 0 6px 14px -6px rgba(168, 75, 104, 0.2), 0 2px 5px rgba(89, 43, 64, 0.06);
+  }
+
+  .btn-dulzara-dark {
+    background-color: #4A2334;
+    color: #FFFFFF;
+    box-shadow: 0 8px 18px -6px rgba(89, 43, 64, 0.24);
+    transition: background-color 200ms ease, box-shadow 200ms ease, transform 200ms ease;
+  }
+
+  .btn-dulzara-dark:hover:not(:disabled) {
+    background-color: #3A1B29;
+  }
+
+  .btn-dulzara-whatsapp {
+    background-color: #215B44;
+    color: #FFFFFF;
+    box-shadow: 0 8px 20px -6px rgba(33, 91, 68, 0.32), 0 2px 6px rgba(89, 43, 64, 0.06);
+    transition: background-color 200ms ease, box-shadow 200ms ease, transform 200ms ease;
+  }
+
+  .btn-dulzara-whatsapp:hover:not(:disabled) {
+    background-color: #184734;
+  }
 }
 
 .font-serif-brand {
@@ -39,14 +173,14 @@ body {
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #F7E5E9;
+  background: #F7ECEF;
 }
 ::-webkit-scrollbar-thumb {
-  background: #E8BFCB;
+  background: rgba(222, 192, 202, 0.85);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #B9788B;
+  background: #A84B68;
 }
 
 /* Smooth GPU-accelerated animations for storefront micro-interactions */
@@ -74,68 +208,64 @@ body {
 
 @keyframes dulzaraImageFade {
   0% {
-    opacity: 0.35;
-    transform: scale(1.015);
+    opacity: 0.4;
   }
   100% {
     opacity: 1;
-    transform: scale(1);
   }
 }
 
 .animate-dulzara-pop {
-  animation: dulzaraPopIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  will-change: transform, opacity;
+  animation: dulzaraPopIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .animate-dulzara-toast {
-  animation: dulzaraToastIn 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  will-change: transform, opacity;
+  animation: dulzaraToastIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .animate-dulzara-fade {
-  animation: dulzaraImageFade 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: dulzaraImageFade 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes dulzaraArrowNudge {
   0%, 100% {
-    transform: translateY(-1px);
+    transform: translateY(-1.5px);
   }
   50% {
-    transform: translateY(2px);
+    transform: translateY(1.5px);
   }
 }
 
 @keyframes dulzaraCtaSheen {
   0%, 66% {
-    transform: translate3d(-150%, 0, 0) skewX(-20deg);
+    transform: translate3d(-160%, 0, 0) skewX(-20deg);
     opacity: 0;
   }
   70% {
-    opacity: 1;
-  }
-  94% {
-    transform: translate3d(260%, 0, 0) skewX(-20deg);
     opacity: 0.9;
   }
+  94% {
+    transform: translate3d(380%, 0, 0) skewX(-20deg);
+    opacity: 0.85;
+  }
   100% {
-    transform: translate3d(260%, 0, 0) skewX(-20deg);
+    transform: translate3d(380%, 0, 0) skewX(-20deg);
     opacity: 0;
   }
 }
 
 @keyframes dulzaraCtaHalo {
   0%, 66% {
-    box-shadow: 0 8px 20px -6px rgba(169, 95, 116, 0.52), 0 0 0 0 rgba(185, 120, 139, 0);
+    box-shadow: 0 6px 18px -6px rgba(168, 75, 104, 0.32), 0 0 0 0 rgba(230, 193, 204, 0);
   }
   74% {
-    box-shadow: 0 10px 24px -6px rgba(169, 95, 116, 0.62), 0 0 0 0 rgba(185, 120, 139, 0.42);
+    box-shadow: 0 8px 22px -6px rgba(143, 59, 86, 0.36), 0 0 0 0 rgba(230, 193, 204, 0.52);
   }
   96% {
-    box-shadow: 0 8px 20px -6px rgba(169, 95, 116, 0.52), 0 0 0 9px rgba(185, 120, 139, 0);
+    box-shadow: 0 6px 18px -6px rgba(168, 75, 104, 0.32), 0 0 0 9px rgba(230, 193, 204, 0);
   }
   100% {
-    box-shadow: 0 8px 20px -6px rgba(169, 95, 116, 0.52), 0 0 0 0 rgba(185, 120, 139, 0);
+    box-shadow: 0 6px 18px -6px rgba(168, 75, 104, 0.32), 0 0 0 0 rgba(230, 193, 204, 0);
   }
 }
 
@@ -156,16 +286,16 @@ body {
 
 @keyframes dulzaraMenuHalo {
   0%, 64% {
-    box-shadow: 0 1px 2px rgba(56, 42, 48, 0.06), 0 0 0 0 rgba(185, 120, 139, 0);
+    box-shadow: 0 1px 2px rgba(89, 43, 64, 0.06), 0 0 0 0 rgba(168, 75, 104, 0);
   }
   72% {
-    box-shadow: 0 2px 8px -2px rgba(185, 120, 139, 0.28), 0 0 0 0 rgba(185, 120, 139, 0.36);
+    box-shadow: 0 4px 12px -2px rgba(168, 75, 104, 0.18), 0 0 0 0 rgba(230, 193, 204, 0.5);
   }
   94% {
-    box-shadow: 0 1px 2px rgba(56, 42, 48, 0.06), 0 0 0 7px rgba(185, 120, 139, 0);
+    box-shadow: 0 1px 2px rgba(89, 43, 64, 0.06), 0 0 0 7px rgba(230, 193, 204, 0);
   }
   100% {
-    box-shadow: 0 1px 2px rgba(56, 42, 48, 0.06), 0 0 0 0 rgba(185, 120, 139, 0);
+    box-shadow: 0 1px 2px rgba(89, 43, 64, 0.06), 0 0 0 0 rgba(168, 75, 104, 0);
   }
 }
 
@@ -190,6 +320,13 @@ body {
 
 .animate-dulzara-cta-halo {
   animation: dulzaraCtaHalo 4.6s ease-out infinite;
+}
+
+.animate-dulzara-cta-halo:hover,
+.animate-dulzara-cta-halo:focus-visible,
+.animate-dulzara-menu-halo:hover,
+.animate-dulzara-menu-halo:focus-visible {
+  animation: none;
 }
 
 .animate-dulzara-cta-sheen {
@@ -337,16 +474,65 @@ body {
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: none;
   }
 }
 
 .animate-dulzara-batch-reveal {
   animation: dulzaraBatchReveal 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: transform, opacity;
+}
+
+/* Native CSS support for entrance animation utilities (animate-in, fade-in, zoom-in-95, slide-in-from-*) */
+@keyframes dulzaraEnter {
+  0% {
+    opacity: var(--dulzara-enter-opacity, 1);
+    transform: translate3d(
+        var(--dulzara-enter-x, 0),
+        var(--dulzara-enter-y, 0),
+        0
+      )
+      scale(var(--dulzara-enter-scale, 1));
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.animate-in {
+  animation: dulzaraEnter var(--tw-duration, 220ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fade-in {
+  --dulzara-enter-opacity: 0;
+}
+
+.zoom-in-95 {
+  --dulzara-enter-scale: 0.96;
+}
+
+.slide-in-from-right {
+  --dulzara-enter-x: 100%;
+}
+
+.slide-in-from-right-2 {
+  --dulzara-enter-x: 0.5rem;
+}
+
+.slide-in-from-bottom-1 {
+  --dulzara-enter-y: 0.25rem;
+}
+
+.slide-in-from-top-1 {
+  --dulzara-enter-y: -0.25rem;
+}
+
+.slide-in-from-top-2 {
+  --dulzara-enter-y: -0.5rem;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .animate-in,
   .animate-dulzara-pop,
   .animate-dulzara-toast,
   .animate-dulzara-fade,
@@ -369,5 +555,3 @@ body {
     animation: none !important;
   }
 }
-
-

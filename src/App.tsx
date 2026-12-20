@@ -63,6 +63,13 @@ import {
   useProgressivePagination,
 } from './components/CatalogPaginationFooter';
 import { Footer } from './components/Footer';
+import { AeoFaqSection } from './components/AeoFaqSection';
+import {
+  SEMANTIC_HUBS,
+  buildHomeFaqs,
+  buildCategoryFaqs,
+  type SemanticHubSlug,
+} from './utils/seoAeoContent';
 import type { CheckoutOrderResult } from './components/CheckoutModal';
 
 // Lazy load modals, standalone route views & admin modules to keep initial mobile JS bundle lean
@@ -92,6 +99,9 @@ const CategoriesView = lazy(() =>
 const ProductPageView = lazy(() =>
   import('./components/ProductPageView').then((m) => ({ default: m.ProductPageView }))
 );
+const SemanticHubView = lazy(() =>
+  import('./components/SemanticHubView').then((m) => ({ default: m.SemanticHubView }))
+);
 const AdminLoginModal = lazy(() =>
   import('./components/AdminLoginModal').then((m) => ({ default: m.AdminLoginModal }))
 );
@@ -100,8 +110,8 @@ const AdminPanel = lazy(() =>
 );
 
 const PageLoaderFallback = () => (
-  <div className="py-20 flex flex-col items-center justify-center text-xs text-[#382A30]/70 gap-2.5">
-    <span className="w-6 h-6 border-2 border-[#B9788B] border-t-transparent rounded-full animate-spin" />
+  <div className="py-20 flex flex-col items-center justify-center text-xs text-[#7A4E63] gap-2.5">
+    <span className="w-6 h-6 border-2 border-[#A84B68] border-t-transparent rounded-full animate-spin" />
     <span>Cargando sección...</span>
   </div>
 );
@@ -231,6 +241,9 @@ export default function App() {
   const [activeSubcategory, setActiveSubcategory] = useState<string | null>(
     () => initialRouteMatch.subcategory
   );
+  const [activeHubSlug, setActiveHubSlug] = useState<SemanticHubSlug | null>(
+    () => initialRouteMatch.hubSlug
+  );
   const [selectedBrandFilter, setSelectedBrandFilter] = useState<string | null>(null);
   const [minPrice, setMinPrice] = useState<string>('');
   const [maxPrice, setMaxPrice] = useState<string>('');
@@ -250,6 +263,7 @@ export default function App() {
     subcategory: string | null;
     subcategorySlug: string | null;
     brandSlug: string | null;
+    hubSlug: SemanticHubSlug | null;
     isDiscountsActive: boolean;
     searchQuery: string;
     scrollY: number;
@@ -263,6 +277,23 @@ export default function App() {
   const [adminUser, setAdminUser] = useState<AdminUser | null>(authService.getCurrentUser());
   const [isAdminLoginOpen, setIsAdminLoginOpen] = useState(false);
   const [isAdminPanelActive, setIsAdminPanelActive] = useState(false);
+
+  // Lock background page scroll cleanly while any storefront modal or drawer is open
+  const hasBlockingOverlay =
+    isCartOpen ||
+    isCheckoutOpen ||
+    Boolean(quickViewProduct) ||
+    Boolean(completedOrder) ||
+    isAdminLoginOpen;
+
+  useEffect(() => {
+    if (!hasBlockingOverlay || typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [hasBlockingOverlay]);
 
   // Canonicalize legacy URLs on mount (/categoria/:slug -> /categorias/:slug, /producto/:slug -> /productos/:slug, etc.)
   useEffect(() => {
@@ -368,6 +399,7 @@ export default function App() {
     setActiveSubcategorySlug(null);
     setActiveCategory(null);
     setActiveSubcategory(null);
+    setActiveHubSlug(null);
     clearDiscountsFilter();
     setQuickViewProduct(null);
     setSearchQuery('');
@@ -383,6 +415,7 @@ export default function App() {
     setActiveSubcategorySlug(null);
     setActiveCategory(null);
     setActiveSubcategory(null);
+    setActiveHubSlug(null);
     clearDiscountsFilter();
     setQuickViewProduct(null);
     const trimmed = typeof initialSearch === 'string' ? initialSearch.trim() : '';
@@ -402,10 +435,27 @@ export default function App() {
     setActiveSubcategorySlug(null);
     setActiveCategory(null);
     setActiveSubcategory(null);
+    setActiveHubSlug(null);
     clearDiscountsFilter();
     setQuickViewProduct(null);
     setSearchQuery('');
     pushPath('/categorias', { view: 'categories' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleNavigateHub = (hubSlug: SemanticHubSlug) => {
+    setActiveView('semantic-hub');
+    setActiveHubSlug(hubSlug);
+    setActiveBrandSlug(null);
+    setActiveProductSlug(null);
+    setActiveCategorySlug(null);
+    setActiveSubcategorySlug(null);
+    setActiveCategory(null);
+    setActiveSubcategory(null);
+    clearDiscountsFilter();
+    setQuickViewProduct(null);
+    setSearchQuery('');
+    pushPath(SEMANTIC_HUBS[hubSlug].path, { view: 'semantic-hub', hubSlug });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -423,6 +473,7 @@ export default function App() {
     }
     setActiveBrandSlug(null);
     setActiveProductSlug(null);
+    setActiveHubSlug(null);
     setQuickViewProduct(null);
 
     if (!category) {
@@ -493,6 +544,7 @@ export default function App() {
     setActiveSubcategorySlug(null);
     setActiveCategory(null);
     setActiveSubcategory(null);
+    setActiveHubSlug(null);
     clearDiscountsFilter();
     setQuickViewProduct(null);
     setSearchQuery('');
@@ -509,6 +561,7 @@ export default function App() {
     setActiveSubcategorySlug(null);
     setActiveCategory(null);
     setActiveSubcategory(null);
+    setActiveHubSlug(null);
     clearDiscountsFilter();
     setQuickViewProduct(null);
     setSearchQuery('');
@@ -517,10 +570,12 @@ export default function App() {
   };
 
   const handleOpenProductPage = (product: Product) => {
-    // Remember exact view, filters, and scroll position when leaving catalog/category/brand/home
+    // Remember exact view, filters, and scroll position when leaving catalog/category/brand/home/hub
     if (activeView !== 'product-detail') {
       const originLabel =
-        activeView === 'brand-detail' && selectedBrand
+        activeView === 'semantic-hub' && activeHubSlug
+          ? `Volver a ${SEMANTIC_HUBS[activeHubSlug].navLabel}`
+          : activeView === 'brand-detail' && selectedBrand
           ? `Volver a ${selectedBrand.name}`
           : activeSubcategory
           ? `Volver a ${activeSubcategory}`
@@ -545,6 +600,7 @@ export default function App() {
         subcategory: activeSubcategory,
         subcategorySlug: activeSubcategorySlug,
         brandSlug: activeBrandSlug,
+        hubSlug: activeHubSlug,
         isDiscountsActive,
         searchQuery,
         scrollY: typeof window !== 'undefined' ? window.scrollY : 0,
@@ -556,6 +612,7 @@ export default function App() {
     setActiveView('product-detail');
     setActiveProductSlug(slug);
     setActiveBrandSlug(null);
+    setActiveHubSlug(null);
     setActiveCategory(product.category);
     setActiveCategorySlug(getCategorySlug(product.category, categories));
     setActiveSubcategory(product.subcategory || null);
@@ -576,6 +633,7 @@ export default function App() {
       setActiveView(origin.view);
       setActiveProductSlug(null);
       setActiveBrandSlug(origin.brandSlug);
+      setActiveHubSlug(origin.hubSlug);
       setActiveCategory(origin.category);
       setActiveCategorySlug(origin.categorySlug);
       setActiveSubcategory(origin.subcategory);
@@ -752,6 +810,7 @@ export default function App() {
       setActiveSubcategorySlug(route.subcategorySlug);
       setActiveCategory(route.category);
       setActiveSubcategory(route.subcategory);
+      setActiveHubSlug(route.hubSlug);
       clearDiscountsFilter();
       setQuickViewProduct(null);
       setSearchQuery(route.searchParam || '');
@@ -795,6 +854,7 @@ export default function App() {
       selectedProduct: activeView === 'product-detail' ? activeProduct : null,
       activeCategory,
       activeSubcategory,
+      activeHubSlug,
       products: customerProducts,
       settings,
       view: activeView,
@@ -811,6 +871,7 @@ export default function App() {
     activeProduct,
     activeCategory,
     activeSubcategory,
+    activeHubSlug,
     customerProducts,
     settings,
     selectedBrand,
@@ -1278,8 +1339,8 @@ export default function App() {
     return (
       <Suspense
         fallback={
-          <div className="min-h-screen bg-[#FFFDF9] flex flex-col items-center justify-center text-xs text-[#382A30]/70 gap-2">
-            <span className="w-6 h-6 border-2 border-[#B9788B] border-t-transparent rounded-full animate-spin" />
+          <div className="min-h-screen bg-[#FCF8FA] flex flex-col items-center justify-center text-xs text-[#7A4E63] gap-2">
+            <span className="w-6 h-6 border-2 border-[#A84B68] border-t-transparent rounded-full animate-spin" />
             <span>Cargando panel administrativo...</span>
           </div>
         }
@@ -1338,6 +1399,37 @@ export default function App() {
     ? 'Explora nuestro catálogo multimarca de maquillaje, skincare y cuidado personal con domicilios rápidos en Barranquilla y Soledad.'
     : '';
 
+  const homeFaqs = useMemo(
+    () =>
+      buildHomeFaqs({
+        settings,
+        productCount: customerProducts.length,
+        brands,
+        categories: availableCategories,
+      }),
+    [settings, customerProducts.length, brands, availableCategories]
+  );
+
+  const categoryFaqs = useMemo(() => {
+    if (activeView !== 'category-detail' || !activeCategory) return [];
+    const matching = customerProducts.filter((p) => {
+      if (p.category !== activeCategory) return false;
+      if (
+        activeSubcategory &&
+        (p.subcategory || '').toLowerCase() !== activeSubcategory.toLowerCase()
+      ) {
+        return false;
+      }
+      return true;
+    });
+    return buildCategoryFaqs({
+      categoryName: activeCategory,
+      subcategoryName: activeSubcategory,
+      products: matching,
+      settings,
+    });
+  }, [activeView, activeCategory, activeSubcategory, customerProducts, settings]);
+
   const renderCatalogSection = () => (
     <section
       id="catalogo"
@@ -1349,18 +1441,18 @@ export default function App() {
       {isStandaloneCatalogOrCategory && (
         <nav
           aria-label="Ruta de navegación"
-          className="flex items-center flex-wrap gap-1.5 text-xs text-[#382A30]/60"
+          className="flex items-center flex-wrap gap-1.5 text-xs text-[#7A4E63]"
         >
           <a
             href="/"
             onClick={(e) => handleLinkClick(e, handleNavigateHome)}
-            className="hover:text-[#B9788B] transition-colors"
+            className="hover:text-[#A84B68] transition-colors"
           >
             Inicio
           </a>
-          <ChevronRight className="w-3.5 h-3.5 text-[#E8BFCB]" aria-hidden="true" />
+          <ChevronRight className="w-3.5 h-3.5 text-[#DEC0CA]" aria-hidden="true" />
           {activeView === 'catalog' ? (
-            <span className="text-[#382A30] font-medium" aria-current="page">
+            <span className="text-[#592B40] font-medium" aria-current="page">
               {isDiscountsActive ? 'Descuentos' : 'Catálogo'}
             </span>
           ) : (
@@ -1368,13 +1460,13 @@ export default function App() {
               <a
                 href="/categorias"
                 onClick={(e) => handleLinkClick(e, handleNavigateCategories)}
-                className="hover:text-[#B9788B] transition-colors"
+                className="hover:text-[#A84B68] transition-colors"
               >
                 Categorías
               </a>
               {activeCategory && (
                 <>
-                  <ChevronRight className="w-3.5 h-3.5 text-[#E8BFCB]" aria-hidden="true" />
+                  <ChevronRight className="w-3.5 h-3.5 text-[#DEC0CA]" aria-hidden="true" />
                   {activeSubcategory ? (
                     <>
                       <a
@@ -1382,20 +1474,20 @@ export default function App() {
                         onClick={(e) =>
                           handleLinkClick(e, () => handleSelectCategory(activeCategory, null))
                         }
-                        className="hover:text-[#B9788B] transition-colors"
+                        className="hover:text-[#A84B68] transition-colors"
                       >
                         {activeCategory}
                       </a>
                       <ChevronRight
-                        className="w-3.5 h-3.5 text-[#E8BFCB]"
+                        className="w-3.5 h-3.5 text-[#DEC0CA]"
                         aria-hidden="true"
                       />
-                      <span className="text-[#382A30] font-medium" aria-current="page">
+                      <span className="text-[#592B40] font-medium" aria-current="page">
                         {activeSubcategory}
                       </span>
                     </>
                   ) : (
-                    <span className="text-[#382A30] font-medium" aria-current="page">
+                    <span className="text-[#592B40] font-medium" aria-current="page">
                       {activeCategory}
                     </span>
                   )}
@@ -1408,28 +1500,28 @@ export default function App() {
 
       {/* Not-found Category fallback */}
       {activeView === 'category-detail' && hasLoadedCatalog && !activeCategory ? (
-        <div className="py-12 text-center bg-white rounded-3xl border border-[#E8BFCB]/60 p-8 space-y-4">
-          <div className="w-16 h-16 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+        <div className="py-12 text-center bg-[#FFFDFB] rounded-3xl border border-[#DEC0CA]/55 p-8 space-y-4">
+          <div className="w-16 h-16 rounded-full bg-[#F7ECEF] flex items-center justify-center mx-auto text-[#A84B68]">
             <Layers className="w-7 h-7" />
           </div>
-          <h1 className="text-2xl font-serif-brand font-semibold text-[#382A30]">
+          <h1 className="text-2xl font-serif-brand font-semibold text-[#592B40]">
             Categoría no encontrada
           </h1>
-          <p className="text-xs sm:text-sm text-[#382A30]/70 max-w-md mx-auto">
+          <p className="text-xs sm:text-sm text-[#7A4E63] max-w-md mx-auto">
             No encontramos esta sección en nuestro catálogo actual. Explora nuestras categorías activas o el catálogo completo.
           </p>
-          <div className="flex flex-wrap justify-center gap-3 pt-2">
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <a
               href="/categorias"
               onClick={(e) => handleLinkClick(e, handleNavigateCategories)}
-              className="px-5 py-2.5 bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs font-semibold rounded-full transition-colors"
+              className="btn-dulzara-primary inline-flex items-center justify-center min-h-[38px] px-5 py-2.5 text-xs font-semibold leading-none rounded-full"
             >
               Ver categorías
             </a>
             <a
               href="/catalogo"
               onClick={(e) => handleLinkClick(e, () => handleNavigateCatalog(''))}
-              className="px-5 py-2.5 bg-white hover:bg-[#F7E5E9]/60 text-[#382A30] border border-[#E8BFCB] text-xs font-semibold rounded-full transition-colors"
+              className="btn-dulzara-secondary inline-flex items-center justify-center min-h-[38px] px-5 py-2.5 text-xs font-semibold leading-none rounded-full"
             >
               Ir al catálogo
             </a>
@@ -1441,10 +1533,10 @@ export default function App() {
           <div className="space-y-3 sm:space-y-3.5">
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-2 sm:gap-3">
               <div className="min-w-0 flex-1">
-                <span className="inline-flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#B9788B]">
+                <span className="inline-flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#A84B68]">
                   <span
                     aria-hidden="true"
-                    className="w-4 h-[1.5px] bg-[#B9788B]/60 rounded-full"
+                    className="w-4 h-[1.5px] bg-[#A84B68]/70 rounded-full"
                   />
                   <span>
                     {isDiscountsActive
@@ -1453,12 +1545,12 @@ export default function App() {
                       ? 'Colección'
                       : 'Catálogo Oficial'}
                   </span>
-                  <span aria-hidden="true" className="text-[10px] font-serif text-[#B9788B]">
+                  <span aria-hidden="true" className="text-[10px] font-serif text-[#A84B68]">
                     ✦
                   </span>
                 </span>
                 {isStandaloneCatalogOrCategory ? (
-                  <h1 className="text-2xl sm:text-3xl lg:text-4xl font-serif-brand font-semibold text-[#382A30] leading-tight mt-0.5">
+                  <h1 className="text-2xl sm:text-3xl lg:text-4xl font-serif-brand font-semibold text-[#592B40] leading-tight mt-0.5">
                     {isDiscountsActive
                       ? 'Descuentos Especiales'
                       : activeCategory
@@ -1468,12 +1560,12 @@ export default function App() {
                       : 'Catálogo de Maquillaje y Belleza'}
                   </h1>
                 ) : (
-                  <h2 className="text-2xl sm:text-[26px] lg:text-3xl font-serif-brand font-semibold text-[#382A30] leading-tight mt-0.5">
+                  <h2 className="text-2xl sm:text-[26px] lg:text-3xl font-serif-brand font-semibold text-[#592B40] leading-tight mt-0.5">
                     {isDiscountsActive ? 'Descuentos Especiales' : 'Explora el Catálogo'}
                   </h2>
                 )}
                 {catalogSubtitle && (
-                  <p className="text-xs sm:text-sm text-[#382A30]/70 mt-1 max-w-2xl">
+                  <p className="text-xs sm:text-sm text-[#7A4E63] mt-1 max-w-2xl">
                     {catalogSubtitle}
                   </p>
                 )}
@@ -1518,10 +1610,10 @@ export default function App() {
 
             {/* Search query feedback with cross-category awareness */}
             {searchQuery && (
-              <div className="p-3 bg-[#F7E5E9]/55 border border-[#E8BFCB]/75 rounded-2xl text-xs text-[#382A30] space-y-2">
+              <div className="p-3 bg-[#FBF5F7] border border-[#DEC0CA]/55 rounded-2xl text-xs text-[#592B40] space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-[#B9788B] shrink-0" />
+                    <span className="w-2 h-2 rounded-full bg-[#A84B68] shrink-0" />
                     <span>
                       Resultados para <strong>"{searchQuery}"</strong>:{' '}
                       {isDiscountsActive ? (
@@ -1530,7 +1622,7 @@ export default function App() {
                         <>
                           <strong>{sortedProducts.length}</strong> en <em>{activeCategory}</em>{' '}
                           {allSearchMatches.length !== sortedProducts.length && (
-                            <span className="text-[#382A30]/70">
+                            <span className="text-[#7A4E63]">
                               (de <strong>{allSearchMatches.length}</strong> en toda la tienda)
                             </span>
                           )}
@@ -1545,20 +1637,22 @@ export default function App() {
                     {(activeCategory || isDiscountsActive) &&
                       allSearchMatches.length > sortedProducts.length && (
                         <button
+                          type="button"
                           onClick={() => handleNavigateCatalog(searchQuery)}
-                          className="px-2.5 py-1 bg-white hover:bg-[#F7E5E9] text-[#B9788B] font-semibold rounded-full border border-[#E8BFCB] transition-colors cursor-pointer text-[11px]"
+                          className="inline-flex items-center justify-center px-2.5 py-1.5 bg-[#FFFDFB] hover:bg-[#F7ECEF] text-[#A84B68] font-semibold leading-none rounded-full border border-[#DEC0CA]/60 hover:border-[#A84B68] transition-colors cursor-pointer text-[11px]"
                         >
                           Ver todos ({allSearchMatches.length})
                         </button>
                       )}
                     <button
+                      type="button"
                       onClick={() => {
                         setSearchQuery('');
                         if (activeView === 'catalog') {
                           pushPath('/catalogo', { view: 'catalog' });
                         }
                       }}
-                      className="text-[#B9788B] font-semibold hover:underline cursor-pointer text-[11px]"
+                      className="text-[#A84B68] hover:text-[#8F3B56] font-semibold hover:underline cursor-pointer text-[11px]"
                     >
                       Limpiar búsqueda
                     </button>
@@ -1566,15 +1660,16 @@ export default function App() {
                 </div>
 
                 {activeCategory && sortedProducts.length === 0 && allSearchMatches.length > 0 && (
-                  <div className="pt-2 border-t border-[#E8BFCB]/50 flex flex-wrap items-center gap-2 text-[11px]">
-                    <span className="text-[#382A30]/80">
+                  <div className="pt-2 border-t border-[#DEC0CA]/40 flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="text-[#7A4E63]">
                       No hay coincidencias en <strong>{activeCategory}</strong>, pero sí encontramos en:
                     </span>
                     {Object.keys(matchesByCategory).map((cat) => (
                       <button
                         key={cat}
+                        type="button"
                         onClick={() => handleSelectCategory(cat, null, { scrollTop: false })}
-                        className="px-2.5 py-0.5 bg-[#B9788B] text-white rounded-full font-medium hover:bg-[#a6687a] transition-all cursor-pointer shadow-2xs"
+                        className="btn-dulzara-primary inline-flex items-center justify-center px-2.5 py-1 rounded-full font-medium leading-none cursor-pointer"
                       >
                         {cat}
                       </button>
@@ -1587,17 +1682,17 @@ export default function App() {
 
           {/* Catalog Grid with Progressive Pagination */}
           {sortedProducts.length === 0 ? (
-            <div className="py-12 sm:py-14 text-center space-y-4 bg-white rounded-3xl border border-[#E8BFCB]/55 p-6 sm:p-8 shadow-2xs">
+            <div className="py-12 sm:py-14 text-center space-y-4 bg-[#FFFDFB] rounded-3xl border border-[#DEC0CA]/50 p-6 sm:p-8 shadow-xs">
               {isDiscountsActive && totalActiveDiscountsCount === 0 ? (
                 <div className="space-y-3.5 max-w-md mx-auto">
-                  <div className="w-14 h-14 rounded-full bg-gradient-to-br from-[#FBEFF2] to-[#F5DDE4] border border-[#E8BFCB]/70 flex items-center justify-center mx-auto text-[#B9788B]">
+                  <div className="w-14 h-14 rounded-full bg-[#F7ECEF] border border-[#DEC0CA]/55 flex items-center justify-center mx-auto text-[#A84B68]">
                     <Percent className="w-6 h-6" />
                   </div>
                   <div className="space-y-1.5">
-                    <h3 className="text-lg sm:text-xl font-serif-brand font-semibold text-[#382A30]">
+                    <h3 className="text-lg sm:text-xl font-serif-brand font-semibold text-[#592B40]">
                       Por ahora no tenemos descuentos activos
                     </h3>
-                    <p className="text-xs sm:text-sm text-[#382A30]/70 leading-relaxed">
+                    <p className="text-xs sm:text-sm text-[#7A4E63] leading-relaxed">
                       Estamos preparando nuevas sorpresas especiales para ti. Mientras tanto, explora el catálogo completo y descubre tus favoritos de belleza.
                     </p>
                   </div>
@@ -1610,7 +1705,7 @@ export default function App() {
                           scrollTop: false,
                         })
                       }
-                      className="px-6 py-2.5 bg-[#B9788B] hover:bg-[#a6687a] text-white text-xs sm:text-sm font-semibold rounded-full transition-all shadow-xs cursor-pointer"
+                      className="btn-dulzara-primary inline-flex items-center justify-center min-h-[40px] px-6 py-2.5 text-xs sm:text-sm font-semibold leading-none rounded-full cursor-pointer"
                     >
                       Explorar todo el catálogo
                     </button>
@@ -1618,13 +1713,13 @@ export default function App() {
                 </div>
               ) : isDiscountsActive ? (
                 <div className="space-y-3 max-w-sm mx-auto">
-                  <div className="w-14 h-14 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+                  <div className="w-14 h-14 rounded-full bg-[#F7ECEF] flex items-center justify-center mx-auto text-[#A84B68]">
                     <Percent className="w-6 h-6" />
                   </div>
-                  <h3 className="text-lg font-serif-brand font-semibold text-[#382A30]">
+                  <h3 className="text-lg font-serif-brand font-semibold text-[#592B40]">
                     Sin descuentos con ese filtro
                   </h3>
-                  <p className="text-xs text-[#382A30]/65">
+                  <p className="text-xs text-[#7A4E63]">
                     Prueba limpiando la categoría, marca, rango de precio o búsqueda para ver todos los productos con descuento disponibles.
                   </p>
                   <button
@@ -1643,28 +1738,29 @@ export default function App() {
                         pushPath('/catalogo', { view: 'catalog' });
                       }
                     }}
-                    className="mt-1 px-5 py-2.5 bg-[#B9788B] text-white text-xs font-semibold rounded-full hover:bg-[#a6687a] cursor-pointer"
+                    className="btn-dulzara-primary mt-1 inline-flex items-center justify-center min-h-[38px] px-5 py-2.5 text-xs font-semibold leading-none rounded-full cursor-pointer"
                   >
                     Ver todos los descuentos
                   </button>
                 </div>
               ) : activeCategory && allSearchMatches.length > 0 ? (
                 <div className="space-y-3 max-w-md mx-auto">
-                  <div className="w-14 h-14 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+                  <div className="w-14 h-14 rounded-full bg-[#F7ECEF] flex items-center justify-center mx-auto text-[#A84B68]">
                     <Sparkles className="w-7 h-7" />
                   </div>
-                  <h3 className="text-lg font-serif-brand font-semibold text-[#382A30]">
+                  <h3 className="text-lg font-serif-brand font-semibold text-[#592B40]">
                     ¿Buscabas "{searchQuery}" en otra sección?
                   </h3>
-                  <p className="text-xs text-[#382A30]/70">
+                  <p className="text-xs text-[#7A4E63]">
                     No encontramos "{searchQuery}" dentro de <strong>{activeCategory}</strong>, pero sí tenemos opciones disponibles en otras secciones:
                   </p>
-                  <div className="flex flex-wrap justify-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                     {Object.keys(matchesByCategory).map((cat) => (
                       <button
                         key={cat}
+                        type="button"
                         onClick={() => handleSelectCategory(cat, null, { scrollTop: false })}
-                        className="px-3.5 py-1.5 bg-[#F7E5E9] hover:bg-[#E8BFCB] text-[#382A30] text-xs font-semibold rounded-xl border border-[#E8BFCB] transition-colors cursor-pointer"
+                        className="inline-flex items-center justify-center px-3.5 py-2 bg-[#F7ECEF] hover:bg-[#E6C1CC]/45 text-[#592B40] text-xs font-semibold leading-none rounded-xl border border-[#DEC0CA]/60 transition-colors cursor-pointer"
                       >
                         {cat}
                       </button>
@@ -1672,8 +1768,9 @@ export default function App() {
                   </div>
                   <div className="pt-2">
                     <button
+                      type="button"
                       onClick={() => handleNavigateCatalog(searchQuery)}
-                      className="px-5 py-2.5 bg-[#B9788B] text-white text-xs font-semibold rounded-full hover:bg-[#a6687a] transition-all shadow-xs cursor-pointer"
+                      className="btn-dulzara-primary inline-flex items-center justify-center min-h-[38px] px-5 py-2.5 text-xs font-semibold leading-none rounded-full cursor-pointer"
                     >
                       Ver resultados en toda la tienda
                     </button>
@@ -1681,18 +1778,19 @@ export default function App() {
                 </div>
               ) : (
                 <div className="space-y-3 max-w-sm mx-auto">
-                  <div className="w-14 h-14 rounded-full bg-[#F7E5E9] flex items-center justify-center mx-auto text-[#B9788B]">
+                  <div className="w-14 h-14 rounded-full bg-[#F7ECEF] flex items-center justify-center mx-auto text-[#A84B68]">
                     <Sparkles className="w-7 h-7" />
                   </div>
-                  <h3 className="text-lg font-serif-brand font-semibold text-[#382A30]">
+                  <h3 className="text-lg font-serif-brand font-semibold text-[#592B40]">
                     No encontramos productos con ese criterio
                   </h3>
-                  <p className="text-xs text-[#382A30]/60">
+                  <p className="text-xs text-[#7A4E63]">
                     Prueba seleccionando otra categoría o limpiando los filtros activos.
                   </p>
                   <button
+                    type="button"
                     onClick={handleResetAllFilters}
-                    className="mt-1 px-5 py-2.5 bg-[#B9788B] text-white text-xs font-semibold rounded-full hover:bg-[#a6687a] cursor-pointer"
+                    className="btn-dulzara-primary mt-1 inline-flex items-center justify-center min-h-[38px] px-5 py-2.5 text-xs font-semibold leading-none rounded-full cursor-pointer"
                   >
                     Restablecer filtros
                   </button>
@@ -1760,24 +1858,24 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen overflow-x-clip bg-[#FFFDF9] text-[#382A30] font-sans flex flex-col selection:bg-[#E8BFCB] selection:text-[#382A30]">
+    <div className="min-h-screen overflow-x-clip bg-transparent text-[#592B40] font-sans flex flex-col selection:bg-[#EAD0D9] selection:text-[#592B40]">
       {/* Toast feedback */}
       {toastMessage && (
         <aside
           role="status"
           aria-live="polite"
-          className={`fixed top-20 sm:top-22 left-1/2 -translate-x-1/2 sm:left-auto sm:right-6 sm:translate-x-0 z-50 w-[92vw] max-w-md sm:w-auto sm:max-w-lg bg-[#FFFDF9]/98 backdrop-blur-md text-[#382A30] border border-[#E8BFCB] px-3.5 sm:px-4 py-2.5 shadow-lg shadow-[#382A30]/8 flex items-center justify-between gap-3 animate-dulzara-toast ${
+          className={`fixed top-20 sm:top-22 left-1/2 -translate-x-1/2 sm:left-auto sm:right-6 sm:translate-x-0 z-50 w-[92vw] max-w-md sm:w-auto sm:max-w-lg bg-[#FFFDFB]/98 backdrop-blur-md text-[#592B40] border border-[#DEC0CA]/60 px-3.5 sm:px-4 py-2.5 shadow-lg flex items-center justify-between gap-3 animate-dulzara-toast ${
             toastType === 'stock-limit' ? 'rounded-2xl' : 'rounded-full'
           }`}
         >
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <div className="w-5 h-5 rounded-full bg-[#F7E5E9] text-[#B9788B] flex items-center justify-center shrink-0">
+            <div className="w-5 h-5 rounded-full bg-[#F7ECEF] text-[#A84B68] flex items-center justify-center shrink-0">
               <span className="text-xs font-serif leading-none" aria-hidden="true">
                 ✦
               </span>
             </div>
             <p
-              className={`text-xs font-medium text-[#382A30] ${
+              className={`text-xs font-medium text-[#592B40] ${
                 toastType === 'stock-limit' ? 'leading-snug whitespace-normal' : 'truncate'
               }`}
             >
@@ -1785,11 +1883,12 @@ export default function App() {
             </p>
           </div>
           <button
+            type="button"
             onClick={() => {
               setToastMessage(null);
               setIsCartOpen(true);
             }}
-            className="shrink-0 px-3 py-1 rounded-full bg-[#B9788B] hover:bg-[#a6687a] text-white text-[11px] font-semibold transition-all active:scale-95 shadow-xs whitespace-nowrap cursor-pointer"
+            className="btn-dulzara-primary shrink-0 inline-flex items-center justify-center px-3 py-1.5 rounded-full text-[11px] font-semibold leading-none active:scale-95 whitespace-nowrap cursor-pointer"
           >
             Ver bolsa
           </button>
@@ -1848,12 +1947,34 @@ export default function App() {
               hasLoadedBrands={hasLoadedBrands}
               customerProducts={customerProducts}
               categories={categories}
+              settings={settings}
               inCartProductIds={inCartProductIds}
               onAddToCart={(p, shade) => handleAddToCart(p, 1, shade)}
               onOpenProduct={handleOpenProductPage}
               onQuickView={setQuickViewProduct}
               onNavigateBrands={handleNavigateBrands}
               onNavigateHome={handleNavigateHome}
+            />
+          </Suspense>
+        ) : activeView === 'semantic-hub' && activeHubSlug ? (
+          <Suspense fallback={<PageLoaderFallback />}>
+            <SemanticHubView
+              hubSlug={activeHubSlug}
+              customerProducts={customerProducts}
+              brands={brands}
+              brandById={brandById}
+              categories={categories}
+              settings={settings}
+              inCartProductIds={inCartProductIds}
+              onAddToCart={(p, shade) => handleAddToCart(p, 1, shade)}
+              onOpenProduct={handleOpenProductPage}
+              onQuickView={setQuickViewProduct}
+              onNavigateHome={handleNavigateHome}
+              onNavigateCatalog={() => handleNavigateCatalog('')}
+              onNavigateCategories={handleNavigateCategories}
+              onNavigateBrands={handleNavigateBrands}
+              onNavigateHub={handleNavigateHub}
+              onOpenWhatsAppAdvice={handleOpenWhatsAppAdvice}
             />
           </Suspense>
         ) : activeView === 'categories' ? (
@@ -1895,7 +2016,16 @@ export default function App() {
             />
           </Suspense>
         ) : isStandaloneCatalogOrCategory ? (
-          renderCatalogSection()
+          <>
+            {renderCatalogSection()}
+            {activeView === 'category-detail' && !searchQuery && categoryFaqs.length > 0 && (
+              <AeoFaqSection
+                title={`Preguntas frecuentes sobre ${activeSubcategory || activeCategory}`}
+                subtitle="Stock real en vivo, precios en COP y domicilios en Barranquilla y Soledad."
+                faqs={categoryFaqs}
+              />
+            )}
+          </>
         ) : (
           <>
             {/* Editorial Hero Banner */}
@@ -1909,19 +2039,19 @@ export default function App() {
             />
 
             {/* Store Trust & Perks Strip — Compact & Balanced on Mobile and Desktop */}
-            <section className="bg-white border-y border-[#E8BFCB]/35 py-2.5 sm:py-3.5">
+            <section className="bg-[#FFFDFB] border-y border-[#DEC0CA]/40 py-2.5 sm:py-3.5">
               <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-1.5 sm:gap-3.5">
-                  <div className="h-full flex items-center gap-2 sm:gap-3 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-[#FFFDF9] border border-[#F4DFE6]/90">
-                    <div className="w-7 h-7 sm:w-8.5 sm:h-8.5 rounded-full bg-[#F7E5E9] flex items-center justify-center shrink-0 text-[#B9788B]">
+                  <div className="h-full flex items-center gap-2 sm:gap-3 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-[#FBF5F7] border border-[#DEC0CA]/45">
+                    <div className="w-7 h-7 sm:w-8.5 sm:h-8.5 rounded-full bg-[#F7ECEF] flex items-center justify-center shrink-0 text-[#A84B68]">
                       <Truck className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     </div>
                     <div className="min-w-0">
-                      <h3 className="text-[11px] sm:text-xs font-semibold text-[#382A30] leading-tight">
+                      <h3 className="text-[11px] sm:text-xs font-semibold text-[#592B40] leading-tight">
                         <span className="sm:hidden">Barranquilla y Soledad</span>
                         <span className="hidden sm:inline">Domicilios Barranquilla y Soledad</span>
                       </h3>
-                      <p className="text-[10px] sm:text-[11px] text-[#382A30]/65 leading-tight mt-0.5 truncate">
+                      <p className="text-[10px] sm:text-[11px] text-[#7A4E63] leading-tight mt-0.5 truncate">
                         Gratis desde{' '}
                         <span className="whitespace-nowrap font-medium">
                           {formatCOP(settings.freeShippingThreshold).replace('$ ', '$')}
@@ -1930,43 +2060,43 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="h-full flex items-center gap-2 sm:gap-3 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-[#FFFDF9] border border-[#F4DFE6]/90">
-                    <div className="w-7 h-7 sm:w-8.5 sm:h-8.5 rounded-full bg-[#F7E5E9] flex items-center justify-center shrink-0 text-[#25D366]">
+                  <div className="h-full flex items-center gap-2 sm:gap-3 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-[#FBF5F7] border border-[#DEC0CA]/45">
+                    <div className="w-7 h-7 sm:w-8.5 sm:h-8.5 rounded-full bg-[#E8F3EC] flex items-center justify-center shrink-0 text-[#215B44]">
                       <MessageCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     </div>
                     <div className="min-w-0">
-                      <h3 className="text-[11px] sm:text-xs font-semibold text-[#382A30] leading-tight truncate">
+                      <h3 className="text-[11px] sm:text-xs font-semibold text-[#592B40] leading-tight truncate">
                         Pedido por WhatsApp
                       </h3>
-                      <p className="text-[10px] sm:text-[11px] text-[#382A30]/65 leading-tight mt-0.5 truncate">
+                      <p className="text-[10px] sm:text-[11px] text-[#7A4E63] leading-tight mt-0.5 truncate">
                         Atención rápida
                       </p>
                     </div>
                   </div>
 
-                  <div className="h-full flex items-center gap-2 sm:gap-3 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-[#FFFDF9] border border-[#F4DFE6]/90">
-                    <div className="w-7 h-7 sm:w-8.5 sm:h-8.5 rounded-full bg-[#F7E5E9] flex items-center justify-center shrink-0 text-[#B9788B]">
+                  <div className="h-full flex items-center gap-2 sm:gap-3 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-[#FBF5F7] border border-[#DEC0CA]/45">
+                    <div className="w-7 h-7 sm:w-8.5 sm:h-8.5 rounded-full bg-[#F7ECEF] flex items-center justify-center shrink-0 text-[#A84B68]">
                       <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     </div>
                     <div className="min-w-0">
-                      <h3 className="text-[11px] sm:text-xs font-semibold text-[#382A30] leading-tight truncate">
+                      <h3 className="text-[11px] sm:text-xs font-semibold text-[#592B40] leading-tight truncate">
                         100% Original
                       </h3>
-                      <p className="text-[10px] sm:text-[11px] text-[#382A30]/65 leading-tight mt-0.5 truncate">
+                      <p className="text-[10px] sm:text-[11px] text-[#7A4E63] leading-tight mt-0.5 truncate">
                         Fórmulas seguras
                       </p>
                     </div>
                   </div>
 
-                  <div className="h-full flex items-center gap-2 sm:gap-3 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-[#FFFDF9] border border-[#F4DFE6]/90">
-                    <div className="w-7 h-7 sm:w-8.5 sm:h-8.5 rounded-full bg-[#F7E5E9] flex items-center justify-center shrink-0 text-[#B9788B]">
+                  <div className="h-full flex items-center gap-2 sm:gap-3 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-[#FBF5F7] border border-[#DEC0CA]/45">
+                    <div className="w-7 h-7 sm:w-8.5 sm:h-8.5 rounded-full bg-[#F7ECEF] flex items-center justify-center shrink-0 text-[#A84B68]">
                       <Gift className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     </div>
                     <div className="min-w-0">
-                      <h3 className="text-[11px] sm:text-xs font-semibold text-[#382A30] leading-tight truncate">
+                      <h3 className="text-[11px] sm:text-xs font-semibold text-[#592B40] leading-tight truncate">
                         Empaque de Regalo
                       </h3>
-                      <p className="text-[10px] sm:text-[11px] text-[#382A30]/65 leading-tight mt-0.5 truncate">
+                      <p className="text-[10px] sm:text-[11px] text-[#7A4E63] leading-tight mt-0.5 truncate">
                         Cada pedido perfumado
                       </p>
                     </div>
@@ -1986,6 +2116,15 @@ export default function App() {
 
             {/* Full Interactive Catalog on Home */}
             {renderCatalogSection()}
+
+            {/* Answer-First AEO FAQs synced 100% with Home FAQPage JSON-LD */}
+            {!searchQuery && homeFaqs.length > 0 && (
+              <AeoFaqSection
+                title="Preguntas frecuentes sobre Dulzara Store"
+                subtitle="Todo sobre entregas en Barranquilla y Soledad, marcas originales y asesoría de tonos."
+                faqs={homeFaqs}
+              />
+            )}
           </>
         )}
       </main>
@@ -1998,13 +2137,14 @@ export default function App() {
         !completedOrder && (
           <div className="fixed bottom-3.5 inset-x-3 z-40 sm:hidden animate-dulzara-pop">
             <button
+              type="button"
               onClick={() => setIsCartOpen(true)}
-              className="w-full bg-[#382A30]/95 backdrop-blur-md text-[#FFFDF9] border border-[#E8BFCB]/30 rounded-full px-3.5 py-2.5 shadow-lg flex items-center justify-between gap-2 active:scale-98 transition-transform cursor-pointer"
+              className="w-full bg-[#4A2334]/95 hover:bg-[#3A1B29] backdrop-blur-md text-[#FFFDFB] border border-[#DEC0CA]/45 rounded-full px-3.5 py-2.5 shadow-lg flex items-center justify-between gap-2 active:scale-98 transition-all cursor-pointer"
             >
               <div className="flex items-center gap-2 min-w-0">
-                <div className="relative w-7 h-7 rounded-full bg-[#B9788B] flex items-center justify-center shrink-0">
+                <div className="relative w-7 h-7 rounded-full bg-[#A84B68] flex items-center justify-center shrink-0">
                   <ShoppingBag className="w-3.5 h-3.5 text-white" />
-                  <span className="absolute -top-1 -right-1 bg-white text-[#382A30] text-[9px] font-bold w-3.5 h-3.5 rounded-full flex items-center justify-center tabular-nums">
+                  <span className="absolute -top-1 -right-1 bg-[#FFFDFB] text-[#592B40] text-[9px] font-bold leading-none w-3.5 h-3.5 rounded-full flex items-center justify-center tabular-nums">
                     {cartCount}
                   </span>
                 </div>
@@ -2012,7 +2152,7 @@ export default function App() {
                   <span className="text-xs font-bold block leading-tight tabular-nums truncate">
                     {formatCOP(cartSubtotal)}
                   </span>
-                  <span className="text-[10px] text-[#E8BFCB] block leading-tight truncate">
+                  <span className="text-[10px] text-[#E6C1CC] block leading-tight truncate">
                     {cartSubtotal >= settings.freeShippingThreshold
                       ? '¡Envío gratis desbloqueado! ✦'
                       : `Faltan ${formatCOP(
@@ -2021,7 +2161,7 @@ export default function App() {
                   </span>
                 </div>
               </div>
-              <span className="shrink-0 bg-[#B9788B] text-white text-[11px] font-semibold px-3 py-1 rounded-full">
+              <span className="btn-dulzara-primary shrink-0 inline-flex items-center justify-center text-[11px] font-semibold leading-none px-3 py-1.5 rounded-full">
                 Ver bolsa
               </span>
             </button>
@@ -2046,6 +2186,7 @@ export default function App() {
         onNavigateCategories={handleNavigateCategories}
         onNavigateBrands={handleNavigateBrands}
         onSelectBrand={handleNavigateBrand}
+        onNavigateHub={handleNavigateHub}
       />
 
       {/* Optional Desktop Quick-View Modal (does not overwrite standalone URLs) */}

@@ -264,22 +264,27 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden bg-black/40 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Finalizar pedido"
+      className="fixed inset-0 z-50 overflow-hidden bg-[#592B40]/45 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200"
+    >
       <div 
         className="fixed inset-0" 
         onClick={() => !isSubmitting && onClose()} 
         aria-hidden="true" 
       />
 
-      <div className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl overflow-hidden border border-[#E8BFCB]/50 z-10 max-h-[90dvh] flex flex-col">
+      <div className="relative w-full max-w-2xl bg-[#FFFDFB] rounded-3xl shadow-2xl overflow-hidden border border-[#DEC0CA]/55 z-10 max-h-[90dvh] flex flex-col">
         
         {/* Header */}
-        <div className="px-5 sm:px-6 py-4 border-b border-[#F7E5E9] bg-[#FFFDF9] flex items-center justify-between gap-3 shrink-0">
+        <div className="px-5 sm:px-6 py-4 border-b border-[#DEC0CA]/40 bg-[#FFFDFB] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
-            <span className="text-[10.5px] sm:text-[11px] uppercase tracking-wider text-[#B9788B] font-semibold block">
+            <span className="text-[10.5px] sm:text-[11px] uppercase tracking-wider text-[#A84B68] font-semibold block">
               Paso Final · Domicilio Directo
             </span>
-            <h2 className="text-base sm:text-lg font-serif-brand font-semibold text-[#382A30] leading-snug">
+            <h2 className="text-base sm:text-lg font-serif-brand font-semibold text-[#592B40] leading-snug">
               Datos de Entrega
             </h2>
           </div>
@@ -288,7 +293,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             disabled={isSubmitting}
             onClick={onClose}
             aria-label="Cerrar modal"
-            className="p-1.5 text-[#382A30]/60 hover:text-[#382A30] rounded-full hover:bg-[#F7E5E9] transition-colors disabled:opacity-40 cursor-pointer shrink-0"
+            className="p-1.5 text-[#7A4E63] hover:text-[#592B40] rounded-full hover:bg-[#F7ECEF] transition-colors disabled:opacity-40 cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -314,8 +319,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-5 sm:p-7 space-y-5">
             
             {serverError && (
-              <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-start gap-2.5">
-                <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <div className="p-4 rounded-xl bg-[#FDF0F3] border border-[#A6203F]/30 text-[#A6203F] text-xs flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-[#A6203F] shrink-0 mt-0.5" />
                 <div>
                   <strong>No fue posible completar el pedido:</strong>
                   <p className="mt-0.5">{serverError}</p>
@@ -327,8 +332,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               
               {/* Customer Name */}
               <div>
-                <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
-                  Nombre y apellido <span className="text-[#B9788B]">*</span>
+                <label className="block text-xs font-semibold text-[#592B40] mb-1.5">
+                  Nombre y apellido <span className="text-[#A84B68]">*</span>
                 </label>
                 <input
                   type="text"
@@ -338,24 +343,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     setFormData({ ...formData, fullName: e.target.value });
                     if (formErrors.fullName) setFormErrors({ ...formErrors, fullName: '' });
                   }}
-                  className={`w-full px-3.5 py-2.5 text-sm rounded-xl border bg-white focus:outline-none transition-colors ${
+                  className={`w-full px-3.5 py-2.5 text-sm text-[#592B40] placeholder:text-[#7A4E63]/70 rounded-xl border bg-[#FFFDFB] focus:outline-none transition-colors ${
                     formErrors.fullName
-                      ? 'border-red-400 focus:border-red-500 bg-red-50/20'
-                      : 'border-[#E8BFCB] focus:border-[#B9788B]'
+                      ? 'border-[#A6203F] bg-[#FDF0F3]'
+                      : 'border-[#DEC0CA]/60 focus:border-[#A84B68]'
                   }`}
                 />
                 {formErrors.fullName && (
-                  <p className="text-[11px] text-red-600 mt-1 font-medium">{formErrors.fullName}</p>
+                  <p className="text-[11px] text-[#A6203F] mt-1 font-medium">{formErrors.fullName}</p>
                 )}
               </div>
 
               {/* Phone (WhatsApp) */}
               <div>
-                <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
-                  Número de WhatsApp <span className="text-[#B9788B]">*</span>
+                <label className="block text-xs font-semibold text-[#592B40] mb-1.5">
+                  Número de WhatsApp <span className="text-[#A84B68]">*</span>
                 </label>
                 <div className="relative flex items-center">
-                  <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-sm text-[#382A30]/55 font-medium select-none">
+                  <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-sm text-[#7A4E63] font-medium select-none">
                     +57
                   </span>
                   <input
@@ -366,37 +371,37 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       setFormData({ ...formData, phone: e.target.value });
                       if (formErrors.phone) setFormErrors({ ...formErrors, phone: '' });
                     }}
-                    className={`w-full pl-12 pr-3.5 py-2.5 text-sm rounded-xl border bg-white focus:outline-none transition-colors ${
+                    className={`w-full pl-12 pr-3.5 py-2.5 text-sm text-[#592B40] placeholder:text-[#7A4E63]/70 rounded-xl border bg-[#FFFDFB] focus:outline-none transition-colors ${
                       formErrors.phone
-                        ? 'border-red-400 focus:border-red-500 bg-red-50/20'
-                        : 'border-[#E8BFCB] focus:border-[#B9788B]'
+                        ? 'border-[#A6203F] bg-[#FDF0F3]'
+                        : 'border-[#DEC0CA]/60 focus:border-[#A84B68]'
                     }`}
                   />
                 </div>
                 {formErrors.phone && (
-                  <p className="text-[11px] text-red-600 mt-1 font-medium">{formErrors.phone}</p>
+                  <p className="text-[11px] text-[#A6203F] mt-1 font-medium">{formErrors.phone}</p>
                 )}
               </div>
 
               {/* Direct City Selection: Barranquilla or Soledad */}
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <label className="block text-xs font-semibold text-[#382A30]">
-                    Elige tu ciudad <span className="text-[#B9788B]">*</span>
+                  <label className="block text-xs font-semibold text-[#592B40]">
+                    Elige tu ciudad <span className="text-[#A84B68]">*</span>
                   </label>
-                  <span className="text-[10.5px] text-[#B9788B] font-medium bg-[#F7E5E9]/70 px-2 py-0.5 rounded-full">
+                  <span className="text-[10.5px] text-[#A84B68] font-medium bg-[#F7ECEF] px-2 py-0.5 rounded-full">
                     Toca una opción
                   </span>
                 </div>
                 <div
                   role="radiogroup"
                   aria-label="Ciudad de entrega"
-                  className="relative p-1 rounded-2xl bg-[#F7E5E9]/70 border border-[#E8BFCB]/80 grid grid-cols-2 isolate overflow-hidden shadow-inner shadow-[#B9788B]/5"
+                  className="relative p-1 rounded-2xl bg-[#F7ECEF] border border-[#DEC0CA]/55 grid grid-cols-2 isolate overflow-hidden"
                 >
                   {/* Gliding GPU-accelerated active capsule */}
                   <span
                     aria-hidden="true"
-                    className={`pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-xl bg-[#B9788B] bg-gradient-to-b from-[#C48497] to-[#B9788B] shadow-[0_3px_10px_-2px_rgba(185,120,139,0.4)] ring-1 ring-white/25 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
+                    className={`pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-xl bg-gradient-to-r from-[#BC6480] via-[#A84B68] to-[#913D58] shadow-sm ring-1 ring-white/25 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
                       formData.city === 'Soledad' ? 'translate-x-full' : 'translate-x-0'
                     }`}
                   />
@@ -413,23 +418,23 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         className={`relative z-10 py-2.5 px-2.5 rounded-xl cursor-pointer flex items-center justify-center text-center select-none font-semibold transition-colors duration-300 ${
                           isSelected
                             ? 'text-white'
-                            : 'text-[#382A30]/70 hover:text-[#382A30]'
+                            : 'text-[#7A4E63] hover:text-[#592B40]'
                         }`}
                       >
                         <span className="inline-flex items-center justify-center gap-1.5">
                           <MapPin
-                            className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 transition-all duration-300 ease-out will-change-transform ${
+                            className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 transition-colors duration-300 ${
                               isSelected
-                                ? 'text-white -translate-y-[0.5px]'
-                                : 'text-[#B9788B]/75 translate-y-0'
+                                ? 'text-white'
+                                : 'text-[#A84B68]/80'
                             }`}
                           />
-                          <span className="text-[13px] sm:text-sm whitespace-nowrap tracking-wide">
+                          <span className="text-[13px] sm:text-sm whitespace-nowrap tracking-wide leading-none">
                             {item.city}
                           </span>
                           <span
                             aria-hidden="true"
-                            className={`w-2.5 inline-flex items-center justify-center text-[10px] text-[#F7E5E9] font-serif leading-none transition-all duration-300 ease-out will-change-transform ${
+                            className={`w-2.5 inline-flex items-center justify-center text-[10px] text-[#F7ECEF] font-serif leading-none transition-all duration-300 ease-out will-change-transform ${
                               isSelected
                                 ? 'opacity-100 scale-100 rotate-0'
                                 : 'opacity-0 scale-50 -rotate-45'
@@ -443,15 +448,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   })}
                 </div>
                 {formErrors.city && (
-                  <p className="text-[11px] text-red-600 mt-1 font-medium">{formErrors.city}</p>
+                  <p className="text-[11px] text-[#A6203F] mt-1 font-medium">{formErrors.city}</p>
                 )}
               </div>
 
               {/* Address and Neighborhood */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
-                    Dirección de entrega <span className="text-[#B9788B]">*</span>
+                  <label className="block text-xs font-semibold text-[#592B40] mb-1.5">
+                    Dirección de entrega <span className="text-[#A84B68]">*</span>
                   </label>
                   <input
                     type="text"
@@ -461,20 +466,20 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       setFormData({ ...formData, address: e.target.value });
                       if (formErrors.address) setFormErrors({ ...formErrors, address: '' });
                     }}
-                    className={`w-full px-3.5 py-2.5 text-sm rounded-xl border bg-white focus:outline-none ${
+                    className={`w-full px-3.5 py-2.5 text-sm text-[#592B40] placeholder:text-[#7A4E63]/70 rounded-xl border bg-[#FFFDFB] focus:outline-none ${
                       formErrors.address
-                        ? 'border-red-400 focus:border-red-500 bg-red-50/20'
-                        : 'border-[#E8BFCB] focus:border-[#B9788B]'
+                        ? 'border-[#A6203F] bg-[#FDF0F3]'
+                        : 'border-[#DEC0CA]/60 focus:border-[#A84B68]'
                     }`}
                   />
                   {formErrors.address && (
-                    <p className="text-[11px] text-red-600 mt-1 font-medium">{formErrors.address}</p>
+                    <p className="text-[11px] text-[#A6203F] mt-1 font-medium">{formErrors.address}</p>
                   )}
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
-                    Barrio <span className="text-[#B9788B]">*</span>
+                  <label className="block text-xs font-semibold text-[#592B40] mb-1.5">
+                    Barrio <span className="text-[#A84B68]">*</span>
                   </label>
                   <input
                     type="text"
@@ -485,10 +490,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       setFormData({ ...formData, neighborhood: e.target.value });
                       if (formErrors.neighborhood) setFormErrors({ ...formErrors, neighborhood: '' });
                     }}
-                    className={`w-full px-3.5 py-2.5 text-sm rounded-xl border bg-white focus:outline-none ${
+                    className={`w-full px-3.5 py-2.5 text-sm text-[#592B40] placeholder:text-[#7A4E63]/70 rounded-xl border bg-[#FFFDFB] focus:outline-none ${
                       formErrors.neighborhood
-                        ? 'border-red-400 focus:border-red-500 bg-red-50/20'
-                        : 'border-[#E8BFCB] focus:border-[#B9788B]'
+                        ? 'border-[#A6203F] bg-[#FDF0F3]'
+                        : 'border-[#DEC0CA]/60 focus:border-[#A84B68]'
                     }`}
                   />
                   <datalist id="barrio-suggestions">
@@ -497,42 +502,42 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     ))}
                   </datalist>
                   {formErrors.neighborhood && (
-                    <p className="text-[11px] text-red-600 mt-1 font-medium">{formErrors.neighborhood}</p>
+                    <p className="text-[11px] text-[#A6203F] mt-1 font-medium">{formErrors.neighborhood}</p>
                   )}
                 </div>
               </div>
 
               {/* Observaciones */}
               <div>
-                <label className="block text-xs font-semibold text-[#382A30] mb-1.5">
-                  Punto de referencia <span className="text-[#382A30]/50 font-normal">(Opcional)</span>
+                <label className="block text-xs font-semibold text-[#592B40] mb-1.5">
+                  Punto de referencia <span className="text-[#7A4E63] font-normal">(Opcional)</span>
                 </label>
                 <textarea
                   rows={2}
                   placeholder="Ej: Portería 24h, casa rejas blancas, diagonal al parque..."
                   value={formData.notes || ''}
                   onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#E8BFCB] bg-white focus:border-[#B9788B] focus:outline-none text-[#382A30] resize-none"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#DEC0CA]/60 bg-[#FFFDFB] focus:border-[#A84B68] focus:outline-none text-[#592B40] placeholder:text-[#7A4E63]/70 resize-none"
                 />
               </div>
 
             </div>
 
             {/* Order Summary Inset */}
-            <div className="p-4 rounded-2xl bg-[#F7E5E9]/50 border border-[#E8BFCB]/40 space-y-2.5 text-xs">
-              <div className="space-y-1.5 pb-2 border-b border-[#E8BFCB]/40 max-h-36 overflow-y-auto pr-1">
+            <div className="p-4 rounded-2xl bg-[#FBF5F7] border border-[#DEC0CA]/50 space-y-2.5 text-xs">
+              <div className="space-y-1.5 pb-2 border-b border-[#DEC0CA]/40 max-h-36 overflow-y-auto pr-1">
                 {items.map((item) => {
                   const key = getCartItemKey(item.product.id, item.selectedShade?.id);
                   return (
                     <div
                       key={key}
-                      className="flex items-center justify-between gap-2 text-[#382A30]/90"
+                      className="flex items-center justify-between gap-2 text-[#592B40]"
                     >
                       <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                         <span className="font-semibold shrink-0">{item.quantity}x</span>
                         <span className="truncate">{item.product.name}</span>
                         {item.selectedShade && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/90 border border-[#E8BFCB]/60 text-[10px] font-medium shrink-0">
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#FFFDFB] border border-[#DEC0CA]/55 text-[10px] font-medium shrink-0">
                             <SwatchCircle
                               colorHex={item.selectedShade.colorHex}
                               finish={item.selectedShade.finish}
@@ -553,38 +558,38 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 })}
               </div>
 
-              <div className="flex justify-between text-[#382A30]/80">
+              <div className="flex justify-between text-[#7A4E63]">
                 <span>{items.reduce((s, it) => s + it.quantity, 0)} productos en tu orden</span>
-                <span className="font-semibold tabular-nums">{formatCOP(subtotal)}</span>
+                <span className="font-semibold text-[#592B40] tabular-nums">{formatCOP(subtotal)}</span>
               </div>
-              <div className="flex justify-between text-[#382A30]/80">
+              <div className="flex justify-between text-[#7A4E63]">
                 <span>Domicilio en {formData.city}, Atlántico</span>
                 <span className="tabular-nums">
                   {shippingCost === 0 ? (
-                    <strong className="text-emerald-800">¡GRATIS!</strong>
+                    <strong className="text-[#215B44] bg-[#E8F3EC] px-2 py-0.5 rounded-full">¡GRATIS!</strong>
                   ) : (
-                    formatCOP(shippingCost)
+                    <span className="text-[#592B40] font-medium">{formatCOP(shippingCost)}</span>
                   )}
                 </span>
               </div>
-              <div className="pt-2 border-t border-[#E8BFCB]/50 flex justify-between text-base font-bold text-[#382A30]">
+              <div className="pt-2 border-t border-[#DEC0CA]/45 flex justify-between text-base font-bold text-[#592B40]">
                 <span>Total Estimado</span>
-                <span className="text-[#382A30] tabular-nums">{formatCOP(estimatedTotal)}</span>
+                <span className="text-[#A84B68] tabular-nums">{formatCOP(estimatedTotal)}</span>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 text-xs text-[#382A30]/70">
-              <ShieldCheck className="w-4 h-4 text-[#B9788B] shrink-0" />
+            <div className="flex items-center gap-2 text-xs text-[#7A4E63]">
+              <ShieldCheck className="w-4 h-4 text-[#A84B68] shrink-0" />
               <span>La disponibilidad y el precio final serán confirmados por Dulzara con el catálogo oficial.</span>
             </div>
 
           </div>
 
           {/* Footer with Whatsapp Button inside form */}
-          <div className="p-5 border-t border-[#F7E5E9] bg-[#FFFDF9] space-y-2 shrink-0">
+          <div className="p-5 border-t border-[#DEC0CA]/40 bg-[#FBF5F7] space-y-2 shrink-0">
             {validationAlert && (
-              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2 animate-in fade-in">
-                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              <div className="p-2.5 rounded-xl bg-[#FDF0F3] border border-[#A6203F]/30 text-[#A6203F] text-xs flex items-center gap-2 animate-in fade-in">
+                <AlertCircle className="w-4 h-4 text-[#A6203F] shrink-0" />
                 <span className="font-medium">{validationAlert}</span>
               </div>
             )}
@@ -592,22 +597,22 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full py-4 px-6 bg-[#25D366] hover:bg-[#20ba5a] text-white font-semibold text-sm sm:text-base rounded-full transition-all shadow-md hover:shadow-lg flex items-center justify-center gap-2.5 active:scale-98 disabled:opacity-60 cursor-pointer"
+              className="btn-dulzara-whatsapp w-full py-4 px-6 font-semibold text-sm sm:text-base rounded-full shadow-md hover:shadow-lg flex items-center justify-center gap-2.5 active:scale-98 disabled:opacity-60 cursor-pointer"
             >
               {isSubmitting ? (
                 <>
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>PROCESANDO TU PEDIDO...</span>
+                  <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                  <span className="leading-none">PROCESANDO TU PEDIDO...</span>
                 </>
               ) : (
                 <>
-                  <MessageCircle className="w-5 h-5 fill-white text-[#25D366]" />
-                  <span>FINALIZAR PEDIDO POR WHATSAPP</span>
+                  <MessageCircle className="w-5 h-5 fill-white text-[#215B44] shrink-0" />
+                  <span className="leading-none">FINALIZAR PEDIDO POR WHATSAPP</span>
                 </>
               )}
             </button>
 
-            <p className="text-[11px] text-center text-[#382A30]/60">
+            <p className="text-[11px] text-center text-[#7A4E63]">
               Al presionar este botón se abrirá WhatsApp con tu resumen estimado para confirmar disponibilidad, precio y entrega con Dulzara (+{settings.whatsappNumber}).
             </p>
           </div>

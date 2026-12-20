@@ -40,25 +40,25 @@ export const SwatchCircle: React.FC<SwatchCircleProps> = React.memo(({
 
   const finishClasses =
     finish === 'glossy'
-      ? `shadow-inner ring-1 ring-inset ring-black/15 ${glossyHighlightClasses}`
+      ? `shadow-inner ring-1 ring-inset ring-[#592B40]/15 ${glossyHighlightClasses}`
       : finish === 'shimmer'
-      ? 'shadow-inner ring-1 ring-inset ring-white/50 bg-gradient-to-tr from-black/10 via-white/35 to-white/75'
-      : 'shadow-[inset_0_1px_2px_rgba(0,0,0,0.14)] ring-1 ring-inset ring-black/12'; // matte
+      ? 'shadow-inner ring-1 ring-inset ring-white/50 bg-gradient-to-tr from-[#592B40]/10 via-white/35 to-white/75'
+      : 'shadow-[inset_0_1px_2px_rgba(89,43,64,0.14)] ring-1 ring-inset ring-[#592B40]/12'; // matte
 
   const interactiveClasses = onClick
     ? 'cursor-pointer transition-transform duration-150 hover:scale-110 active:scale-95 focus:outline-none'
     : 'pointer-events-none';
 
   const selectedRingClasses = isSelected
-    ? 'ring-2 ring-[#B9788B] ring-offset-1 ring-offset-white scale-110 shadow-2xs'
-    : 'hover:ring-1 hover:ring-[#B9788B]/70 hover:ring-offset-1 hover:ring-offset-white';
+    ? 'ring-2 ring-[#A84B68] ring-offset-1 ring-offset-[#FFFDFB] scale-110 shadow-2xs'
+    : 'hover:ring-1 hover:ring-[#A84B68]/70 hover:ring-offset-1 hover:ring-offset-[#FFFDFB]';
 
   const content = (
     <>
       {/* Base solid color layer */}
       <span
         className="absolute inset-0 rounded-full"
-        style={{ backgroundColor: colorHex || '#E8BFCB' }}
+        style={{ backgroundColor: colorHex || '#E6C1CC' }}
       />
 
       {/* Finish texture overlay */}
@@ -84,7 +84,7 @@ export const SwatchCircle: React.FC<SwatchCircleProps> = React.memo(({
           aria-hidden="true"
           className="absolute inset-0 flex items-center justify-center pointer-events-none"
         >
-          <span className="w-full h-[1.5px] bg-[#382A30]/80 -rotate-45 block shadow-[0_0_1px_#fff]" />
+          <span className="w-full h-[1.5px] bg-[#A6203F]/85 -rotate-45 block shadow-[0_0_1px_#FFFDFB]" />
         </span>
       )}
     </>

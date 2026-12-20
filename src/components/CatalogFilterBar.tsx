@@ -71,9 +71,28 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
         setIsDesktopPanelOpen(false);
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isDesktopPanelOpen) setIsDesktopPanelOpen(false);
+        if (isMobileDrawerOpen) setIsMobileDrawerOpen(false);
+      }
+    };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isDesktopPanelOpen, isMobileDrawerOpen]);
+
+  useEffect(() => {
+    if (!isMobileDrawerOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isMobileDrawerOpen]);
 
   const selectedBrand = useMemo(
     () => (selectedBrandId ? brands.find((b) => b.id === selectedBrandId) || null : null),
@@ -134,7 +153,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
   return (
     <div className="space-y-2.5">
       {/* Desktop & Tablet Landscape Toolbar: Filtrar + Brand on Left, Sort Selector on Right */}
-      <div className="hidden md:flex items-center justify-between gap-4 pb-3 border-b border-[#E8BFCB]/45">
+      <div className="hidden md:flex items-center justify-between gap-4 pb-3 border-b border-[#DEC0CA]/45">
         <div className="flex flex-wrap items-center gap-2">
           {/* Unified Desktop Filter Panel Trigger */}
           <div className="relative" ref={desktopPanelRef}>
@@ -142,32 +161,32 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
               type="button"
               onClick={() => setIsDesktopPanelOpen((v) => !v)}
               aria-expanded={isDesktopPanelOpen}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
                 desktopPanelFilterCount > 0 || isDesktopPanelOpen
-                  ? 'bg-[#FDF4F6] border-[#B9788B]/85 text-[#382A30]'
-                  : 'bg-white border-[#E8BFCB]/70 text-[#382A30] hover:border-[#B9788B]/75'
+                  ? 'bg-[#F7ECEF] border-[#A84B68] text-[#592B40]'
+                  : 'bg-[#FFFDFB] border-[#DEC0CA]/60 text-[#592B40] hover:bg-[#F7ECEF] hover:border-[#A84B68]'
               }`}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-[#9A5A6D]" />
-              <span>Filtrar</span>
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#A84B68] shrink-0" />
+              <span className="leading-none">Filtrar</span>
               {desktopPanelFilterCount > 0 && (
-                <span className="w-4 h-4 rounded-full bg-[#382A30] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                <span className="w-4 h-4 rounded-full bg-[#A84B68] text-white text-[10px] font-bold leading-none flex items-center justify-center tabular-nums">
                   {desktopPanelFilterCount}
                 </span>
               )}
               <ChevronDown
-                className={`w-3.5 h-3.5 text-[#9A5A6D] transition-transform duration-200 ${
+                className={`w-3.5 h-3.5 text-[#A84B68] shrink-0 transition-transform duration-200 ${
                   isDesktopPanelOpen ? 'rotate-180' : ''
                 }`}
               />
             </button>
 
             {isDesktopPanelOpen && (
-              <div className="absolute left-0 top-full mt-2 w-80 rounded-2xl bg-[#FFFDF9] border border-[#E8BFCB] shadow-xl p-4 z-30 space-y-4">
+              <div className="absolute left-0 top-full mt-2 w-80 rounded-2xl bg-[#FFFDFB] border border-[#DEC0CA]/60 shadow-xl p-4 z-30 space-y-4 animate-in fade-in slide-in-from-top-1 duration-150">
                 {/* 1. Discounts Option */}
                 {onToggleDiscounts && (
-                  <div className="pb-3.5 border-b border-[#F4E3E8]">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8B747E] mb-2">
+                  <div className="pb-3.5 border-b border-[#DEC0CA]/35">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#7A4E63] mb-2">
                       Promociones
                     </p>
                     <button
@@ -177,19 +196,19 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                       aria-checked={isDiscountsActive}
                       className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
                         isDiscountsActive
-                          ? 'bg-[#FDF4F6] border-[#B9788B] text-[#382A30]'
-                          : 'bg-white border-[#E8BFCB]/75 text-[#5C4952] hover:border-[#B9788B]/70'
+                          ? 'bg-[#F7ECEF] border-[#A84B68] text-[#592B40]'
+                          : 'bg-[#FFFDFB] border-[#DEC0CA]/55 text-[#7A4E63] hover:bg-[#FBF5F7] hover:border-[#A84B68]/70'
                       }`}
                     >
                       <span className="inline-flex items-center gap-2 text-xs font-medium">
-                        <Tag className="w-3.5 h-3.5 text-[#B9788B] shrink-0" />
+                        <Tag className="w-3.5 h-3.5 text-[#A84B68] shrink-0" />
                         <span>Solo productos con descuento</span>
                       </span>
                       <span
                         className={`w-5 h-5 rounded-md flex items-center justify-center border transition-colors shrink-0 ${
                           isDiscountsActive
-                            ? 'bg-[#B9788B] border-[#B9788B] text-white'
-                            : 'bg-white border-[#D9BAC4]'
+                            ? 'bg-[#A84B68] border-[#A84B68] text-white'
+                            : 'bg-[#FFFDFB] border-[#DEC0CA]/70'
                         }`}
                       >
                         {isDiscountsActive && <Check className="w-3.5 h-3.5" strokeWidth={2.5} />}
@@ -199,9 +218,9 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                 )}
 
                 {/* 2. Price Range */}
-                <div className="pb-3.5 border-b border-[#F4E3E8]">
+                <div className="pb-3.5 border-b border-[#DEC0CA]/35">
                   <div className="flex items-center justify-between mb-2">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8B747E]">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#7A4E63]">
                       Rango de precio (COP)
                     </p>
                     {hasPriceFilter && (
@@ -211,7 +230,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                           onChangeMinPrice('');
                           onChangeMaxPrice('');
                         }}
-                        className="text-[11px] font-medium text-[#B9788B] hover:underline cursor-pointer"
+                        className="text-[11px] font-semibold text-[#A84B68] hover:text-[#8F3B56] hover:underline cursor-pointer"
                       >
                         Limpiar
                       </button>
@@ -220,7 +239,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
 
                   <div className="grid grid-cols-2 gap-2 mb-2.5">
                     <div>
-                      <label className="block text-[10px] text-[#8B747E] mb-1">Mínimo</label>
+                      <label className="block text-[10px] text-[#7A4E63] mb-1">Mínimo</label>
                       <input
                         type="number"
                         min={0}
@@ -228,11 +247,11 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                         value={minPrice}
                         onChange={(e) => onChangeMinPrice(e.target.value)}
                         placeholder="0"
-                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[#E8BFCB] bg-white text-[#382A30] focus:outline-none focus:border-[#B9788B]"
+                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[#DEC0CA]/60 bg-[#FFFDFB] text-[#592B40] placeholder:text-[#7A4E63]/70 focus:outline-none focus:border-[#A84B68]"
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] text-[#8B747E] mb-1">Máximo</label>
+                      <label className="block text-[10px] text-[#7A4E63] mb-1">Máximo</label>
                       <input
                         type="number"
                         min={0}
@@ -240,7 +259,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                         value={maxPrice}
                         onChange={(e) => onChangeMaxPrice(e.target.value)}
                         placeholder="Sin límite"
-                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[#E8BFCB] bg-white text-[#382A30] focus:outline-none focus:border-[#B9788B]"
+                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[#DEC0CA]/60 bg-[#FFFDFB] text-[#592B40] placeholder:text-[#7A4E63]/70 focus:outline-none focus:border-[#A84B68]"
                       />
                     </div>
                   </div>
@@ -255,8 +274,8 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                           onClick={() => applyPricePreset(preset.min, preset.max)}
                           className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
                             active
-                              ? 'bg-[#382A30] border-[#382A30] text-white'
-                              : 'bg-white border-[#F0D9E0] text-[#6B5860] hover:border-[#B9788B]'
+                              ? 'bg-[#A84B68] border-[#A84B68] text-white'
+                              : 'bg-[#FFFDFB] border-[#DEC0CA]/55 text-[#7A4E63] hover:bg-[#F7ECEF] hover:border-[#A84B68] hover:text-[#592B40]'
                           }`}
                         >
                           {preset.label}
@@ -268,7 +287,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
 
                 {/* 3. Synchronized Price Sort */}
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8B747E] mb-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#7A4E63] mb-2">
                     Ordenar por precio
                   </p>
                   <div className="grid grid-cols-2 gap-1.5">
@@ -277,8 +296,8 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                       onClick={() => handleTogglePriceSort('price_asc')}
                       className={`px-2.5 py-2 rounded-xl text-[11px] font-medium border transition-colors cursor-pointer text-center ${
                         sortBy === 'price_asc'
-                          ? 'bg-[#382A30] border-[#382A30] text-white'
-                          : 'bg-white border-[#E8BFCB]/75 text-[#5C4952] hover:border-[#B9788B]'
+                          ? 'bg-[#A84B68] border-[#A84B68] text-white'
+                          : 'bg-[#FFFDFB] border-[#DEC0CA]/55 text-[#7A4E63] hover:bg-[#F7ECEF] hover:border-[#A84B68] hover:text-[#592B40]'
                       }`}
                     >
                       Menor a mayor
@@ -288,8 +307,8 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                       onClick={() => handleTogglePriceSort('price_desc')}
                       className={`px-2.5 py-2 rounded-xl text-[11px] font-medium border transition-colors cursor-pointer text-center ${
                         sortBy === 'price_desc'
-                          ? 'bg-[#382A30] border-[#382A30] text-white'
-                          : 'bg-white border-[#E8BFCB]/75 text-[#5C4952] hover:border-[#B9788B]'
+                          ? 'bg-[#A84B68] border-[#A84B68] text-white'
+                          : 'bg-[#FFFDFB] border-[#DEC0CA]/55 text-[#7A4E63] hover:bg-[#F7ECEF] hover:border-[#A84B68] hover:text-[#592B40]'
                       }`}
                     >
                       Mayor a menor
@@ -307,10 +326,10 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                 aria-label="Filtrar por marca"
                 value={selectedBrandId || ''}
                 onChange={(e) => onSelectBrand(e.target.value || null)}
-                className={`appearance-none pl-3.5 pr-8 py-2 rounded-full text-xs font-medium border transition-colors cursor-pointer focus:outline-none focus:border-[#B9788B] ${
+                className={`appearance-none pl-3.5 pr-8 py-2 rounded-full text-xs font-medium border transition-colors cursor-pointer focus:outline-none focus:border-[#A84B68] ${
                   selectedBrandId
-                    ? 'bg-[#FDF4F6] border-[#B9788B]/80 text-[#382A30]'
-                    : 'bg-white border-[#E8BFCB]/65 text-[#5C4952] hover:border-[#B9788B]/70'
+                    ? 'bg-[#F7ECEF] border-[#A84B68] text-[#592B40]'
+                    : 'bg-[#FFFDFB] border-[#DEC0CA]/60 text-[#592B40] hover:bg-[#F7ECEF] hover:border-[#A84B68]'
                 }`}
               >
                 <option value="">Todas las marcas</option>
@@ -320,19 +339,19 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                   </option>
                 ))}
               </select>
-              <ChevronDown className="w-3.5 h-3.5 text-[#9A5A6D] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <ChevronDown className="w-3.5 h-3.5 text-[#A84B68] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             </div>
           )}
         </div>
 
-        {/* Right: Synchronized Sort Selector (Recomendados, Precio asc/desc, Descuentos) */}
+        {/* Right: Synchronized Sort Selector */}
         <div className="relative shrink-0">
-          <ArrowUpDown className="w-3.5 h-3.5 text-[#9A5A6D] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <ArrowUpDown className="w-3.5 h-3.5 text-[#A84B68] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <select
             aria-label="Ordenar productos"
             value={sortBy}
             onChange={(e) => onChangeSortBy(e.target.value as CatalogSortOption)}
-            className="appearance-none pl-8 pr-8 py-2 rounded-full text-xs font-medium bg-white border border-[#E8BFCB]/65 text-[#382A30] hover:border-[#B9788B]/70 focus:outline-none focus:border-[#B9788B] cursor-pointer"
+            className="appearance-none pl-8 pr-8 py-2 rounded-full text-xs font-medium bg-[#FFFDFB] border border-[#DEC0CA]/60 text-[#592B40] hover:bg-[#F7ECEF] hover:border-[#A84B68] focus:outline-none focus:border-[#A84B68] cursor-pointer"
           >
             {SORT_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -340,37 +359,37 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
               </option>
             ))}
           </select>
-          <ChevronDown className="w-3.5 h-3.5 text-[#9A5A6D] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <ChevronDown className="w-3.5 h-3.5 text-[#A84B68] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         </div>
       </div>
 
-      {/* Mobile Compact 1-Row Controls: Clean Filtrar on Left, Synchronized Sort on Right */}
-      <div className="flex md:hidden items-center justify-between gap-2.5 pb-2.5 border-b border-[#E8BFCB]/45">
+      {/* Mobile Compact 1-Row Controls */}
+      <div className="flex md:hidden items-center justify-between gap-2.5 pb-2.5 border-b border-[#DEC0CA]/45">
         <button
           type="button"
           onClick={() => setIsMobileDrawerOpen(true)}
           className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-full text-xs font-semibold border transition-colors cursor-pointer shrink-0 ${
             mobileDrawerFilterCount > 0
-              ? 'bg-[#FDF4F6] border-[#B9788B] text-[#382A30]'
-              : 'bg-white border-[#E8BFCB]/80 text-[#382A30]'
+              ? 'bg-[#F7ECEF] border-[#A84B68] text-[#592B40]'
+              : 'bg-[#FFFDFB] border-[#DEC0CA]/60 text-[#592B40]'
           }`}
         >
-          <SlidersHorizontal className="w-3.5 h-3.5 text-[#9A5A6D]" />
-          <span>Filtrar</span>
+          <SlidersHorizontal className="w-3.5 h-3.5 text-[#A84B68] shrink-0" />
+          <span className="leading-none">Filtrar</span>
           {mobileDrawerFilterCount > 0 && (
-            <span className="w-4 h-4 rounded-full bg-[#382A30] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+            <span className="w-4 h-4 rounded-full bg-[#A84B68] text-white text-[10px] font-bold leading-none flex items-center justify-center tabular-nums">
               {mobileDrawerFilterCount}
             </span>
           )}
         </button>
 
         <div className="relative flex-1 max-w-[205px]">
-          <ArrowUpDown className="w-3.5 h-3.5 text-[#9A5A6D] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <ArrowUpDown className="w-3.5 h-3.5 text-[#A84B68] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <select
             aria-label="Ordenar productos"
             value={sortBy}
             onChange={(e) => onChangeSortBy(e.target.value as CatalogSortOption)}
-            className="w-full appearance-none pl-8 pr-7 py-2 min-h-[38px] rounded-full text-xs font-medium bg-white border border-[#E8BFCB]/80 text-[#382A30] focus:outline-none focus:border-[#B9788B] cursor-pointer truncate"
+            className="w-full appearance-none pl-8 pr-7 py-2 min-h-[38px] rounded-full text-xs font-medium bg-[#FFFDFB] border border-[#DEC0CA]/60 text-[#592B40] focus:outline-none focus:border-[#A84B68] cursor-pointer truncate"
           >
             {SORT_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -378,41 +397,41 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
               </option>
             ))}
           </select>
-          <ChevronDown className="w-3.5 h-3.5 text-[#9A5A6D] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <ChevronDown className="w-3.5 h-3.5 text-[#A84B68] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         </div>
       </div>
 
-      {/* Active Filter Chips (shown only when a filter is active) */}
+      {/* Active Filter Chips */}
       {activeChipCount > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 text-xs pt-0.5">
           {isDiscountsActive && onToggleDiscounts && (
             <button
               type="button"
               onClick={onToggleDiscounts}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FDF4F6] border border-[#B9788B]/60 text-[#8E4C60] font-medium hover:bg-[#F7E5E9] cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#F7ECEF] border border-[#A84B68]/55 text-[#A84B68] font-semibold hover:bg-[#E6C1CC]/35 cursor-pointer"
             >
-              <span>Solo descuentos</span>
-              <X className="w-3 h-3 text-[#9A5A6D]" />
+              <span className="leading-none">Solo descuentos</span>
+              <X className="w-3 h-3 text-[#A84B68] shrink-0" />
             </button>
           )}
           {activeSubcategoryLabel && onClearSubcategory && (
             <button
               type="button"
               onClick={onClearSubcategory}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FDF4F6] border border-[#E8BFCB]/80 text-[#382A30] font-medium hover:bg-[#F7E5E9] cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#F7ECEF] border border-[#DEC0CA]/65 text-[#592B40] font-medium hover:border-[#A84B68] cursor-pointer"
             >
-              <span>{activeSubcategoryLabel}</span>
-              <X className="w-3 h-3 text-[#9A5A6D]" />
+              <span className="leading-none">{activeSubcategoryLabel}</span>
+              <X className="w-3 h-3 text-[#A84B68] shrink-0" />
             </button>
           )}
           {!hideBrandFilter && selectedBrand && (
             <button
               type="button"
               onClick={() => onSelectBrand(null)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FDF4F6] border border-[#E8BFCB]/80 text-[#382A30] font-medium hover:bg-[#F7E5E9] cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#F7ECEF] border border-[#DEC0CA]/65 text-[#592B40] font-medium hover:border-[#A84B68] cursor-pointer"
             >
-              <span>Marca: {selectedBrand.name}</span>
-              <X className="w-3 h-3 text-[#9A5A6D]" />
+              <span className="leading-none">Marca: {selectedBrand.name}</span>
+              <X className="w-3 h-3 text-[#A84B68] shrink-0" />
             </button>
           )}
           {hasPriceFilter && (
@@ -422,37 +441,42 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                 onChangeMinPrice('');
                 onChangeMaxPrice('');
               }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FDF4F6] border border-[#E8BFCB]/80 text-[#382A30] font-medium hover:bg-[#F7E5E9] cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#F7ECEF] border border-[#DEC0CA]/65 text-[#592B40] font-medium hover:border-[#A84B68] cursor-pointer"
             >
-              <span>{priceChipLabel}</span>
-              <X className="w-3 h-3 text-[#9A5A6D]" />
+              <span className="leading-none">{priceChipLabel}</span>
+              <X className="w-3 h-3 text-[#A84B68] shrink-0" />
             </button>
           )}
 
           <button
             type="button"
             onClick={onResetAllFilters}
-            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#9A5A6D] hover:text-[#382A30] cursor-pointer"
+            className="inline-flex items-center justify-center gap-1 px-2 py-1 text-xs font-semibold text-[#A84B68] hover:text-[#8F3B56] cursor-pointer"
           >
-            <RotateCcw className="w-3 h-3" />
-            Limpiar
+            <RotateCcw className="w-3 h-3 shrink-0" />
+            <span className="leading-none">Limpiar</span>
           </button>
         </div>
       )}
 
-      {/* Mobile Filter Drawer: Brand, Discounts Toggle, Price Range, and Synchronized Price Sort */}
+      {/* Mobile Filter Drawer */}
       {isMobileDrawerOpen && (
-        <div className="fixed inset-0 z-50 md:hidden flex justify-end bg-[#382A30]/45 backdrop-blur-xs">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Filtrar catálogo"
+          className="fixed inset-0 z-50 md:hidden flex justify-end bg-[#592B40]/40 backdrop-blur-xs animate-in fade-in duration-200"
+        >
           <div
             className="fixed inset-0"
             onClick={() => setIsMobileDrawerOpen(false)}
             aria-hidden="true"
           />
-          <div className="relative z-10 w-full max-w-sm bg-[#FFFDF9] h-full flex flex-col shadow-2xl border-l border-[#F0D9E0]">
-            <div className="px-5 py-4 border-b border-[#F4E3E8] flex items-center justify-between">
+          <div className="relative z-10 w-full max-w-sm bg-[#FFFDFB] h-full flex flex-col shadow-2xl border-l border-[#DEC0CA]/55 animate-in slide-in-from-right duration-300">
+            <div className="px-5 py-4 border-b border-[#DEC0CA]/40 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <SlidersHorizontal className="w-4 h-4 text-[#B9788B]" />
-                <h3 className="font-serif-brand text-lg font-semibold text-[#382A30]">
+                <SlidersHorizontal className="w-4 h-4 text-[#A84B68]" />
+                <h3 className="font-serif-brand text-lg font-semibold text-[#592B40]">
                   Filtrar catálogo
                 </h3>
               </div>
@@ -460,7 +484,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                 type="button"
                 onClick={() => setIsMobileDrawerOpen(false)}
                 aria-label="Cerrar filtros"
-                className="p-2 rounded-full text-[#8B747E] hover:bg-[#F7E5E9]/70 cursor-pointer"
+                className="p-2 rounded-full text-[#7A4E63] hover:text-[#592B40] hover:bg-[#F7ECEF] cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -470,7 +494,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
               {/* Discounts Option */}
               {onToggleDiscounts && (
                 <div>
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[#8B747E] mb-2.5">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[#7A4E63] mb-2.5">
                     Promociones
                   </p>
                   <button
@@ -480,19 +504,19 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                     aria-checked={isDiscountsActive}
                     className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl border text-left transition-colors cursor-pointer ${
                       isDiscountsActive
-                        ? 'bg-[#FDF4F6] border-[#B9788B] text-[#382A30]'
-                        : 'bg-white border-[#E8BFCB] text-[#5C4952]'
+                        ? 'bg-[#F7ECEF] border-[#A84B68] text-[#592B40]'
+                        : 'bg-[#FFFDFB] border-[#DEC0CA]/60 text-[#7A4E63]'
                     }`}
                   >
                     <span className="inline-flex items-center gap-2 text-xs font-semibold">
-                      <Tag className="w-4 h-4 text-[#B9788B] shrink-0" />
+                      <Tag className="w-4 h-4 text-[#A84B68] shrink-0" />
                       <span>Solo productos con descuento</span>
                     </span>
                     <span
                       className={`w-5 h-5 rounded-md flex items-center justify-center border transition-colors shrink-0 ${
                         isDiscountsActive
-                          ? 'bg-[#B9788B] border-[#B9788B] text-white'
-                          : 'bg-white border-[#D9BAC4]'
+                          ? 'bg-[#A84B68] border-[#A84B68] text-white'
+                          : 'bg-[#FFFDFB] border-[#DEC0CA]/70'
                       }`}
                     >
                       {isDiscountsActive && <Check className="w-3.5 h-3.5" strokeWidth={2.5} />}
@@ -504,13 +528,13 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
               {/* Brand */}
               {!hideBrandFilter && brands.length > 0 && (
                 <div>
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[#8B747E] mb-2.5">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[#7A4E63] mb-2.5">
                     Marca
                   </p>
                   <select
                     value={selectedBrandId || ''}
                     onChange={(e) => onSelectBrand(e.target.value || null)}
-                    className="w-full px-3.5 py-2.5 rounded-xl text-xs font-medium bg-white border border-[#E8BFCB] text-[#382A30] focus:outline-none focus:border-[#B9788B]"
+                    className="w-full px-3.5 py-2.5 rounded-xl text-xs font-medium bg-[#FFFDFB] border border-[#DEC0CA]/60 text-[#592B40] focus:outline-none focus:border-[#A84B68]"
                   >
                     <option value="">Todas las marcas</option>
                     {brands.map((b) => (
@@ -524,12 +548,12 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
 
               {/* Price Range */}
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-[#8B747E] mb-2.5">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#7A4E63] mb-2.5">
                   Rango de precio (COP)
                 </p>
                 <div className="grid grid-cols-2 gap-2.5 mb-3">
                   <div>
-                    <label className="block text-[11px] text-[#8B747E] mb-1">Mínimo</label>
+                    <label className="block text-[11px] text-[#7A4E63] mb-1">Mínimo</label>
                     <input
                       type="number"
                       min={0}
@@ -537,11 +561,11 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                       value={minPrice}
                       onChange={(e) => onChangeMinPrice(e.target.value)}
                       placeholder="0"
-                      className="w-full px-3 py-2.5 text-xs rounded-xl border border-[#E8BFCB] bg-white text-[#382A30] focus:outline-none focus:border-[#B9788B]"
+                      className="w-full px-3 py-2.5 text-xs rounded-xl border border-[#DEC0CA]/60 bg-[#FFFDFB] text-[#592B40] placeholder:text-[#7A4E63]/70 focus:outline-none focus:border-[#A84B68]"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-[#8B747E] mb-1">Máximo</label>
+                    <label className="block text-[11px] text-[#7A4E63] mb-1">Máximo</label>
                     <input
                       type="number"
                       min={0}
@@ -549,7 +573,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                       value={maxPrice}
                       onChange={(e) => onChangeMaxPrice(e.target.value)}
                       placeholder="Sin límite"
-                      className="w-full px-3 py-2.5 text-xs rounded-xl border border-[#E8BFCB] bg-white text-[#382A30] focus:outline-none focus:border-[#B9788B]"
+                      className="w-full px-3 py-2.5 text-xs rounded-xl border border-[#DEC0CA]/60 bg-[#FFFDFB] text-[#592B40] placeholder:text-[#7A4E63]/70 focus:outline-none focus:border-[#A84B68]"
                     />
                   </div>
                 </div>
@@ -563,8 +587,8 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                         onClick={() => applyPricePreset(preset.min, preset.max)}
                         className={`px-3 py-2 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
                           active
-                            ? 'bg-[#382A30] border-[#382A30] text-white'
-                            : 'bg-white border-[#F0D9E0] text-[#5C4952]'
+                            ? 'bg-[#A84B68] border-[#A84B68] text-white'
+                            : 'bg-[#FFFDFB] border-[#DEC0CA]/55 text-[#7A4E63] hover:bg-[#F7ECEF]'
                         }`}
                       >
                         {preset.label}
@@ -576,7 +600,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
 
               {/* Synchronized Price Sort */}
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-[#8B747E] mb-2.5">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#7A4E63] mb-2.5">
                   Ordenar por precio
                 </p>
                 <div className="grid grid-cols-2 gap-2">
@@ -585,8 +609,8 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                     onClick={() => handleTogglePriceSort('price_asc')}
                     className={`px-3 py-2.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer text-center ${
                       sortBy === 'price_asc'
-                        ? 'bg-[#382A30] border-[#382A30] text-white'
-                        : 'bg-white border-[#E8BFCB] text-[#5C4952]'
+                        ? 'bg-[#A84B68] border-[#A84B68] text-white'
+                        : 'bg-[#FFFDFB] border-[#DEC0CA]/60 text-[#7A4E63] hover:bg-[#F7ECEF]'
                     }`}
                   >
                     Menor a mayor
@@ -596,8 +620,8 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                     onClick={() => handleTogglePriceSort('price_desc')}
                     className={`px-3 py-2.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer text-center ${
                       sortBy === 'price_desc'
-                        ? 'bg-[#382A30] border-[#382A30] text-white'
-                        : 'bg-white border-[#E8BFCB] text-[#5C4952]'
+                        ? 'bg-[#A84B68] border-[#A84B68] text-white'
+                        : 'bg-[#FFFDFB] border-[#DEC0CA]/60 text-[#7A4E63] hover:bg-[#F7ECEF]'
                     }`}
                   >
                     Mayor a menor
@@ -606,21 +630,21 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
               </div>
             </div>
 
-            <div className="px-5 py-4 border-t border-[#F4E3E8] bg-white flex items-center gap-2.5">
+            <div className="px-5 py-4 border-t border-[#DEC0CA]/40 bg-[#FFFDFB] flex items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => {
                   onResetAllFilters();
                   setIsMobileDrawerOpen(false);
                 }}
-                className="px-4 py-2.5 rounded-full border border-[#E8BFCB] text-xs font-semibold text-[#6B5860] cursor-pointer"
+                className="btn-dulzara-secondary inline-flex items-center justify-center min-h-[40px] px-4 py-2.5 rounded-full text-xs font-semibold leading-none cursor-pointer"
               >
                 Limpiar
               </button>
               <button
                 type="button"
                 onClick={() => setIsMobileDrawerOpen(false)}
-                className="flex-1 px-4 py-2.5 rounded-full bg-[#382A30] text-white text-xs font-semibold cursor-pointer"
+                className="btn-dulzara-primary flex-1 inline-flex items-center justify-center min-h-[40px] px-4 py-2.5 rounded-full text-xs font-semibold leading-none cursor-pointer"
               >
                 Ver resultados
               </button>
