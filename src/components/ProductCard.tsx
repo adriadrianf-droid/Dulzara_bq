@@ -478,8 +478,8 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
               </span>
             )}
             <span
-              className={`text-[15.5px] sm:text-[16.5px] font-bold tracking-[-0.01em] tabular-nums leading-none ${
-                hasDiscount ? 'text-[#A84B68]' : 'text-[#592B40]'
+              className={`text-[15.5px] sm:text-[16.5px] tracking-[-0.01em] tabular-nums leading-none ${
+                hasDiscount ? 'font-extrabold text-[#7E1736]' : 'font-bold text-[#592B40]'
               }`}
             >
               {formatCOP(product.price)}
