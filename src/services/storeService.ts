@@ -178,36 +178,249 @@ export const DEFAULT_SETTINGS: StoreSettings = {
   ...DEFAULT_HERO_SETTINGS,
 };
 
+/**
+ * Exact 20-key allowlist enforced by `isValidStoreSettings(data)` in `firestore.rules`.
+ * Any extra key (such as `id: "store"` injected by `/api/catalog` or `catalog-backup.json`)
+ * MUST be stripped before writing to `settings/store` or Firestore rejects with `permission-denied`.
+ */
+export const FIRESTORE_STORE_SETTINGS_ALLOWLIST = [
+  'brandName',
+  'whatsappNumber',
+  'freeShippingThreshold',
+  'standardShippingCost',
+  'barranquillaShippingCost',
+  'soledadShippingCost',
+  'instagramHandle',
+  'contactEmail',
+  'cityOrigin',
+  'immediateDeliveryEta',
+  'onDemandDeliveryEta',
+  'mixedOrderDeliveryNote',
+  'heroKicker',
+  'heroTitle',
+  'heroSubtitle',
+  'heroBadgeText',
+  'heroImageUrl',
+  'heroButtonText',
+  'catalogUpdatedAt',
+  'catalogVersion',
+] as const;
+
+export const STORE_SETTINGS_LIMITS = {
+  brandName: 100,
+  whatsappNumber: 30,
+  freeShippingThresholdMax: 100_000_000,
+  shippingCostMax: 10_000_000,
+  instagramHandle: 100,
+  contactEmail: 100,
+  cityOrigin: 100,
+  immediateDeliveryEta: 240,
+  onDemandDeliveryEta: 240,
+  mixedOrderDeliveryNote: 500,
+  heroKicker: 160,
+  heroTitle: 240,
+  heroSubtitle: 600,
+  heroBadgeText: 160,
+  heroImageUrl: 300_000,
+  heroButtonText: 100,
+  catalogUpdatedAt: 64,
+} as const;
+
+function clampStringSetting(value: unknown, fallback: string, maxLen: number): string {
+  const str = typeof value === 'string' ? value : value == null ? fallback : String(value);
+  return str.length > maxLen ? str.slice(0, maxLen) : str;
+}
+
+function clampOptionalStringSetting(value: unknown, maxLen: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  return value.length > maxLen ? value.slice(0, maxLen) : value;
+}
+
+function clampNumericSetting(value: unknown, fallback: number, maxVal: number): number {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(maxVal, Math.max(0, parsed));
+}
+
 export function normalizeStoreSettings(raw?: Partial<StoreSettings>): StoreSettings {
-  const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
-  const baseStandard =
-    typeof merged.standardShippingCost === 'number' && Number.isFinite(merged.standardShippingCost)
-      ? Math.max(0, merged.standardShippingCost)
-      : DEFAULT_SETTINGS.standardShippingCost;
+  const source = (raw && typeof raw === 'object' ? raw : {}) as Partial<StoreSettings>;
+
+  const baseStandard = clampNumericSetting(
+    source.standardShippingCost ?? DEFAULT_SETTINGS.standardShippingCost,
+    DEFAULT_SETTINGS.standardShippingCost,
+    STORE_SETTINGS_LIMITS.shippingCostMax
+  );
   const bqCost =
-    typeof raw?.barranquillaShippingCost === 'number' && Number.isFinite(raw.barranquillaShippingCost)
-      ? Math.max(0, raw.barranquillaShippingCost)
+    source.barranquillaShippingCost !== undefined
+      ? clampNumericSetting(
+          source.barranquillaShippingCost,
+          baseStandard,
+          STORE_SETTINGS_LIMITS.shippingCostMax
+        )
       : baseStandard;
   const solCost =
-    typeof raw?.soledadShippingCost === 'number' && Number.isFinite(raw.soledadShippingCost)
-      ? Math.max(0, raw.soledadShippingCost)
+    source.soledadShippingCost !== undefined
+      ? clampNumericSetting(
+          source.soledadShippingCost,
+          baseStandard,
+          STORE_SETTINGS_LIMITS.shippingCostMax
+        )
       : baseStandard;
+  const safeFreeThreshold = clampNumericSetting(
+    source.freeShippingThreshold ?? DEFAULT_SETTINGS.freeShippingThreshold,
+    DEFAULT_SETTINGS.freeShippingThreshold,
+    STORE_SETTINGS_LIMITS.freeShippingThresholdMax
+  );
 
-  const safeFreeThreshold =
-    typeof merged.freeShippingThreshold === 'number' &&
-    Number.isFinite(merged.freeShippingThreshold)
-      ? Math.max(0, merged.freeShippingThreshold)
-      : Number.isFinite(Number(merged.freeShippingThreshold))
-      ? Math.max(0, Number(merged.freeShippingThreshold))
-      : DEFAULT_SETTINGS.freeShippingThreshold;
-
-  return {
-    ...merged,
+  const normalized: StoreSettings = {
+    brandName: clampStringSetting(
+      source.brandName ?? DEFAULT_SETTINGS.brandName,
+      DEFAULT_SETTINGS.brandName,
+      STORE_SETTINGS_LIMITS.brandName
+    ),
+    whatsappNumber: clampStringSetting(
+      source.whatsappNumber ?? DEFAULT_SETTINGS.whatsappNumber,
+      DEFAULT_SETTINGS.whatsappNumber,
+      STORE_SETTINGS_LIMITS.whatsappNumber
+    ),
     freeShippingThreshold: safeFreeThreshold,
     standardShippingCost: bqCost,
     barranquillaShippingCost: bqCost,
     soledadShippingCost: solCost,
+    instagramHandle: clampStringSetting(
+      source.instagramHandle ?? DEFAULT_SETTINGS.instagramHandle,
+      DEFAULT_SETTINGS.instagramHandle,
+      STORE_SETTINGS_LIMITS.instagramHandle
+    ),
+    contactEmail: clampStringSetting(
+      source.contactEmail ?? DEFAULT_SETTINGS.contactEmail,
+      DEFAULT_SETTINGS.contactEmail,
+      STORE_SETTINGS_LIMITS.contactEmail
+    ),
+    cityOrigin: clampStringSetting(
+      source.cityOrigin ?? DEFAULT_SETTINGS.cityOrigin,
+      DEFAULT_SETTINGS.cityOrigin,
+      STORE_SETTINGS_LIMITS.cityOrigin
+    ),
+    heroKicker: clampStringSetting(
+      source.heroKicker ?? DEFAULT_HERO_SETTINGS.heroKicker,
+      DEFAULT_HERO_SETTINGS.heroKicker,
+      STORE_SETTINGS_LIMITS.heroKicker
+    ),
+    heroTitle: clampStringSetting(
+      source.heroTitle ?? DEFAULT_HERO_SETTINGS.heroTitle,
+      DEFAULT_HERO_SETTINGS.heroTitle,
+      STORE_SETTINGS_LIMITS.heroTitle
+    ),
+    heroSubtitle: clampStringSetting(
+      source.heroSubtitle ?? DEFAULT_HERO_SETTINGS.heroSubtitle,
+      DEFAULT_HERO_SETTINGS.heroSubtitle,
+      STORE_SETTINGS_LIMITS.heroSubtitle
+    ),
+    heroBadgeText: clampStringSetting(
+      source.heroBadgeText ?? DEFAULT_HERO_SETTINGS.heroBadgeText,
+      DEFAULT_HERO_SETTINGS.heroBadgeText,
+      STORE_SETTINGS_LIMITS.heroBadgeText
+    ),
+    heroImageUrl:
+      typeof source.heroImageUrl === 'string'
+        ? source.heroImageUrl
+        : DEFAULT_HERO_SETTINGS.heroImageUrl,
+    heroButtonText: clampStringSetting(
+      source.heroButtonText ?? DEFAULT_HERO_SETTINGS.heroButtonText,
+      DEFAULT_HERO_SETTINGS.heroButtonText,
+      STORE_SETTINGS_LIMITS.heroButtonText
+    ),
   };
+
+  const immediateDeliveryEta = clampOptionalStringSetting(
+    source.immediateDeliveryEta,
+    STORE_SETTINGS_LIMITS.immediateDeliveryEta
+  );
+  if (immediateDeliveryEta !== undefined) {
+    normalized.immediateDeliveryEta = immediateDeliveryEta;
+  }
+  const onDemandDeliveryEta = clampOptionalStringSetting(
+    source.onDemandDeliveryEta,
+    STORE_SETTINGS_LIMITS.onDemandDeliveryEta
+  );
+  if (onDemandDeliveryEta !== undefined) {
+    normalized.onDemandDeliveryEta = onDemandDeliveryEta;
+  }
+  const mixedOrderDeliveryNote = clampOptionalStringSetting(
+    source.mixedOrderDeliveryNote,
+    STORE_SETTINGS_LIMITS.mixedOrderDeliveryNote
+  );
+  if (mixedOrderDeliveryNote !== undefined) {
+    normalized.mixedOrderDeliveryNote = mixedOrderDeliveryNote;
+  }
+
+  return normalized;
+}
+
+/**
+ * Builds the exact Firestore write payload for `settings/store`, strictly adhering to
+ * `isValidStoreSettings(data)` in `firestore.rules` (allowlist, types, numeric bounds,
+ * and string length caps). Never emits `id` or unknown properties.
+ */
+export function buildFirestoreStoreSettingsPayload(
+  raw: Partial<StoreSettings>,
+  sentinel?: { catalogVersion: number; catalogUpdatedAt: string }
+): Record<string, string | number> {
+  const clean = normalizeStoreSettings(raw);
+  const heroImageUrl = typeof clean.heroImageUrl === 'string' ? clean.heroImageUrl : '';
+  if (heroImageUrl.length > STORE_SETTINGS_LIMITS.heroImageUrl) {
+    throw new Error(
+      `La imagen de la portada supera el límite permitido por Firebase (${Math.round(heroImageUrl.length / 1024)} KB > ${Math.round(STORE_SETTINGS_LIMITS.heroImageUrl / 1024)} KB). Sube una imagen más liviana o usa Cloudinary e inténtalo de nuevo.`
+    );
+  }
+
+  const payload: Record<string, string | number> = {
+    brandName: clean.brandName,
+    whatsappNumber: clean.whatsappNumber.trim().slice(0, STORE_SETTINGS_LIMITS.whatsappNumber),
+    freeShippingThreshold: clean.freeShippingThreshold,
+    standardShippingCost: clean.standardShippingCost,
+    barranquillaShippingCost: clean.barranquillaShippingCost,
+    soledadShippingCost: clean.soledadShippingCost,
+    instagramHandle: clean.instagramHandle.trim().slice(0, STORE_SETTINGS_LIMITS.instagramHandle),
+    contactEmail: clean.contactEmail.trim().slice(0, STORE_SETTINGS_LIMITS.contactEmail),
+    cityOrigin: clean.cityOrigin.trim().slice(0, STORE_SETTINGS_LIMITS.cityOrigin),
+    heroKicker: (clean.heroKicker ?? '').slice(0, STORE_SETTINGS_LIMITS.heroKicker),
+    heroTitle: (clean.heroTitle ?? '').slice(0, STORE_SETTINGS_LIMITS.heroTitle),
+    heroSubtitle: (clean.heroSubtitle ?? '').slice(0, STORE_SETTINGS_LIMITS.heroSubtitle),
+    heroBadgeText: (clean.heroBadgeText ?? '').slice(0, STORE_SETTINGS_LIMITS.heroBadgeText),
+    heroImageUrl,
+    heroButtonText: (clean.heroButtonText ?? '').slice(0, STORE_SETTINGS_LIMITS.heroButtonText),
+  };
+
+  if (typeof clean.immediateDeliveryEta === 'string') {
+    payload.immediateDeliveryEta = clean.immediateDeliveryEta.slice(
+      0,
+      STORE_SETTINGS_LIMITS.immediateDeliveryEta
+    );
+  }
+  if (typeof clean.onDemandDeliveryEta === 'string') {
+    payload.onDemandDeliveryEta = clean.onDemandDeliveryEta.slice(
+      0,
+      STORE_SETTINGS_LIMITS.onDemandDeliveryEta
+    );
+  }
+  if (typeof clean.mixedOrderDeliveryNote === 'string') {
+    payload.mixedOrderDeliveryNote = clean.mixedOrderDeliveryNote.slice(
+      0,
+      STORE_SETTINGS_LIMITS.mixedOrderDeliveryNote
+    );
+  }
+
+  if (sentinel) {
+    payload.catalogVersion = Math.max(0, Number(sentinel.catalogVersion) || 0);
+    payload.catalogUpdatedAt = String(sentinel.catalogUpdatedAt || '').slice(
+      0,
+      STORE_SETTINGS_LIMITS.catalogUpdatedAt
+    );
+  }
+
+  return payload;
 }
 
 export function getCityShippingCost(settings: StoreSettings, city?: string): number {
@@ -2764,19 +2977,32 @@ export class StoreService {
       userEmail: firebaseUser?.email ?? null,
     });
 
+    const attachCode = (err: Error): Error => {
+      if (code) {
+        (err as Error & { code?: string }).code = code;
+      }
+      return err;
+    };
+
     if (code === 'permission-denied') {
       if (!firebaseUser) {
-        return new Error(
-          'Tu sesión de Firebase expiró o no está activa. Cierra sesión y vuelve a ingresar con tu correo y contraseña para guardar cambios.'
+        return attachCode(
+          new Error(
+            'Tu sesión de Firebase expiró o no está activa. Cierra sesión y vuelve a ingresar con tu correo y contraseña para guardar cambios.'
+          )
         );
       }
       if (!firebaseUser.emailVerified) {
-        return new Error(
-          'Tu correo aún no está verificado en Firebase. Cierra sesión, vuelve a ingresar y confirma el enlace de verificación enviado a tu correo.'
+        return attachCode(
+          new Error(
+            'Tu correo aún no está verificado en Firebase. Cierra sesión, vuelve a ingresar y confirma el enlace de verificación enviado a tu correo.'
+          )
         );
       }
-      return new Error(
-        'Firebase rechazó el guardado por permisos o validación de datos. Verifica que tu sesión siga activa y que las imágenes no excedan el tamaño permitido.'
+      return attachCode(
+        new Error(
+          'Firebase rechazó el guardado por permisos o validación de datos. Verifica que tu sesión siga activa y que las imágenes no excedan el tamaño permitido.'
+        )
       );
     }
     if (
@@ -2784,14 +3010,16 @@ export class StoreService {
       rawMessage.toLowerCase().includes('maximum size') ||
       rawMessage.toLowerCase().includes('1,048,576')
     ) {
-      return new Error(
-        'Los datos o la imagen superan el límite permitido por Firebase. Sube una imagen más liviana e inténtalo de nuevo.'
+      return attachCode(
+        new Error(
+          'Los datos o la imagen superan el límite permitido por Firebase. Sube una imagen más liviana e inténtalo de nuevo.'
+        )
       );
     }
     if (error instanceof Error && error.message) {
-      return error;
+      return attachCode(error);
     }
-    return new Error(fallbackMessage);
+    return attachCode(new Error(fallbackMessage));
   }
 
   private buildUniqueBrandSlug(name: string, excludeBrandId?: string): string {
@@ -6034,17 +6262,23 @@ export class StoreService {
   async saveSettings(newSettings: Partial<StoreSettings>): Promise<StoreSettings> {
     this.ensureAdminAuthorized();
     const normalized = normalizeStoreSettings({ ...this.cachedSettings, ...newSettings });
-    const merged = sanitizeForFirestore(normalized);
+    const cleanNext = buildFirestoreStoreSettingsPayload(normalized);
+    const cleanCurrent = buildFirestoreStoreSettingsPayload(this.cachedSettings);
 
     // No-op diff guard: avoid burning Firestore write units when nothing changed
-    if (JSON.stringify(sanitizeForFirestore(this.cachedSettings)) === JSON.stringify(merged)) {
-      return this.cachedSettings;
+    if (JSON.stringify(cleanCurrent) === JSON.stringify(cleanNext)) {
+      return normalized;
     }
 
     const sentinel = this.buildCatalogSentinelPatch();
+    const firestorePayload = sanitizeForFirestore(
+      buildFirestoreStoreSettingsPayload(normalized, sentinel)
+    );
     try {
       const { db, doc, setDoc } = await getFirestoreSdk();
-      await setDoc(doc(db, 'settings', 'store'), { ...merged, ...sentinel }, { merge: true });
+      // Full clean setDoc (without merge) ensures any legacy stray key (e.g. `id`)
+      // on `settings/store` is purged so `isValidStoreSettings` hasOnly(...) passes cleanly.
+      await setDoc(doc(db, 'settings', 'store'), firestorePayload);
     } catch (error) {
       throw this.formatFirestoreAdminError(
         error,
@@ -6055,12 +6289,12 @@ export class StoreService {
     this.setStoredCatalogVersion(sentinel.catalogVersion);
     this.markLocalAdminWriteNow();
     this.pendingCatalogRevalidateVersion = sentinel.catalogVersion;
-    this.cachedSettings = merged;
-    safeLocalStorage.setItem('dulzara_settings_v1', JSON.stringify(merged));
+    this.cachedSettings = normalized;
+    safeLocalStorage.setItem('dulzara_settings_v1', JSON.stringify(normalized));
     this.notifySettingsListeners();
     this.scheduleCatalogRevalidation();
 
-    return merged;
+    return normalized;
   }
 
   /**

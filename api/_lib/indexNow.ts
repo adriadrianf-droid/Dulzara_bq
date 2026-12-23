@@ -19,9 +19,19 @@ const INDEXNOW_ENDPOINT = 'https://api.indexnow.org/indexnow';
 const INDEXNOW_TIMEOUT_MS = 2000;
 const MAX_URLS_PER_BATCH = 500;
 
+const VALID_INDEXNOW_KEY_RE = /^[a-zA-Z0-9-]{8,128}$/;
+const EMBEDDED_HEX_KEY_RE = /\b([a-fA-F0-9]{32,128})\b/;
+
 export function getConfiguredIndexNowKey(): string {
   if (typeof process === 'undefined' || !process.env) return '';
-  return String(process.env.INDEXNOW_KEY || '').trim();
+  const raw = String(process.env.INDEXNOW_KEY || '').trim();
+  if (!raw) return '';
+  if (VALID_INDEXNOW_KEY_RE.test(raw)) return raw;
+  const embeddedHex = raw.match(EMBEDDED_HEX_KEY_RE);
+  if (embeddedHex && VALID_INDEXNOW_KEY_RE.test(embeddedHex[1])) {
+    return embeddedHex[1];
+  }
+  return '';
 }
 
 export async function notifyIndexNow(

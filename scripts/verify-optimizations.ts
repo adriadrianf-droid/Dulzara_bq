@@ -646,6 +646,9 @@ async function run() {
     storeService,
     getEffectiveOrderTrustStatus,
     sanitizeForFirestore,
+    normalizeStoreSettings,
+    buildFirestoreStoreSettingsPayload,
+    FIRESTORE_STORE_SETTINGS_ALLOWLIST,
   } = await import('../src/services/storeService');
   const {
     createSafeWhatsAppOrderLink,
@@ -695,7 +698,7 @@ async function run() {
     default: llmsHandler,
     resetLlmsCacheForTesting,
   } = await import('../api/llms');
-  const { notifyIndexNow } = await import('../api/_lib/indexNow');
+  const { notifyIndexNow, getConfiguredIndexNowKey } = await import('../api/_lib/indexNow');
   const {
     sanitizeWhatsAppTextBmp,
     buildApiWhatsAppUrl,
@@ -5066,15 +5069,19 @@ async function run() {
       ]) {
         const botRule = rewrites.find((r) => r.source === hubPath && Array.isArray(r.has) && r.destination === `/api/seo-page?path=${hubPath}`);
         assert.ok(botRule, `vercel.json debe tener rewrite SSR para bots en ${hubPath}`);
-        const uaRegex = botRule.has?.[0]?.value || '';
-        for (const botToken of ['OAI-SearchBot', 'PerplexityBot', 'Perplexity-User', 'ClaudeBot', 'Claude-User', 'DuckAssistBot']) {
-          assert.ok(uaRegex.includes(botToken), `Bot regex en ${hubPath} debe incluir ${botToken}`);
+        const uaRe = new RegExp(botRule.has?.[0]?.value || '');
+        for (const botToken of ['bingbot/2.0', 'adidxbot', 'OAI-SearchBot', 'PerplexityBot', 'Perplexity-User', 'ClaudeBot', 'Claude-User', 'DuckAssistBot']) {
+          assert.ok(uaRe.test(botToken), `Bot regex en ${hubPath} debe hacer match con ${botToken}`);
         }
         assert.ok(
-          rewrites.some((r) => r.source === hubPath && !r.has && r.destination === '/index.html'),
-          `vercel.json debe tener SPA fallback a /index.html para ${hubPath}`
+          rewrites.some((r) => r.source === hubPath && !r.has && r.destination === '/app.html'),
+          `vercel.json debe tener SPA fallback a /app.html para ${hubPath}`
         );
       }
+      assert.ok(
+        rewrites.some((r) => r.source === '/' && !r.has && r.destination === '/app.html'),
+        'vercel.json debe tener SPA fallback explícito de / hacia /app.html después del rewrite SSR de bots'
+      );
     }
   );
 
@@ -5318,6 +5325,523 @@ async function run() {
         delete process.env.INDEXNOW_KEY;
         globalThis.fetch = origFetch;
       }
+    }
+  );
+
+  // =========================================================================
+  // TEST 46: Bingbot/AI bot case-insensitive routing on '/', 1-H1 parity (SSR + React), & IndexNow key sanitization
+  // =========================================================================
+  await test(
+    '46. Regresión Bingbot + bots IA: / enruta a SSR (1 H1), paridad exacta de 1 H1 en SSR y React, y sanitización de INDEXNOW_KEY',
+    async () => {
+      resetAll();
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async () =>
+        ({
+          ok: false,
+          status: 503,
+          text: async () => 'Offline',
+          json: async () => ({}),
+        }) as unknown as Response) as typeof fetch;
+
+      try {
+        // 1. Validate vercel.json bot matching (exact Bingbot UA + case-insensitive AI/search/social bots + human bypass)
+        const vercelConfig = JSON.parse(
+          fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf8')
+        ) as {
+          rewrites?: Array<{ source: string; destination: string; has?: Array<{ type: string; key: string; value: string }> }>;
+        };
+        const rewrites = vercelConfig.rewrites || [];
+        const botRewrites = rewrites.filter((r) => r.destination.startsWith('/api/seo-page?path='));
+        assert.equal(botRewrites.length, 12, `Deben existir exactamente 12 reglas SSR para bots en vercel.json (encontradas: ${botRewrites.length})`);
+
+        const rootBotIdx = rewrites.findIndex((r) => r.source === '/' && Array.isArray(r.has) && r.destination === '/api/seo-page?path=/');
+        const rootSpaIdx = rewrites.findIndex((r) => r.source === '/' && !r.has && r.destination === '/app.html');
+        assert.ok(rootBotIdx >= 0, 'Debe existir rewrite SSR para bots en "/"');
+        assert.ok(rootSpaIdx > rootBotIdx, 'El fallback SPA "/" -> "/app.html" debe ir DESPUÉS del rewrite SSR para bots');
+
+        const botUserAgentsToMatch = [
+          'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)',
+          'Mozilla/5.0 (compatible; Bingbot/2.0; +http://www.bing.com/bingbot.htm)',
+          'Mozilla/5.0 (compatible; adidxbot/2.0; +http://www.bing.com/bingbot.htm)',
+          'msnbot/2.0b (+http://search.msn.com/msnbot.htm)',
+          'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+          'mozilla/5.0 (compatible; googlebot/2.1)',
+          'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OAI-SearchBot/1.0',
+          'oai-searchbot/1.0',
+          'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0',
+          'chatgpt-user/1.0',
+          'PerplexityBot/1.0',
+          'perplexitybot/1.0',
+          'Perplexity-User/1.0',
+          'perplexity-user/1.0',
+          'ClaudeBot/1.0',
+          'claudebot/1.0',
+          'Claude-SearchBot/1.0',
+          'claude-searchbot/1.0',
+          'Claude-User/1.0',
+          'claude-user/1.0',
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.1.1 Safari/605.1.15 (Applebot/0.1)',
+          'applebot/0.1',
+          'DuckAssistBot/1.0',
+          'duckassistbot/1.0',
+          'WhatsApp/2.23.20.0',
+          'whatsapp/2.23',
+          'facebookexternalhit/1.1',
+          'Twitterbot/1.0',
+          'TelegramBot (like TwitterBot)',
+          'LinkedInBot/1.0',
+        ];
+        const humanUserAgents = [
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+        ];
+
+        for (const rule of botRewrites) {
+          const pattern = rule.has?.[0]?.value || '';
+          assert.equal(pattern.includes('(?i)'), false, 'vercel.json regex no debe depender de (?i)');
+          const re = new RegExp(`^${pattern}$`);
+          for (const ua of botUserAgentsToMatch) {
+            assert.ok(re.test(ua), `Regla ${rule.source} debe hacer match con UA: ${ua}`);
+          }
+          for (const humanUa of humanUserAgents) {
+            assert.equal(re.test(humanUa), false, `Regla ${rule.source} NO debe capturar navegadores humanos: ${humanUa}`);
+          }
+        }
+
+        // Verify Vite build plugin exists to rename dist/index.html -> dist/app.html
+        const viteConfigSrc = fs.readFileSync(path.join(process.cwd(), 'vite.config.ts'), 'utf8');
+        assert.ok(viteConfigSrc.includes("app.html"), 'vite.config.ts debe renombrar dist/index.html -> dist/app.html en producción');
+        const distDir = path.join(process.cwd(), 'dist');
+        if (fs.existsSync(distDir)) {
+          assert.equal(
+            fs.existsSync(path.join(distDir, 'index.html')),
+            false,
+            'dist/index.html no debe existir tras vite build (para que "/" entre al rewrite SSR de bots)'
+          );
+          assert.equal(
+            fs.existsSync(path.join(distDir, 'app.html')),
+            true,
+            'dist/app.html debe existir tras vite build para el fallback SPA humano'
+          );
+          assert.equal(
+            fs.existsSync(path.join(distDir, 'sitemap.xml')),
+            false,
+            'dist/sitemap.xml no debe existir'
+          );
+        }
+
+        // 2. Verify ALL major SSR routes in api/seo-page.ts emit HTTP 200, EXACTLY 1 <h1>, complete meta/OG/canonical, and JSON-LD "name": "Dulzara"
+        const sampleProdSlug = String(validSimpleProduct.slug || '');
+        const sampleBrand = realStaticBackup.brands[0] as { slug?: string } | undefined;
+        const sampleBrandSlug = String(sampleBrand?.slug || 'atenea');
+        const ssrRoutes = [
+          '/',
+          '/catalogo',
+          '/categorias',
+          '/categorias/rostro',
+          '/marcas',
+          `/marcas/${sampleBrandSlug}`,
+          `/productos/${sampleProdSlug}`,
+          '/maquillaje-barranquilla',
+          '/maquillaje-clima-calido',
+          '/maquillaje-viral-colombia',
+          '/maquillaje-original-invima-colombia',
+        ];
+
+        for (const route of ssrRoutes) {
+          const mock = createMockApiRes();
+          await seoPageHandler({ method: 'GET', url: `/api/seo-page?path=${encodeURIComponent(route)}`, query: { path: route } }, mock.res);
+          assert.equal(mock.getStatus(), 200, `SSR ${route} debe responder HTTP 200`);
+          const html = String(mock.getBody());
+          const h1Matches = html.match(/<h1[\s>][\s\S]*?<\/h1>/gi) || [];
+          assert.equal(h1Matches.length, 1, `SSR ${route} debe emitir exactamente 1 <h1> (encontrados: ${h1Matches.length})`);
+          assert.ok(/<title>[^<]+<\/title>/i.test(html), `SSR ${route} debe incluir <title>`);
+          assert.ok(/<meta name="description" content="[^"]+"/i.test(html), `SSR ${route} debe incluir <meta name="description">`);
+          assert.ok(/<link rel="canonical" href="https:\/\/dulzara\.vercel\.app/i.test(html), `SSR ${route} debe incluir canonical`);
+          assert.ok(/<meta property="og:image:alt" content="[^"]+"/i.test(html), `SSR ${route} debe incluir og:image:alt`);
+          assert.ok(/<meta name="twitter:image:alt" content="[^"]+"/i.test(html), `SSR ${route} debe incluir twitter:image:alt`);
+          const ldMatch = html.match(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/i);
+          assert.ok(ldMatch, `SSR ${route} debe incluir JSON-LD`);
+          const parsedLd = JSON.parse(ldMatch[1]) as { '@graph'?: Array<Record<string, unknown>> };
+          const orgNode = (parsedLd['@graph'] || []).find((n) => n['@id'] === 'https://dulzara.vercel.app/#organization');
+          assert.equal(orgNode?.name, 'Dulzara', `SSR ${route} debe emitir Organization.name = "Dulzara"`);
+        }
+
+        // 3. Verify React SPA views emit 0 <h1> in Navbar and EXACTLY 1 <h1> in each main view
+        const React = (await import('react')).default;
+        const { renderToString } = await import('react-dom/server');
+        const { Navbar } = await import('../src/components/Navbar');
+        const { HeroBanner } = await import('../src/components/HeroBanner');
+        const { CategoriesView } = await import('../src/components/CategoriesView');
+        const { BrandsView } = await import('../src/components/BrandsView');
+        const { BrandDetailView } = await import('../src/components/BrandDetailView');
+        const { ProductPageView } = await import('../src/components/ProductPageView');
+        const { SemanticHubView } = await import('../src/components/SemanticHubView');
+
+        const countH1 = (markup: string) => (markup.match(/<h1[\s>][\s\S]*?<\/h1>/gi) || []).length;
+        const sampleSettings = realStaticBackup.settings as never;
+        const sampleProducts = realStaticBackup.products.slice(0, 8) as never;
+        const sampleBrands = realStaticBackup.brands.slice(0, 6) as never;
+        const sampleCats = realStaticBackup.categories.slice(0, 6) as never;
+        const brandMap = new Map<string, never>(
+          (realStaticBackup.brands as Array<{ id: string }>).map((b) => [b.id, b as never])
+        );
+        const emptyCartSet = new Set<string>();
+        const noop = () => {};
+
+        const navbarHtml = renderToString(
+          React.createElement(Navbar, {
+            cartCount: 0,
+            cartSubtotal: 0,
+            onOpenCart: noop,
+            onOpenAdmin: noop,
+            isAdminLoggedIn: false,
+            onNavigateCategory: noop,
+            activeCategory: null,
+            searchQuery: '',
+            onSearchChange: noop,
+            categories: sampleCats,
+            brands: sampleBrands,
+            products: sampleProducts,
+          })
+        );
+        assert.equal(countH1(navbarHtml), 0, 'Navbar en React nunca debe renderizar <h1>');
+
+        const heroHtml = renderToString(
+          React.createElement(HeroBanner, {
+            onExploreClick: noop,
+            onOpenWhatsAppAdvice: noop,
+            settings: sampleSettings,
+          })
+        );
+        assert.equal(countH1(heroHtml), 1, 'HeroBanner (Home /) en React debe renderizar exactamente 1 <h1>');
+
+        const categoriesHtml = renderToString(
+          React.createElement(CategoriesView, {
+            categories: sampleCats,
+            customerProducts: sampleProducts,
+            onNavigateHome: noop,
+            onNavigateCatalog: noop,
+            onSelectCategory: noop,
+          })
+        );
+        assert.equal(countH1(categoriesHtml), 1, 'CategoriesView (/categorias) en React debe renderizar exactamente 1 <h1>');
+
+        const brandsHtml = renderToString(
+          React.createElement(BrandsView, {
+            brands: sampleBrands,
+            customerProducts: sampleProducts,
+            hasLoadedBrands: true,
+            onSelectBrand: noop,
+            onNavigateHome: noop,
+          })
+        );
+        assert.equal(countH1(brandsHtml), 1, 'BrandsView (/marcas) en React debe renderizar exactamente 1 <h1>');
+
+        const brandDetailHtml = renderToString(
+          React.createElement(BrandDetailView, {
+            brand: realStaticBackup.brands[0] as never,
+            hasLoadedBrands: true,
+            customerProducts: sampleProducts,
+            categories: sampleCats,
+            settings: sampleSettings,
+            inCartProductIds: emptyCartSet,
+            onAddToCart: noop,
+            onQuickView: noop,
+            onNavigateBrands: noop,
+            onNavigateHome: noop,
+          })
+        );
+        assert.equal(countH1(brandDetailHtml), 1, 'BrandDetailView (/marcas/:slug) en React debe renderizar exactamente 1 <h1>');
+
+        const productPageHtml = renderToString(
+          React.createElement(ProductPageView, {
+            product: validSimpleProduct as never,
+            hasLoadedCatalog: true,
+            brand: realStaticBackup.brands[0] as never,
+            brandsById: brandMap,
+            categories: sampleCats,
+            customerProducts: sampleProducts,
+            inCartProductIds: emptyCartSet,
+            settings: sampleSettings,
+            onAddToCart: noop,
+            onOpenProduct: noop,
+            onQuickView: noop,
+            onNavigateHome: noop,
+            onNavigateCatalog: noop,
+            onNavigateCategories: noop,
+            onNavigateCategory: noop,
+            onNavigateBrand: noop,
+          })
+        );
+        assert.equal(countH1(productPageHtml), 1, 'ProductPageView (/productos/:slug) en React debe renderizar exactamente 1 <h1>');
+
+        for (const hubSlug of [
+          'maquillaje-barranquilla',
+          'maquillaje-clima-calido',
+          'maquillaje-viral-colombia',
+          'maquillaje-original-invima-colombia',
+        ] as const) {
+          const hubHtml = renderToString(
+            React.createElement(SemanticHubView, {
+              hubSlug,
+              customerProducts: sampleProducts,
+              brands: sampleBrands,
+              brandById: brandMap,
+              categories: sampleCats,
+              settings: sampleSettings,
+              inCartProductIds: emptyCartSet,
+              onAddToCart: noop,
+              onQuickView: noop,
+              onOpenProduct: noop,
+              onNavigateHome: noop,
+              onNavigateCatalog: noop,
+              onNavigateCategories: noop,
+              onNavigateBrands: noop,
+              onNavigateHub: noop,
+              onOpenWhatsAppAdvice: noop,
+            })
+          );
+          assert.equal(countH1(hubHtml), 1, `SemanticHubView (/${hubSlug}) en React debe renderizar exactamente 1 <h1>`);
+        }
+
+        // 4. IndexNow key sanitizer protects against pasted terminal noise
+        process.env.INDEXNOW_KEY = 'openssl rand -hex 16 openssl rand -hex 16 84b2b6cd551c2705069f75dd7045e857 •••';
+        assert.equal(
+          getConfiguredIndexNowKey(),
+          '84b2b6cd551c2705069f75dd7045e857',
+          'getConfiguredIndexNowKey debe extraer la clave hex limpia cuando INDEXNOW_KEY contiene texto de terminal pegado'
+        );
+        process.env.INDEXNOW_KEY = 'dulzara-valid-key-2026';
+        assert.equal(getConfiguredIndexNowKey(), 'dulzara-valid-key-2026');
+        process.env.INDEXNOW_KEY = 'texto invalido sin clave hex';
+        assert.equal(getConfiguredIndexNowKey(), '', 'getConfiguredIndexNowKey debe retornar vacío si no hay clave válida');
+      } finally {
+        delete process.env.INDEXNOW_KEY;
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 47: Admin settings save matches firestore.rules allowlist/limits + human routing (/ and /admin -> /app.html)
+  // =========================================================================
+  await test(
+    '47. Guardado de Ajustes y Portada en /admin cumple estrictamente allowlist/límites de firestore.rules y humanos en / y /admin enrutan a /app.html',
+    async () => {
+      resetAll();
+
+      // 1. Parse exact isValidStoreSettings allowlist directly from firestore.rules
+      const rulesSrc = fs.readFileSync(path.join(process.cwd(), 'firestore.rules'), 'utf8');
+      const fnMatch = rulesSrc.match(
+        /function\s+isValidStoreSettings\(data\)\s*\{\s*return\s+data\.keys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/
+      );
+      assert.ok(fnMatch, 'firestore.rules debe declarar isValidStoreSettings(data) con hasOnly([...])');
+      const rulesAllowlist = Array.from(fnMatch[1].matchAll(/'([^']+)'/g)).map((m) => m[1]);
+      assert.equal(rulesAllowlist.length, 20, 'isValidStoreSettings debe tener exactamente 20 claves permitidas');
+      assert.deepEqual(
+        [...FIRESTORE_STORE_SETTINGS_ALLOWLIST].sort(),
+        [...rulesAllowlist].sort(),
+        'FIRESTORE_STORE_SETTINGS_ALLOWLIST debe coincidir exactamente con firestore.rules'
+      );
+      const allowSet = new Set(rulesAllowlist);
+
+      // 2. Hydrate storeService with real public/catalog-backup.json settings (which contains injected id: "store"!)
+      //    plus dirty stray fields, oversized strings, and invalid numbers -> saveSettings MUST strip all disallowed keys
+      assert.equal(
+        (realStaticBackup.settings as Record<string, unknown>).id,
+        'store',
+        'El respaldo real contiene id: "store", causa raíz del permission-denied previo'
+      );
+      const normalizedFromBackup = normalizeStoreSettings(
+        realStaticBackup.settings as unknown as Record<string, unknown> as never
+      );
+      assert.equal(
+        'id' in (normalizedFromBackup as unknown as Record<string, unknown>),
+        false,
+        'normalizeStoreSettings nunca debe conservar la clave id'
+      );
+
+      // Seed settings/store in emulator WITH a legacy stray `id` field to verify full clean setDoc purges it
+      emulator.seed('settings', 'store', {
+        ...realStaticBackup.settings,
+        id: 'store',
+        legacyUnknownKey: 'must-be-removed',
+      });
+      storeService.__resetForTesting({
+        settings: realStaticBackup.settings as never,
+      });
+
+      const saved = await storeService.saveSettings({
+        ...(realStaticBackup.settings as Record<string, unknown>),
+        id: 'store',
+        storeName: 'Dulzara Extra No Permitido',
+        tiktokHandle: '@dulzara_bq',
+        updatedAt: new Date().toISOString(),
+        whatsappNumber: '  573122568522  ',
+        barranquillaShippingCost: 11000,
+        soledadShippingCost: 12000,
+        freeShippingThreshold: 85000,
+        heroTitle: 'A'.repeat(300),
+        heroSubtitle: 'B'.repeat(700),
+        heroKicker: 'C'.repeat(200),
+        heroBadgeText: 'D'.repeat(200),
+        heroButtonText: 'E'.repeat(150),
+      } as never);
+
+      const writtenDoc = emulator.getCollectionMap('settings').get('store');
+      assert.ok(writtenDoc, 'saveSettings debe escribir settings/store en Firestore');
+
+      // Validate EVERY written key & value against firestore.rules isValidStoreSettings
+      const writtenKeys = Object.keys(writtenDoc);
+      for (const k of writtenKeys) {
+        assert.ok(
+          allowSet.has(k),
+          `Clave "${k}" escrita en settings/store NO está permitida por firestore.rules`
+        );
+      }
+      assert.equal('id' in writtenDoc, false, 'settings/store escrito NO debe contener id');
+      assert.equal('legacyUnknownKey' in writtenDoc, false, 'setDoc limpio debe purgar claves obsoletas');
+      assert.equal('storeName' in writtenDoc, false, 'settings/store escrito NO debe contener storeName');
+      assert.equal('tiktokHandle' in writtenDoc, false, 'settings/store escrito NO debe contener tiktokHandle');
+      assert.equal('updatedAt' in writtenDoc, false, 'settings/store escrito NO debe contener updatedAt');
+
+      // Exact length & numeric bounds from firestore.rules lines 228-247
+      assert.ok(typeof writtenDoc.brandName === 'string' && writtenDoc.brandName.length <= 100);
+      assert.ok(typeof writtenDoc.whatsappNumber === 'string' && writtenDoc.whatsappNumber.length <= 30);
+      assert.equal(writtenDoc.whatsappNumber, '573122568522');
+      assert.ok(typeof writtenDoc.freeShippingThreshold === 'number' && writtenDoc.freeShippingThreshold >= 0 && writtenDoc.freeShippingThreshold <= 100000000);
+      assert.ok(typeof writtenDoc.standardShippingCost === 'number' && writtenDoc.standardShippingCost >= 0 && writtenDoc.standardShippingCost <= 10000000);
+      assert.ok(typeof writtenDoc.barranquillaShippingCost === 'number' && writtenDoc.barranquillaShippingCost >= 0 && writtenDoc.barranquillaShippingCost <= 10000000);
+      assert.ok(typeof writtenDoc.soledadShippingCost === 'number' && writtenDoc.soledadShippingCost >= 0 && writtenDoc.soledadShippingCost <= 10000000);
+      assert.ok(typeof writtenDoc.instagramHandle === 'string' && writtenDoc.instagramHandle.length <= 100);
+      assert.ok(typeof writtenDoc.contactEmail === 'string' && writtenDoc.contactEmail.length <= 100);
+      assert.ok(typeof writtenDoc.cityOrigin === 'string' && writtenDoc.cityOrigin.length <= 100);
+      assert.ok(typeof writtenDoc.heroKicker === 'string' && writtenDoc.heroKicker.length <= 160);
+      assert.ok(typeof writtenDoc.heroTitle === 'string' && writtenDoc.heroTitle.length <= 240);
+      assert.ok(typeof writtenDoc.heroSubtitle === 'string' && writtenDoc.heroSubtitle.length <= 600);
+      assert.ok(typeof writtenDoc.heroBadgeText === 'string' && writtenDoc.heroBadgeText.length <= 160);
+      assert.ok(typeof writtenDoc.heroImageUrl === 'string' && writtenDoc.heroImageUrl.length <= 300000);
+      assert.ok(typeof writtenDoc.heroButtonText === 'string' && writtenDoc.heroButtonText.length <= 100);
+      assert.ok(typeof writtenDoc.catalogUpdatedAt === 'string' && writtenDoc.catalogUpdatedAt.length <= 64);
+      assert.ok(typeof writtenDoc.catalogVersion === 'number' && writtenDoc.catalogVersion >= 0);
+      assert.equal(saved.barranquillaShippingCost, 11000);
+
+      // Oversized heroImageUrl (> 300,000 chars) MUST be rejected cleanly before Firestore
+      assert.throws(
+        () =>
+          buildFirestoreStoreSettingsPayload({
+            heroImageUrl: `data:image/webp;base64,${'A'.repeat(300050)}`,
+          }),
+        /supera el límite permitido/i,
+        'buildFirestoreStoreSettingsPayload debe rechazar heroImageUrl > 300000 chars con mensaje claro'
+      );
+
+      // 3. AdminPanel error banner uses error styling (AlertTriangle + #FDF0F3/#A6203F) & logs code/message
+      const adminSrc = fs.readFileSync(
+        path.join(process.cwd(), 'src', 'components', 'AdminPanel.tsx'),
+        'utf8'
+      );
+      assert.ok(
+        adminSrc.includes("adminActionFeedback.variant === 'error'") &&
+          adminSrc.includes('bg-[#FDF0F3]') &&
+          adminSrc.includes('<AlertTriangle'),
+        'AdminPanel debe renderizar el aviso de error con estilo rojo/rosa oscuro e ícono AlertTriangle'
+      );
+      assert.ok(
+        adminSrc.includes("console.error('Error saving settings:'"),
+        'AdminPanel debe registrar en console.error el código y mensaje real de Firebase al fallar el guardado'
+      );
+
+      // 4. Simulate Vercel rewrite matching for human browser UA & Bingbot UA on /admin, /, and all public routes
+      const vercelConfig = JSON.parse(
+        fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf8')
+      ) as {
+        headers?: Array<{ source: string; headers: Array<{ key: string; value: string }> }>;
+        rewrites?: Array<{ source: string; destination: string; has?: Array<{ type: string; key: string; value: string }> }>;
+      };
+      const rewrites = vercelConfig.rewrites || [];
+
+      const matchVercelSource = (source: string, pathname: string): boolean => {
+        if (source === pathname) return true;
+        if (source.startsWith('/((')) {
+          // Catch-all regex route
+          return new RegExp(`^${source}$`).test(pathname);
+        }
+        // Convert Vercel :param* and :param patterns to regex
+        const regexStr =
+          '^' +
+          source
+            .replace(/:[a-zA-Z0-9_]+\*/g, '.+')
+            .replace(/:[a-zA-Z0-9_]+/g, '[^/]+') +
+          '$';
+        return new RegExp(regexStr).test(pathname);
+      };
+
+      const resolveRewrite = (pathname: string, userAgent: string): string | null => {
+        for (const rule of rewrites) {
+          if (!matchVercelSource(rule.source, pathname)) continue;
+          if (Array.isArray(rule.has) && rule.has.length > 0) {
+            const matchesAll = rule.has.every((cond) => {
+              if (cond.type === 'header' && cond.key.toLowerCase() === 'user-agent') {
+                return new RegExp(`^${cond.value}$`).test(userAgent);
+              }
+              return false;
+            });
+            if (!matchesAll) continue;
+          }
+          return rule.destination;
+        }
+        return null;
+      };
+
+      const chromeUa =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+      const bingUa =
+        'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)';
+
+      const humanRoutes = [
+        '/',
+        '/admin',
+        '/catalogo',
+        '/categorias',
+        '/categorias/rostro',
+        '/categorias/rostro/bases',
+        '/marcas',
+        '/marcas/atenea',
+        '/productos/rubor-ejemplo',
+        '/maquillaje-barranquilla',
+        '/maquillaje-clima-calido',
+        '/maquillaje-viral-colombia',
+        '/maquillaje-original-invima-colombia',
+      ];
+      for (const route of humanRoutes) {
+        assert.equal(
+          resolveRewrite(route, chromeUa),
+          '/app.html',
+          `Navegador humano en ${route} debe resolver limpio a /app.html`
+        );
+      }
+
+      // /admin must NEVER hit api/seo-page.ts even for bots, and must keep X-Robots-Tag: noindex, nofollow
+      assert.equal(
+        resolveRewrite('/admin', bingUa),
+        '/app.html',
+        '/admin nunca debe enrutar a api/seo-page.ts (ni para bots)'
+      );
+      assert.equal(
+        resolveRewrite('/', bingUa),
+        '/api/seo-page?path=/',
+        'bingbot/2.0 en / debe enrutar a /api/seo-page?path=/'
+      );
+      const adminHeaderRule = (vercelConfig.headers || []).find((h) => h.source === '/admin(.*)');
+      assert.ok(
+        adminHeaderRule?.headers.some(
+          (hdr) => hdr.key === 'X-Robots-Tag' && hdr.value === 'noindex, nofollow'
+        ),
+        '/admin debe mantener X-Robots-Tag: noindex, nofollow'
+      );
     }
   );
 

@@ -113,7 +113,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
+          "value": ".*([Bb][Ii][Nn][Gg][Bb][Oo][Tt]|[Aa][Dd][Ii][Dd][Xx][Bb][Oo][Tt]|[Mm][Ss][Nn][Bb][Oo][Tt]|[Gg][Oo][Oo][Gg][Ll][Ee]([Bb][Oo][Tt]|-[Ii][Nn][Ss][Pp][Ee][Cc][Tt][Ii][Oo][Nn][Tt][Oo][Oo][Ll]|-[Ee][Xx][Tt][Ee][Nn][Dd][Ee][Dd])|[Mm][Ee][Dd][Ii][Aa][Pp][Aa][Rr][Tt][Nn][Ee][Rr][Ss]-[Gg][Oo][Oo][Gg][Ll][Ee]|[Oo][Aa][Ii]-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|[Cc][Hh][Aa][Tt][Gg][Pp][Tt]-[Uu][Ss][Ee][Rr]|[Pp][Ee][Rr][Pp][Ll][Ee][Xx][Ii][Tt][Yy]([Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Cc][Ll][Aa][Uu][Dd][Ee]([Bb][Oo][Tt]|-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Aa][Pp][Pp][Ll][Ee][Bb][Oo][Tt]|[Dd][Uu][Cc][Kk]([Aa][Ss][Ss][Ii][Ss][Tt]|[Dd][Uu][Cc][Kk])[Bb][Oo][Tt]|[Ww][Hh][Aa][Tt][Ss][Aa][Pp][Pp]|[Ff][Aa][Cc][Ee]([Bb][Oo][Oo][Kk][Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll][Hh][Ii][Tt]|[Bb][Oo][Tt])|[Tt][Ww][Ii][Tt][Tt][Ee][Rr][Bb][Oo][Tt]|[Tt][Ee][Ll][Ee][Gg][Rr][Aa][Mm][Bb][Oo][Tt]|[Ll][Ii][Nn][Kk][Ee][Dd][Ii][Nn][Bb][Oo][Tt]|[Ss][Ll][Aa][Cc][Kk][Bb][Oo][Tt]|[Pp][Ii][Nn][Tt][Ee][Rr][Ee][Ss][Tt]|[Dd][Ii][Ss][Cc][Oo][Rr][Dd][Bb][Oo][Tt]|[Yy][Aa][Nn][Dd][Ee][Xx]|[Bb][Aa][Ii][Dd][Uu][Ss][Pp][Ii][Dd][Ee][Rr]|[Ss][Ll][Uu][Rr][Pp]).*"
         }
       ],
       "destination": "/api/seo-page?path=/"
@@ -124,7 +124,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
+          "value": ".*([Bb][Ii][Nn][Gg][Bb][Oo][Tt]|[Aa][Dd][Ii][Dd][Xx][Bb][Oo][Tt]|[Mm][Ss][Nn][Bb][Oo][Tt]|[Gg][Oo][Oo][Gg][Ll][Ee]([Bb][Oo][Tt]|-[Ii][Nn][Ss][Pp][Ee][Cc][Tt][Ii][Oo][Nn][Tt][Oo][Oo][Ll]|-[Ee][Xx][Tt][Ee][Nn][Dd][Ee][Dd])|[Mm][Ee][Dd][Ii][Aa][Pp][Aa][Rr][Tt][Nn][Ee][Rr][Ss]-[Gg][Oo][Oo][Gg][Ll][Ee]|[Oo][Aa][Ii]-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|[Cc][Hh][Aa][Tt][Gg][Pp][Tt]-[Uu][Ss][Ee][Rr]|[Pp][Ee][Rr][Pp][Ll][Ee][Xx][Ii][Tt][Yy]([Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Cc][Ll][Aa][Uu][Dd][Ee]([Bb][Oo][Tt]|-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Aa][Pp][Pp][Ll][Ee][Bb][Oo][Tt]|[Dd][Uu][Cc][Kk]([Aa][Ss][Ss][Ii][Ss][Tt]|[Dd][Uu][Cc][Kk])[Bb][Oo][Tt]|[Ww][Hh][Aa][Tt][Ss][Aa][Pp][Pp]|[Ff][Aa][Cc][Ee]([Bb][Oo][Oo][Kk][Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll][Hh][Ii][Tt]|[Bb][Oo][Tt])|[Tt][Ww][Ii][Tt][Tt][Ee][Rr][Bb][Oo][Tt]|[Tt][Ee][Ll][Ee][Gg][Rr][Aa][Mm][Bb][Oo][Tt]|[Ll][Ii][Nn][Kk][Ee][Dd][Ii][Nn][Bb][Oo][Tt]|[Ss][Ll][Aa][Cc][Kk][Bb][Oo][Tt]|[Pp][Ii][Nn][Tt][Ee][Rr][Ee][Ss][Tt]|[Dd][Ii][Ss][Cc][Oo][Rr][Dd][Bb][Oo][Tt]|[Yy][Aa][Nn][Dd][Ee][Xx]|[Bb][Aa][Ii][Dd][Uu][Ss][Pp][Ii][Dd][Ee][Rr]|[Ss][Ll][Uu][Rr][Pp]).*"
         }
       ],
       "destination": "/api/seo-page?path=/catalogo"
@@ -135,7 +135,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
+          "value": ".*([Bb][Ii][Nn][Gg][Bb][Oo][Tt]|[Aa][Dd][Ii][Dd][Xx][Bb][Oo][Tt]|[Mm][Ss][Nn][Bb][Oo][Tt]|[Gg][Oo][Oo][Gg][Ll][Ee]([Bb][Oo][Tt]|-[Ii][Nn][Ss][Pp][Ee][Cc][Tt][Ii][Oo][Nn][Tt][Oo][Oo][Ll]|-[Ee][Xx][Tt][Ee][Nn][Dd][Ee][Dd])|[Mm][Ee][Dd][Ii][Aa][Pp][Aa][Rr][Tt][Nn][Ee][Rr][Ss]-[Gg][Oo][Oo][Gg][Ll][Ee]|[Oo][Aa][Ii]-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|[Cc][Hh][Aa][Tt][Gg][Pp][Tt]-[Uu][Ss][Ee][Rr]|[Pp][Ee][Rr][Pp][Ll][Ee][Xx][Ii][Tt][Yy]([Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Cc][Ll][Aa][Uu][Dd][Ee]([Bb][Oo][Tt]|-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Aa][Pp][Pp][Ll][Ee][Bb][Oo][Tt]|[Dd][Uu][Cc][Kk]([Aa][Ss][Ss][Ii][Ss][Tt]|[Dd][Uu][Cc][Kk])[Bb][Oo][Tt]|[Ww][Hh][Aa][Tt][Ss][Aa][Pp][Pp]|[Ff][Aa][Cc][Ee]([Bb][Oo][Oo][Kk][Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll][Hh][Ii][Tt]|[Bb][Oo][Tt])|[Tt][Ww][Ii][Tt][Tt][Ee][Rr][Bb][Oo][Tt]|[Tt][Ee][Ll][Ee][Gg][Rr][Aa][Mm][Bb][Oo][Tt]|[Ll][Ii][Nn][Kk][Ee][Dd][Ii][Nn][Bb][Oo][Tt]|[Ss][Ll][Aa][Cc][Kk][Bb][Oo][Tt]|[Pp][Ii][Nn][Tt][Ee][Rr][Ee][Ss][Tt]|[Dd][Ii][Ss][Cc][Oo][Rr][Dd][Bb][Oo][Tt]|[Yy][Aa][Nn][Dd][Ee][Xx]|[Bb][Aa][Ii][Dd][Uu][Ss][Pp][Ii][Dd][Ee][Rr]|[Ss][Ll][Uu][Rr][Pp]).*"
         }
       ],
       "destination": "/api/seo-page?path=/categorias"
@@ -146,7 +146,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
+          "value": ".*([Bb][Ii][Nn][Gg][Bb][Oo][Tt]|[Aa][Dd][Ii][Dd][Xx][Bb][Oo][Tt]|[Mm][Ss][Nn][Bb][Oo][Tt]|[Gg][Oo][Oo][Gg][Ll][Ee]([Bb][Oo][Tt]|-[Ii][Nn][Ss][Pp][Ee][Cc][Tt][Ii][Oo][Nn][Tt][Oo][Oo][Ll]|-[Ee][Xx][Tt][Ee][Nn][Dd][Ee][Dd])|[Mm][Ee][Dd][Ii][Aa][Pp][Aa][Rr][Tt][Nn][Ee][Rr][Ss]-[Gg][Oo][Oo][Gg][Ll][Ee]|[Oo][Aa][Ii]-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|[Cc][Hh][Aa][Tt][Gg][Pp][Tt]-[Uu][Ss][Ee][Rr]|[Pp][Ee][Rr][Pp][Ll][Ee][Xx][Ii][Tt][Yy]([Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Cc][Ll][Aa][Uu][Dd][Ee]([Bb][Oo][Tt]|-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Aa][Pp][Pp][Ll][Ee][Bb][Oo][Tt]|[Dd][Uu][Cc][Kk]([Aa][Ss][Ss][Ii][Ss][Tt]|[Dd][Uu][Cc][Kk])[Bb][Oo][Tt]|[Ww][Hh][Aa][Tt][Ss][Aa][Pp][Pp]|[Ff][Aa][Cc][Ee]([Bb][Oo][Oo][Kk][Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll][Hh][Ii][Tt]|[Bb][Oo][Tt])|[Tt][Ww][Ii][Tt][Tt][Ee][Rr][Bb][Oo][Tt]|[Tt][Ee][Ll][Ee][Gg][Rr][Aa][Mm][Bb][Oo][Tt]|[Ll][Ii][Nn][Kk][Ee][Dd][Ii][Nn][Bb][Oo][Tt]|[Ss][Ll][Aa][Cc][Kk][Bb][Oo][Tt]|[Pp][Ii][Nn][Tt][Ee][Rr][Ee][Ss][Tt]|[Dd][Ii][Ss][Cc][Oo][Rr][Dd][Bb][Oo][Tt]|[Yy][Aa][Nn][Dd][Ee][Xx]|[Bb][Aa][Ii][Dd][Uu][Ss][Pp][Ii][Dd][Ee][Rr]|[Ss][Ll][Uu][Rr][Pp]).*"
         }
       ],
       "destination": "/api/seo-page?path=/categorias/:slug"
@@ -157,7 +157,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
+          "value": ".*([Bb][Ii][Nn][Gg][Bb][Oo][Tt]|[Aa][Dd][Ii][Dd][Xx][Bb][Oo][Tt]|[Mm][Ss][Nn][Bb][Oo][Tt]|[Gg][Oo][Oo][Gg][Ll][Ee]([Bb][Oo][Tt]|-[Ii][Nn][Ss][Pp][Ee][Cc][Tt][Ii][Oo][Nn][Tt][Oo][Oo][Ll]|-[Ee][Xx][Tt][Ee][Nn][Dd][Ee][Dd])|[Mm][Ee][Dd][Ii][Aa][Pp][Aa][Rr][Tt][Nn][Ee][Rr][Ss]-[Gg][Oo][Oo][Gg][Ll][Ee]|[Oo][Aa][Ii]-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|[Cc][Hh][Aa][Tt][Gg][Pp][Tt]-[Uu][Ss][Ee][Rr]|[Pp][Ee][Rr][Pp][Ll][Ee][Xx][Ii][Tt][Yy]([Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Cc][Ll][Aa][Uu][Dd][Ee]([Bb][Oo][Tt]|-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Aa][Pp][Pp][Ll][Ee][Bb][Oo][Tt]|[Dd][Uu][Cc][Kk]([Aa][Ss][Ss][Ii][Ss][Tt]|[Dd][Uu][Cc][Kk])[Bb][Oo][Tt]|[Ww][Hh][Aa][Tt][Ss][Aa][Pp][Pp]|[Ff][Aa][Cc][Ee]([Bb][Oo][Oo][Kk][Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll][Hh][Ii][Tt]|[Bb][Oo][Tt])|[Tt][Ww][Ii][Tt][Tt][Ee][Rr][Bb][Oo][Tt]|[Tt][Ee][Ll][Ee][Gg][Rr][Aa][Mm][Bb][Oo][Tt]|[Ll][Ii][Nn][Kk][Ee][Dd][Ii][Nn][Bb][Oo][Tt]|[Ss][Ll][Aa][Cc][Kk][Bb][Oo][Tt]|[Pp][Ii][Nn][Tt][Ee][Rr][Ee][Ss][Tt]|[Dd][Ii][Ss][Cc][Oo][Rr][Dd][Bb][Oo][Tt]|[Yy][Aa][Nn][Dd][Ee][Xx]|[Bb][Aa][Ii][Dd][Uu][Ss][Pp][Ii][Dd][Ee][Rr]|[Ss][Ll][Uu][Rr][Pp]).*"
         }
       ],
       "destination": "/api/seo-page?path=/categorias/:slug/:subSlug"
@@ -168,7 +168,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
+          "value": ".*([Bb][Ii][Nn][Gg][Bb][Oo][Tt]|[Aa][Dd][Ii][Dd][Xx][Bb][Oo][Tt]|[Mm][Ss][Nn][Bb][Oo][Tt]|[Gg][Oo][Oo][Gg][Ll][Ee]([Bb][Oo][Tt]|-[Ii][Nn][Ss][Pp][Ee][Cc][Tt][Ii][Oo][Nn][Tt][Oo][Oo][Ll]|-[Ee][Xx][Tt][Ee][Nn][Dd][Ee][Dd])|[Mm][Ee][Dd][Ii][Aa][Pp][Aa][Rr][Tt][Nn][Ee][Rr][Ss]-[Gg][Oo][Oo][Gg][Ll][Ee]|[Oo][Aa][Ii]-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|[Cc][Hh][Aa][Tt][Gg][Pp][Tt]-[Uu][Ss][Ee][Rr]|[Pp][Ee][Rr][Pp][Ll][Ee][Xx][Ii][Tt][Yy]([Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Cc][Ll][Aa][Uu][Dd][Ee]([Bb][Oo][Tt]|-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Aa][Pp][Pp][Ll][Ee][Bb][Oo][Tt]|[Dd][Uu][Cc][Kk]([Aa][Ss][Ss][Ii][Ss][Tt]|[Dd][Uu][Cc][Kk])[Bb][Oo][Tt]|[Ww][Hh][Aa][Tt][Ss][Aa][Pp][Pp]|[Ff][Aa][Cc][Ee]([Bb][Oo][Oo][Kk][Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll][Hh][Ii][Tt]|[Bb][Oo][Tt])|[Tt][Ww][Ii][Tt][Tt][Ee][Rr][Bb][Oo][Tt]|[Tt][Ee][Ll][Ee][Gg][Rr][Aa][Mm][Bb][Oo][Tt]|[Ll][Ii][Nn][Kk][Ee][Dd][Ii][Nn][Bb][Oo][Tt]|[Ss][Ll][Aa][Cc][Kk][Bb][Oo][Tt]|[Pp][Ii][Nn][Tt][Ee][Rr][Ee][Ss][Tt]|[Dd][Ii][Ss][Cc][Oo][Rr][Dd][Bb][Oo][Tt]|[Yy][Aa][Nn][Dd][Ee][Xx]|[Bb][Aa][Ii][Dd][Uu][Ss][Pp][Ii][Dd][Ee][Rr]|[Ss][Ll][Uu][Rr][Pp]).*"
         }
       ],
       "destination": "/api/seo-page?path=/marcas"
@@ -179,7 +179,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
+          "value": ".*([Bb][Ii][Nn][Gg][Bb][Oo][Tt]|[Aa][Dd][Ii][Dd][Xx][Bb][Oo][Tt]|[Mm][Ss][Nn][Bb][Oo][Tt]|[Gg][Oo][Oo][Gg][Ll][Ee]([Bb][Oo][Tt]|-[Ii][Nn][Ss][Pp][Ee][Cc][Tt][Ii][Oo][Nn][Tt][Oo][Oo][Ll]|-[Ee][Xx][Tt][Ee][Nn][Dd][Ee][Dd])|[Mm][Ee][Dd][Ii][Aa][Pp][Aa][Rr][Tt][Nn][Ee][Rr][Ss]-[Gg][Oo][Oo][Gg][Ll][Ee]|[Oo][Aa][Ii]-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|[Cc][Hh][Aa][Tt][Gg][Pp][Tt]-[Uu][Ss][Ee][Rr]|[Pp][Ee][Rr][Pp][Ll][Ee][Xx][Ii][Tt][Yy]([Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Cc][Ll][Aa][Uu][Dd][Ee]([Bb][Oo][Tt]|-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Aa][Pp][Pp][Ll][Ee][Bb][Oo][Tt]|[Dd][Uu][Cc][Kk]([Aa][Ss][Ss][Ii][Ss][Tt]|[Dd][Uu][Cc][Kk])[Bb][Oo][Tt]|[Ww][Hh][Aa][Tt][Ss][Aa][Pp][Pp]|[Ff][Aa][Cc][Ee]([Bb][Oo][Oo][Kk][Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll][Hh][Ii][Tt]|[Bb][Oo][Tt])|[Tt][Ww][Ii][Tt][Tt][Ee][Rr][Bb][Oo][Tt]|[Tt][Ee][Ll][Ee][Gg][Rr][Aa][Mm][Bb][Oo][Tt]|[Ll][Ii][Nn][Kk][Ee][Dd][Ii][Nn][Bb][Oo][Tt]|[Ss][Ll][Aa][Cc][Kk][Bb][Oo][Tt]|[Pp][Ii][Nn][Tt][Ee][Rr][Ee][Ss][Tt]|[Dd][Ii][Ss][Cc][Oo][Rr][Dd][Bb][Oo][Tt]|[Yy][Aa][Nn][Dd][Ee][Xx]|[Bb][Aa][Ii][Dd][Uu][Ss][Pp][Ii][Dd][Ee][Rr]|[Ss][Ll][Uu][Rr][Pp]).*"
         }
       ],
       "destination": "/api/seo-page?path=/marcas/:slug"
@@ -190,7 +190,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
+          "value": ".*([Bb][Ii][Nn][Gg][Bb][Oo][Tt]|[Aa][Dd][Ii][Dd][Xx][Bb][Oo][Tt]|[Mm][Ss][Nn][Bb][Oo][Tt]|[Gg][Oo][Oo][Gg][Ll][Ee]([Bb][Oo][Tt]|-[Ii][Nn][Ss][Pp][Ee][Cc][Tt][Ii][Oo][Nn][Tt][Oo][Oo][Ll]|-[Ee][Xx][Tt][Ee][Nn][Dd][Ee][Dd])|[Mm][Ee][Dd][Ii][Aa][Pp][Aa][Rr][Tt][Nn][Ee][Rr][Ss]-[Gg][Oo][Oo][Gg][Ll][Ee]|[Oo][Aa][Ii]-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|[Cc][Hh][Aa][Tt][Gg][Pp][Tt]-[Uu][Ss][Ee][Rr]|[Pp][Ee][Rr][Pp][Ll][Ee][Xx][Ii][Tt][Yy]([Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Cc][Ll][Aa][Uu][Dd][Ee]([Bb][Oo][Tt]|-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Aa][Pp][Pp][Ll][Ee][Bb][Oo][Tt]|[Dd][Uu][Cc][Kk]([Aa][Ss][Ss][Ii][Ss][Tt]|[Dd][Uu][Cc][Kk])[Bb][Oo][Tt]|[Ww][Hh][Aa][Tt][Ss][Aa][Pp][Pp]|[Ff][Aa][Cc][Ee]([Bb][Oo][Oo][Kk][Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll][Hh][Ii][Tt]|[Bb][Oo][Tt])|[Tt][Ww][Ii][Tt][Tt][Ee][Rr][Bb][Oo][Tt]|[Tt][Ee][Ll][Ee][Gg][Rr][Aa][Mm][Bb][Oo][Tt]|[Ll][Ii][Nn][Kk][Ee][Dd][Ii][Nn][Bb][Oo][Tt]|[Ss][Ll][Aa][Cc][Kk][Bb][Oo][Tt]|[Pp][Ii][Nn][Tt][Ee][Rr][Ee][Ss][Tt]|[Dd][Ii][Ss][Cc][Oo][Rr][Dd][Bb][Oo][Tt]|[Yy][Aa][Nn][Dd][Ee][Xx]|[Bb][Aa][Ii][Dd][Uu][Ss][Pp][Ii][Dd][Ee][Rr]|[Ss][Ll][Uu][Rr][Pp]).*"
         }
       ],
       "destination": "/api/seo-page?path=/productos/:slug"
@@ -201,7 +201,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
+          "value": ".*([Bb][Ii][Nn][Gg][Bb][Oo][Tt]|[Aa][Dd][Ii][Dd][Xx][Bb][Oo][Tt]|[Mm][Ss][Nn][Bb][Oo][Tt]|[Gg][Oo][Oo][Gg][Ll][Ee]([Bb][Oo][Tt]|-[Ii][Nn][Ss][Pp][Ee][Cc][Tt][Ii][Oo][Nn][Tt][Oo][Oo][Ll]|-[Ee][Xx][Tt][Ee][Nn][Dd][Ee][Dd])|[Mm][Ee][Dd][Ii][Aa][Pp][Aa][Rr][Tt][Nn][Ee][Rr][Ss]-[Gg][Oo][Oo][Gg][Ll][Ee]|[Oo][Aa][Ii]-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|[Cc][Hh][Aa][Tt][Gg][Pp][Tt]-[Uu][Ss][Ee][Rr]|[Pp][Ee][Rr][Pp][Ll][Ee][Xx][Ii][Tt][Yy]([Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Cc][Ll][Aa][Uu][Dd][Ee]([Bb][Oo][Tt]|-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Aa][Pp][Pp][Ll][Ee][Bb][Oo][Tt]|[Dd][Uu][Cc][Kk]([Aa][Ss][Ss][Ii][Ss][Tt]|[Dd][Uu][Cc][Kk])[Bb][Oo][Tt]|[Ww][Hh][Aa][Tt][Ss][Aa][Pp][Pp]|[Ff][Aa][Cc][Ee]([Bb][Oo][Oo][Kk][Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll][Hh][Ii][Tt]|[Bb][Oo][Tt])|[Tt][Ww][Ii][Tt][Tt][Ee][Rr][Bb][Oo][Tt]|[Tt][Ee][Ll][Ee][Gg][Rr][Aa][Mm][Bb][Oo][Tt]|[Ll][Ii][Nn][Kk][Ee][Dd][Ii][Nn][Bb][Oo][Tt]|[Ss][Ll][Aa][Cc][Kk][Bb][Oo][Tt]|[Pp][Ii][Nn][Tt][Ee][Rr][Ee][Ss][Tt]|[Dd][Ii][Ss][Cc][Oo][Rr][Dd][Bb][Oo][Tt]|[Yy][Aa][Nn][Dd][Ee][Xx]|[Bb][Aa][Ii][Dd][Uu][Ss][Pp][Ii][Dd][Ee][Rr]|[Ss][Ll][Uu][Rr][Pp]).*"
         }
       ],
       "destination": "/api/seo-page?path=/maquillaje-barranquilla"
@@ -212,7 +212,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
+          "value": ".*([Bb][Ii][Nn][Gg][Bb][Oo][Tt]|[Aa][Dd][Ii][Dd][Xx][Bb][Oo][Tt]|[Mm][Ss][Nn][Bb][Oo][Tt]|[Gg][Oo][Oo][Gg][Ll][Ee]([Bb][Oo][Tt]|-[Ii][Nn][Ss][Pp][Ee][Cc][Tt][Ii][Oo][Nn][Tt][Oo][Oo][Ll]|-[Ee][Xx][Tt][Ee][Nn][Dd][Ee][Dd])|[Mm][Ee][Dd][Ii][Aa][Pp][Aa][Rr][Tt][Nn][Ee][Rr][Ss]-[Gg][Oo][Oo][Gg][Ll][Ee]|[Oo][Aa][Ii]-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|[Cc][Hh][Aa][Tt][Gg][Pp][Tt]-[Uu][Ss][Ee][Rr]|[Pp][Ee][Rr][Pp][Ll][Ee][Xx][Ii][Tt][Yy]([Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Cc][Ll][Aa][Uu][Dd][Ee]([Bb][Oo][Tt]|-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Aa][Pp][Pp][Ll][Ee][Bb][Oo][Tt]|[Dd][Uu][Cc][Kk]([Aa][Ss][Ss][Ii][Ss][Tt]|[Dd][Uu][Cc][Kk])[Bb][Oo][Tt]|[Ww][Hh][Aa][Tt][Ss][Aa][Pp][Pp]|[Ff][Aa][Cc][Ee]([Bb][Oo][Oo][Kk][Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll][Hh][Ii][Tt]|[Bb][Oo][Tt])|[Tt][Ww][Ii][Tt][Tt][Ee][Rr][Bb][Oo][Tt]|[Tt][Ee][Ll][Ee][Gg][Rr][Aa][Mm][Bb][Oo][Tt]|[Ll][Ii][Nn][Kk][Ee][Dd][Ii][Nn][Bb][Oo][Tt]|[Ss][Ll][Aa][Cc][Kk][Bb][Oo][Tt]|[Pp][Ii][Nn][Tt][Ee][Rr][Ee][Ss][Tt]|[Dd][Ii][Ss][Cc][Oo][Rr][Dd][Bb][Oo][Tt]|[Yy][Aa][Nn][Dd][Ee][Xx]|[Bb][Aa][Ii][Dd][Uu][Ss][Pp][Ii][Dd][Ee][Rr]|[Ss][Ll][Uu][Rr][Pp]).*"
         }
       ],
       "destination": "/api/seo-page?path=/maquillaje-clima-calido"
@@ -223,7 +223,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
+          "value": ".*([Bb][Ii][Nn][Gg][Bb][Oo][Tt]|[Aa][Dd][Ii][Dd][Xx][Bb][Oo][Tt]|[Mm][Ss][Nn][Bb][Oo][Tt]|[Gg][Oo][Oo][Gg][Ll][Ee]([Bb][Oo][Tt]|-[Ii][Nn][Ss][Pp][Ee][Cc][Tt][Ii][Oo][Nn][Tt][Oo][Oo][Ll]|-[Ee][Xx][Tt][Ee][Nn][Dd][Ee][Dd])|[Mm][Ee][Dd][Ii][Aa][Pp][Aa][Rr][Tt][Nn][Ee][Rr][Ss]-[Gg][Oo][Oo][Gg][Ll][Ee]|[Oo][Aa][Ii]-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|[Cc][Hh][Aa][Tt][Gg][Pp][Tt]-[Uu][Ss][Ee][Rr]|[Pp][Ee][Rr][Pp][Ll][Ee][Xx][Ii][Tt][Yy]([Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Cc][Ll][Aa][Uu][Dd][Ee]([Bb][Oo][Tt]|-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Aa][Pp][Pp][Ll][Ee][Bb][Oo][Tt]|[Dd][Uu][Cc][Kk]([Aa][Ss][Ss][Ii][Ss][Tt]|[Dd][Uu][Cc][Kk])[Bb][Oo][Tt]|[Ww][Hh][Aa][Tt][Ss][Aa][Pp][Pp]|[Ff][Aa][Cc][Ee]([Bb][Oo][Oo][Kk][Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll][Hh][Ii][Tt]|[Bb][Oo][Tt])|[Tt][Ww][Ii][Tt][Tt][Ee][Rr][Bb][Oo][Tt]|[Tt][Ee][Ll][Ee][Gg][Rr][Aa][Mm][Bb][Oo][Tt]|[Ll][Ii][Nn][Kk][Ee][Dd][Ii][Nn][Bb][Oo][Tt]|[Ss][Ll][Aa][Cc][Kk][Bb][Oo][Tt]|[Pp][Ii][Nn][Tt][Ee][Rr][Ee][Ss][Tt]|[Dd][Ii][Ss][Cc][Oo][Rr][Dd][Bb][Oo][Tt]|[Yy][Aa][Nn][Dd][Ee][Xx]|[Bb][Aa][Ii][Dd][Uu][Ss][Pp][Ii][Dd][Ee][Rr]|[Ss][Ll][Uu][Rr][Pp]).*"
         }
       ],
       "destination": "/api/seo-page?path=/maquillaje-viral-colombia"
@@ -234,54 +234,58 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
+          "value": ".*([Bb][Ii][Nn][Gg][Bb][Oo][Tt]|[Aa][Dd][Ii][Dd][Xx][Bb][Oo][Tt]|[Mm][Ss][Nn][Bb][Oo][Tt]|[Gg][Oo][Oo][Gg][Ll][Ee]([Bb][Oo][Tt]|-[Ii][Nn][Ss][Pp][Ee][Cc][Tt][Ii][Oo][Nn][Tt][Oo][Oo][Ll]|-[Ee][Xx][Tt][Ee][Nn][Dd][Ee][Dd])|[Mm][Ee][Dd][Ii][Aa][Pp][Aa][Rr][Tt][Nn][Ee][Rr][Ss]-[Gg][Oo][Oo][Gg][Ll][Ee]|[Oo][Aa][Ii]-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|[Cc][Hh][Aa][Tt][Gg][Pp][Tt]-[Uu][Ss][Ee][Rr]|[Pp][Ee][Rr][Pp][Ll][Ee][Xx][Ii][Tt][Yy]([Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Cc][Ll][Aa][Uu][Dd][Ee]([Bb][Oo][Tt]|-[Ss][Ee][Aa][Rr][Cc][Hh][Bb][Oo][Tt]|-[Uu][Ss][Ee][Rr])|[Aa][Pp][Pp][Ll][Ee][Bb][Oo][Tt]|[Dd][Uu][Cc][Kk]([Aa][Ss][Ss][Ii][Ss][Tt]|[Dd][Uu][Cc][Kk])[Bb][Oo][Tt]|[Ww][Hh][Aa][Tt][Ss][Aa][Pp][Pp]|[Ff][Aa][Cc][Ee]([Bb][Oo][Oo][Kk][Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll][Hh][Ii][Tt]|[Bb][Oo][Tt])|[Tt][Ww][Ii][Tt][Tt][Ee][Rr][Bb][Oo][Tt]|[Tt][Ee][Ll][Ee][Gg][Rr][Aa][Mm][Bb][Oo][Tt]|[Ll][Ii][Nn][Kk][Ee][Dd][Ii][Nn][Bb][Oo][Tt]|[Ss][Ll][Aa][Cc][Kk][Bb][Oo][Tt]|[Pp][Ii][Nn][Tt][Ee][Rr][Ee][Ss][Tt]|[Dd][Ii][Ss][Cc][Oo][Rr][Dd][Bb][Oo][Tt]|[Yy][Aa][Nn][Dd][Ee][Xx]|[Bb][Aa][Ii][Dd][Uu][Ss][Pp][Ii][Dd][Ee][Rr]|[Ss][Ll][Uu][Rr][Pp]).*"
         }
       ],
       "destination": "/api/seo-page?path=/maquillaje-original-invima-colombia"
     },
     {
+      "source": "/",
+      "destination": "/app.html"
+    },
+    {
       "source": "/catalogo",
-      "destination": "/index.html"
+      "destination": "/app.html"
     },
     {
       "source": "/categorias",
-      "destination": "/index.html"
+      "destination": "/app.html"
     },
     {
       "source": "/categorias/:slug*",
-      "destination": "/index.html"
+      "destination": "/app.html"
     },
     {
       "source": "/marcas",
-      "destination": "/index.html"
+      "destination": "/app.html"
     },
     {
       "source": "/marcas/:slug*",
-      "destination": "/index.html"
+      "destination": "/app.html"
     },
     {
       "source": "/productos/:slug*",
-      "destination": "/index.html"
+      "destination": "/app.html"
     },
     {
       "source": "/maquillaje-barranquilla",
-      "destination": "/index.html"
+      "destination": "/app.html"
     },
     {
       "source": "/maquillaje-clima-calido",
-      "destination": "/index.html"
+      "destination": "/app.html"
     },
     {
       "source": "/maquillaje-viral-colombia",
-      "destination": "/index.html"
+      "destination": "/app.html"
     },
     {
       "source": "/maquillaje-original-invima-colombia",
-      "destination": "/index.html"
+      "destination": "/app.html"
     },
     {
-      "source": "/((?!api/|assets/|catalog-backup\\.json|favicon|apple-touch-icon|robots\\.txt|sitemap\\.xml|llms\\.txt|llms-full\\.txt|indexnow-key\\.txt|site\\.webmanifest).*)",
-      "destination": "/index.html"
+      "source": "/((?!api/|assets/|app\\.html|catalog-backup\\.json|favicon|apple-touch-icon|robots\\.txt|sitemap\\.xml|llms\\.txt|llms-full\\.txt|indexnow-key\\.txt|site\\.webmanifest).*)",
+      "destination": "/app.html"
     }
   ]
 }

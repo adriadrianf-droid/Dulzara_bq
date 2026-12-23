@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
@@ -38,10 +40,40 @@ function dynamicSitemapDevPlugin(): Plugin {
   };
 }
 
+/**
+ * On Vercel, static files in dist/ are matched BEFORE vercel.json rewrites.
+ * Renaming dist/index.html -> dist/app.html on production build allows
+ * GET / with search/AI bot User-Agents (bingbot, googlebot, OAI-SearchBot, etc.)
+ * to hit the /api/seo-page?path=/ rewrite (emitting full SSR HTML + 1 H1),
+ * while human browsers fall through immediately to static CDN /app.html.
+ * Root index.html stays untouched for local Vite dev server.
+ */
+function spaEntryRenameBuildPlugin(): Plugin {
+  let outDir = 'dist';
+  return {
+    name: 'dulzara-spa-entry-rename',
+    apply: 'build',
+    configResolved(config) {
+      outDir = config.build.outDir || 'dist';
+    },
+    closeBundle() {
+      const resolvedOutDir = path.resolve(process.cwd(), outDir);
+      const srcHtml = path.join(resolvedOutDir, 'index.html');
+      const targetHtml = path.join(resolvedOutDir, 'app.html');
+      if (fs.existsSync(srcHtml)) {
+        if (fs.existsSync(targetHtml)) {
+          fs.unlinkSync(targetHtml);
+        }
+        fs.renameSync(srcHtml, targetHtml);
+      }
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
     base: '/',
-    plugins: [react(), tailwindcss(), dynamicSitemapDevPlugin()],
+    plugins: [react(), tailwindcss(), dynamicSitemapDevPlugin(), spaEntryRenameBuildPlugin()],
     build: {
       chunkSizeWarningLimit: 600,
       rollupOptions: {

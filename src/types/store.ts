@@ -203,6 +203,10 @@ export interface StoreSettings {
   instagramHandle: string;
   contactEmail: string;
   cityOrigin: string;
+  // Optional delivery ETA settings allowlisted in firestore.rules
+  immediateDeliveryEta?: string;
+  onDemandDeliveryEta?: string;
+  mixedOrderDeliveryNote?: string;
   // Hero Customization
   heroKicker?: string;
   heroTitle?: string;

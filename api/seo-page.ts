@@ -653,6 +653,7 @@ function renderHtmlDocument(opts: {
   description: string;
   canonicalUrl: string;
   ogImage: string;
+  ogImageAlt?: string;
   ogType?: string;
   robots?: string;
   jsonLd: unknown;
@@ -665,6 +666,7 @@ function renderHtmlDocument(opts: {
     description,
     canonicalUrl,
     ogImage,
+    ogImageAlt = title,
     ogType = 'website',
     robots = DEFAULT_INDEX_ROBOTS,
     jsonLd,
@@ -706,10 +708,12 @@ function renderHtmlDocument(opts: {
   <meta property="og:description" content="${escapeHtml(description)}" />
   <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
   <meta property="og:image" content="${escapeHtml(ogImage)}" />
+  <meta property="og:image:alt" content="${escapeHtml(ogImageAlt)}" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="${escapeHtml(title)}" />
   <meta name="twitter:description" content="${escapeHtml(description)}" />
   <meta name="twitter:image" content="${escapeHtml(ogImage)}" />
+  <meta name="twitter:image:alt" content="${escapeHtml(ogImageAlt)}" />
   <script id="dulzara-seo-schema" type="application/ld+json">${safeJsonLd(jsonLd)}</script>
 </head>
 <body style="font-family:system-ui,-apple-system,sans-serif;background:#FCF8FA;color:#592B40;margin:0;padding:24px;line-height:1.6;">
@@ -1747,17 +1751,22 @@ export default async function handler(
             .join('')}</ul></section>`
         : '';
 
+    const productImgHtml = isSafeHttpUrl(product.imageUrl)
+      ? `<figure style="margin:16px 0;"><img src="${escapeHtml(product.imageUrl)}" alt="${escapeHtml(brand ? `${product.name} de ${brand.name} — Dulzara` : `${product.name} — Dulzara`)}" style="max-width:420px;width:100%;height:auto;border-radius:16px;border:1px solid rgba(222,192,202,0.5);" /></figure>`
+      : '';
+
     const html = renderHtmlDocument({
       origin,
       title,
       description,
       canonicalUrl,
       ogImage,
+      ogImageAlt: brand ? `${product.name} de ${brand.name} — Dulzara` : `${product.name} — Dulzara`,
       ogType: 'product',
       robots: defaultRobots,
       jsonLd: { '@context': 'https://schema.org', '@graph': graph },
       navCategories: activeNavCategories,
-      bodyHtml: `<nav aria-label="Breadcrumb"><a href="${origin}/">Inicio</a> / <a href="${origin}/categorias">Categorías</a> / <a href="${origin}/categorias/${escapeHtml(catSlug)}">${escapeHtml(product.category)}</a>${product.subcategory && subSlug ? ` / <a href="${origin}/categorias/${escapeHtml(catSlug)}/${escapeHtml(subSlug)}">${escapeHtml(product.subcategory)}</a>` : ''} / <span>${escapeHtml(product.name)}</span></nav><h1>${escapeHtml(product.name)}</h1>${brand ? `<p>Marca: <a href="${origin}/marcas/${escapeHtml(brand.slug)}">${escapeHtml(brand.name)}</a></p>` : ''}<p><strong>${escapeHtml(formatCOP(product.price))}</strong></p><p>${escapeHtml(product.description || product.shortDescription)}</p>${shadesHtml}${productTrustHtml}${benefitsHtml}${product.howToUse ? `<section><h2>Modo de uso</h2><p>${escapeHtml(product.howToUse)}</p></section>` : ''}${product.ingredients ? `<section><h2>Ingredientes</h2><p>${escapeHtml(product.ingredients)}</p></section>` : ''}${sameBrandHtml}${relatedHtml}`,
+      bodyHtml: `<nav aria-label="Breadcrumb"><a href="${origin}/">Inicio</a> / <a href="${origin}/categorias">Categorías</a> / <a href="${origin}/categorias/${escapeHtml(catSlug)}">${escapeHtml(product.category)}</a>${product.subcategory && subSlug ? ` / <a href="${origin}/categorias/${escapeHtml(catSlug)}/${escapeHtml(subSlug)}">${escapeHtml(product.subcategory)}</a>` : ''} / <span>${escapeHtml(product.name)}</span></nav><h1>${escapeHtml(product.name)}</h1>${productImgHtml}${brand ? `<p>Marca: <a href="${origin}/marcas/${escapeHtml(brand.slug)}">${escapeHtml(brand.name)}</a></p>` : ''}<p><strong>${escapeHtml(formatCOP(product.price))}</strong></p><p>${escapeHtml(product.description || product.shortDescription)}</p>${shadesHtml}${productTrustHtml}${benefitsHtml}${product.howToUse ? `<section><h2>Modo de uso</h2><p>${escapeHtml(product.howToUse)}</p></section>` : ''}${product.ingredients ? `<section><h2>Ingredientes</h2><p>${escapeHtml(product.ingredients)}</p></section>` : ''}${sameBrandHtml}${relatedHtml}`,
     });
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -1847,16 +1856,19 @@ export default async function handler(
       `<li><a href="${origin}${escapeHtml(h.path)}">${escapeHtml(h.h1)}</a></li>`
   ).join('')}</ul></section>`;
 
+  const homeHeroImgHtml = `<figure style="margin:16px 0;"><img src="${escapeHtml(defaultOgImage)}" alt="Dulzara · Maquillaje original y skincare en Barranquilla" width="960" height="536" style="max-width:100%;height:auto;border-radius:16px;border:1px solid rgba(222,192,202,0.5);" /></figure>`;
+
   const html = renderHtmlDocument({
     origin,
     title: HOME_TITLE,
     description: HOME_DESCRIPTION,
     canonicalUrl: `${origin}/`,
     ogImage: defaultOgImage,
+    ogImageAlt: 'Dulzara · Maquillaje original y skincare en Barranquilla',
     robots: defaultRobots,
     jsonLd: { '@context': 'https://schema.org', '@graph': homeGraph },
     navCategories: activeNavCategories,
-    bodyHtml: `<h1>Dulzara · Maquillaje Original y Skincare en Barranquilla</h1><p>${escapeHtml(BRAND_INSTITUTIONAL_DEFINITION)}</p><p><a href="${origin}/catalogo">Explorar catálogo completo</a> · <a href="${origin}/categorias">Ver categorías</a> · <a href="${origin}/marcas">Ver marcas</a></p>${featuredHtml}${categoriesLinksHtml}${brandsLinksHtml}${hubsLinksHtml}${renderAeoQuestionsSectionHtml('Preguntas frecuentes sobre Dulzara', homeFaqs)}`,
+    bodyHtml: `<h1>Dulzara · Maquillaje Original y Skincare en Barranquilla</h1>${homeHeroImgHtml}<p>${escapeHtml(BRAND_INSTITUTIONAL_DEFINITION)}</p><p><a href="${origin}/catalogo">Explorar catálogo completo</a> · <a href="${origin}/categorias">Ver categorías</a> · <a href="${origin}/marcas">Ver marcas</a></p>${featuredHtml}${categoriesLinksHtml}${brandsLinksHtml}${hubsLinksHtml}${renderAeoQuestionsSectionHtml('Preguntas frecuentes sobre Dulzara', homeFaqs)}`,
   });
 
   res.setHeader('Content-Type', 'text/html; charset=utf-8');

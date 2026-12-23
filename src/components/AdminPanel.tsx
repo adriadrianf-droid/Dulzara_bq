@@ -305,7 +305,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   );
   const [settingsSavedMessage, setSettingsSavedMessage] = useState(false);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
-  const [adminActionFeedback, setAdminActionFeedback] = useState<string | null>(null);
+  const [adminActionFeedback, setAdminActionFeedback] = useState<{
+    message: string;
+    variant: 'success' | 'error';
+  } | null>(null);
 
   React.useEffect(() => {
     setSettingsForm(normalizeStoreSettings(settings));
@@ -321,11 +324,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [showResetCatalogModal, setShowResetCatalogModal] = useState(false);
   const [isResettingCatalog, setIsResettingCatalog] = useState(false);
 
-  const showFeedback = (msg: string) => {
-    setAdminActionFeedback(msg);
-    setTimeout(() => {
-      setAdminActionFeedback((current) => (current === msg ? null : current));
-    }, 3500);
+  const showFeedback = (msg: string, variant?: 'success' | 'error') => {
+    const inferredVariant: 'success' | 'error' =
+      variant ??
+      (/^(error|no se pudo|ocurri[oó] un error|firebase rechaz[oó]|tu sesi[oó]n|los datos o la imagen)/i.test(
+        msg.trim()
+      )
+        ? 'error'
+        : 'success');
+    setAdminActionFeedback({ message: msg, variant: inferredVariant });
+    setTimeout(
+      () => {
+        setAdminActionFeedback((current) => (current?.message === msg ? null : current));
+      },
+      inferredVariant === 'error' ? 6500 : 3500
+    );
   };
 
   // Image compression states
@@ -427,9 +440,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           };
 
           let compressedData = encodeAtQuality(quality);
-          // Step down quality if needed so Firestore documents with multiple photos stay well under 1 MiB
-          if (compressedData.length > maxDataUrlLength) {
-            compressedData = encodeAtQuality(Math.max(0.55, quality * 0.72));
+          // Step down quality iteratively so Base64 fallbacks stay strictly below Firestore rule limits
+          const qualitySteps = [Math.max(0.55, quality * 0.72), 0.5, 0.42, 0.34];
+          for (const nextQ of qualitySteps) {
+            if (compressedData.length <= maxDataUrlLength) break;
+            compressedData = encodeAtQuality(nextQ);
           }
           resolve(compressedData);
         };
@@ -448,7 +463,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     setIsCompressingHeroImage(true);
     try {
-      const compressedData = await compressImageFromDevice(file, 1200, 0.82);
+      const compressedData = await compressImageFromDevice(file, 1200, 0.82, 260000);
       const { url, hostedInCloud } = await finalizeAdminImage(compressedData, 'dulzara/hero');
       setSettingsForm((prev) => ({
         ...prev,
@@ -457,10 +472,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       showFeedback(
         hostedInCloud
           ? '¡Imagen subida a Cloudinary con éxito! Haz clic en "Guardar Portada" para publicarla.'
-          : '¡Imagen optimizada con éxito! Haz clic en "Guardar Portada" para publicarla.'
+          : '¡Imagen optimizada con éxito! Haz clic en "Guardar Portada" para publicarla.',
+        'success'
       );
     } catch (err) {
-      showFeedback(err instanceof Error ? err.message : 'No se pudo procesar la imagen.');
+      showFeedback(
+        err instanceof Error ? err.message : 'No se pudo procesar la imagen.',
+        'error'
+      );
     } finally {
       setIsCompressingHeroImage(false);
     }
@@ -1422,13 +1441,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setSettingsForm({ ...updated });
       onRefreshData();
       setSettingsSavedMessage(true);
+      showFeedback('Configuración guardada correctamente en Firebase.', 'success');
       setTimeout(() => setSettingsSavedMessage(false), 3000);
     } catch (err) {
-      console.error('Error saving settings:', err);
+      const firebaseCode = (err as { code?: string })?.code ?? 'unknown';
+      const firebaseMessage = err instanceof Error ? err.message : String(err ?? '');
+      console.error('Error saving settings:', {
+        code: firebaseCode,
+        message: firebaseMessage,
+        error: err,
+      });
       showFeedback(
         err instanceof Error
           ? err.message
-          : 'No se pudo guardar la configuración en Firebase. Inténtalo de nuevo.'
+          : 'No se pudo guardar la configuración en Firebase. Inténtalo de nuevo.',
+        'error'
       );
     } finally {
       setIsSavingSettings(false);
@@ -1984,14 +2011,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
         {/* Dynamic Action Feedback Alert */}
         {adminActionFeedback && (
-          <div className="p-3 bg-[#E8F3EC] border border-[#215B44]/30 rounded-2xl text-xs text-[#215B44] font-medium flex items-center justify-between animate-in fade-in duration-200 shadow-xs">
+          <div
+            role={adminActionFeedback.variant === 'error' ? 'alert' : 'status'}
+            className={`p-3 rounded-2xl text-xs font-medium flex items-center justify-between animate-in fade-in duration-200 shadow-xs border ${
+              adminActionFeedback.variant === 'error'
+                ? 'bg-[#FDF0F3] border-[#A6203F]/35 text-[#8E1B36]'
+                : 'bg-[#E8F3EC] border-[#215B44]/30 text-[#215B44]'
+            }`}
+          >
             <div className="flex items-center gap-2">
-              <CheckCircle className="w-4 h-4 text-[#215B44] shrink-0" />
-              <span>{adminActionFeedback}</span>
+              {adminActionFeedback.variant === 'error' ? (
+                <AlertTriangle className="w-4 h-4 text-[#A6203F] shrink-0" />
+              ) : (
+                <CheckCircle className="w-4 h-4 text-[#215B44] shrink-0" />
+              )}
+              <span>{adminActionFeedback.message}</span>
             </div>
             <button
+              type="button"
               onClick={() => setAdminActionFeedback(null)}
-              className="text-[#215B44] hover:text-[#215B44] p-0.5 rounded-full"
+              className={`p-0.5 rounded-full ${
+                adminActionFeedback.variant === 'error'
+                  ? 'text-[#8E1B36] hover:bg-[#A6203F]/10'
+                  : 'text-[#215B44] hover:bg-[#215B44]/10'
+              }`}
+              aria-label="Cerrar aviso"
             >
               ✕
             </button>
