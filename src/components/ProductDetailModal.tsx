@@ -16,6 +16,11 @@ import {
   isCatalogShadeAvailable,
   getMaxOrderQuantity,
 } from '../utils/availability';
+import { CLUB_DULZARA_URL } from '../utils/seoAeoContent';
+import {
+  trackClubDulzaraClick,
+  trackWhatsappAdviceClick,
+} from '../utils/analyticsEvents';
 import { SwatchCircle } from './SwatchCircle';
 import { ProductGallery, buildProductGallerySlides } from './ProductGallery';
 
@@ -290,17 +295,29 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     }
   };
 
+  const estimatedDulzipuntos = Math.floor((product.price * quantity) / 1000);
+
   const handleDirectWhatsAppQuestion = () => {
+    trackWhatsappAdviceClick({
+      item_category: product.category,
+      cart_value_cop: product.price * quantity,
+      source_location: 'product_modal',
+    });
     const shadeText =
       hasShades && selectedShade
         ? ` (${variantLabel}: ${selectedShade.name})`
         : '';
-    const msg = `¡Hola Dulzara! Me interesa el producto: *${product.name}*${shadeText} con precio de ${formatCOP(product.price)}.\nEnlace: ${productDirectUrl}\n¿Tienen disponibilidad y me pueden dar más información?`;
+    const msg = `¡Hola, Dulzara! Me interesa el producto: *${product.name}*${shadeText} con precio de ${formatCOP(product.price)}.\nEnlace: ${productDirectUrl}\n¿Tienen disponibilidad y me pueden dar más información?`;
     window.open(createWhatsAppUrl(whatsappNumber, msg), '_blank', 'noopener,noreferrer');
   };
 
   const handleShadeAdvisoryWhatsApp = () => {
-    const msg = `¡Hola Dulzara! Quiero comprar el producto *${product.name}* (${productDirectUrl}) pero tengo dudas sobre cuál tono elegir, ¿me podrían asesorar?`;
+    trackWhatsappAdviceClick({
+      item_category: product.category,
+      cart_value_cop: product.price * quantity,
+      source_location: 'product_modal_shade',
+    });
+    const msg = `¡Hola, Dulzara! Quiero comprar *${product.name}* (${productDirectUrl}) pero tengo dudas sobre cuál tono elegir, ¿me podrían asesorar?`;
     window.open(createWhatsAppUrl(whatsappNumber, msg), '_blank', 'noopener,noreferrer');
   };
 
@@ -521,7 +538,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     >
                       <MessageCircle className="w-3.5 h-3.5 text-[#215B44] shrink-0 translate-y-[0.5px] group-hover:scale-110 transition-transform" />
                       <span className="underline decoration-[#DEC0CA] underline-offset-4 group-hover:decoration-[#A84B68]">
-                        ¿Dudas con tu tono ideal? Te asesoramos por WhatsApp 💕
+                        ¿Dudas con tu tono? Te asesoramos por WhatsApp ♡
                       </span>
                     </button>
                   </div>
@@ -713,6 +730,31 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     </span>
                     <span>{stockLimitFeedback.message}</span>
                   </div>
+                )}
+
+                {estimatedDulzipuntos > 0 && (
+                  <p className="text-[11px] text-[#7A4E63] text-center sm:text-left">
+                    Con esta compra sumarías aprox.{' '}
+                    <strong className="text-[#592B40] font-semibold tabular-nums">
+                      {estimatedDulzipuntos} Dulzipuntos
+                    </strong>{' '}
+                    en{' '}
+                    <a
+                      href={CLUB_DULZARA_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() =>
+                        trackClubDulzaraClick({
+                          item_category: product.category,
+                          cart_value_cop: product.price * quantity,
+                          source_location: 'product_modal',
+                        })
+                      }
+                      className="font-semibold text-[#A84B68] underline decoration-[#DEC0CA] underline-offset-2 hover:text-[#8F3B56]"
+                    >
+                      Club Dulzara ♡
+                    </a>
+                  </p>
                 )}
               </div>
 

@@ -104,12 +104,16 @@
       "destination": "/api/llms?mode=full"
     },
     {
+      "source": "/indexnow-key.txt",
+      "destination": "/api/llms?mode=indexnow-key"
+    },
+    {
       "source": "/",
       "has": [
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|ClaudeBot|Claude-SearchBot|[Dd]iscordbot).*"
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
         }
       ],
       "destination": "/api/seo-page?path=/"
@@ -120,7 +124,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|ClaudeBot|Claude-SearchBot|[Dd]iscordbot).*"
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
         }
       ],
       "destination": "/api/seo-page?path=/catalogo"
@@ -131,7 +135,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|ClaudeBot|Claude-SearchBot|[Dd]iscordbot).*"
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
         }
       ],
       "destination": "/api/seo-page?path=/categorias"
@@ -142,7 +146,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|ClaudeBot|Claude-SearchBot|[Dd]iscordbot).*"
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
         }
       ],
       "destination": "/api/seo-page?path=/categorias/:slug"
@@ -153,7 +157,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|ClaudeBot|Claude-SearchBot|[Dd]iscordbot).*"
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
         }
       ],
       "destination": "/api/seo-page?path=/categorias/:slug/:subSlug"
@@ -164,7 +168,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|ClaudeBot|Claude-SearchBot|[Dd]iscordbot).*"
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
         }
       ],
       "destination": "/api/seo-page?path=/marcas"
@@ -175,7 +179,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|ClaudeBot|Claude-SearchBot|[Dd]iscordbot).*"
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
         }
       ],
       "destination": "/api/seo-page?path=/marcas/:slug"
@@ -186,7 +190,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|ClaudeBot|Claude-SearchBot|[Dd]iscordbot).*"
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
         }
       ],
       "destination": "/api/seo-page?path=/productos/:slug"
@@ -197,7 +201,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|ClaudeBot|Claude-SearchBot|[Dd]iscordbot).*"
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
         }
       ],
       "destination": "/api/seo-page?path=/maquillaje-barranquilla"
@@ -208,7 +212,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|ClaudeBot|Claude-SearchBot|[Dd]iscordbot).*"
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
         }
       ],
       "destination": "/api/seo-page?path=/maquillaje-clima-calido"
@@ -219,10 +223,21 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|ClaudeBot|Claude-SearchBot|[Dd]iscordbot).*"
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
         }
       ],
       "destination": "/api/seo-page?path=/maquillaje-viral-colombia"
+    },
+    {
+      "source": "/maquillaje-original-invima-colombia",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Gg]ooglebot|Google-InspectionTool|Google-Extended|Mediapartners-Google|[Bb]ingbot|[Yy]andex|[Bb]aiduspider|[Dd]uck[Dd]uck[Bb]ot|DuckAssistBot|[Ss]lurp|[Ww]hats[Aa]pp|facebookexternalhit|[Ff]acebot|[Tt]witterbot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Tt]elegram[Bb]ot|[Pp]interest|[Aa]pplebot|OAI-SearchBot|ChatGPT-User|PerplexityBot|Perplexity-User|ClaudeBot|Claude-SearchBot|Claude-User|[Dd]iscordbot).*"
+        }
+      ],
+      "destination": "/api/seo-page?path=/maquillaje-original-invima-colombia"
     },
     {
       "source": "/catalogo",
@@ -261,7 +276,11 @@
       "destination": "/index.html"
     },
     {
-      "source": "/((?!api/|assets/|catalog-backup\\.json|favicon|apple-touch-icon|robots\\.txt|sitemap\\.xml|llms\\.txt|llms-full\\.txt|site\\.webmanifest).*)",
+      "source": "/maquillaje-original-invima-colombia",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/((?!api/|assets/|catalog-backup\\.json|favicon|apple-touch-icon|robots\\.txt|sitemap\\.xml|llms\\.txt|llms-full\\.txt|indexnow-key\\.txt|site\\.webmanifest).*)",
       "destination": "/index.html"
     }
   ]

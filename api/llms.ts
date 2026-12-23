@@ -1,12 +1,17 @@
 import {
-  CANONICAL_ORIGIN,
   getWarmCatalogSnapshot,
   loadServerCatalog,
   loadStaticOrExternalBackup,
 } from './_lib/catalogCore.js';
+import { getConfiguredIndexNowKey } from './_lib/indexNow.js';
 import {
-  DEFAULT_STORE_EMAIL,
+  BRAND_CANONICAL_NAME,
+  BRAND_INSTITUTIONAL_DEFINITION,
+  CLUB_DULZARA_URL,
+  LOCAL_TRUST_STRIP_TEXT,
   SEMANTIC_HUB_LIST,
+  resolveCanonicalOrigin,
+  resolvePublicStoreEmail,
   selectProductsForSemanticHub,
   buildShippingSummaryText,
   buildHomeFaqs,
@@ -246,7 +251,7 @@ function extractRawStoreData(payload: Record<string, unknown>): LlmsCatalogBundl
       const brandName =
         isRecognizedBrand && brandId && brandNameById.has(brandId)
           ? brandNameById.get(brandId)!
-          : 'Dulzara';
+          : BRAND_CANONICAL_NAME;
 
       return {
         id: String(p.id || slug),
@@ -279,11 +284,11 @@ function extractRawStoreData(payload: Record<string, unknown>): LlmsCatalogBundl
   };
 }
 
-async function fetchEdgeCatalogForLlms(): Promise<LlmsCatalogBundle | null> {
+async function fetchEdgeCatalogForLlms(origin: string): Promise<LlmsCatalogBundle | null> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 2500);
   try {
-    const response = await fetch(`${CANONICAL_ORIGIN}/api/catalog`, {
+    const response = await fetch(`${origin}/api/catalog`, {
       method: 'GET',
       headers: { Accept: 'application/json' },
       signal: controller.signal,
@@ -302,7 +307,7 @@ async function fetchEdgeCatalogForLlms(): Promise<LlmsCatalogBundle | null> {
   }
 }
 
-async function resolveCatalogForLlms(): Promise<LlmsCatalogBundle> {
+async function resolveCatalogForLlms(origin: string): Promise<LlmsCatalogBundle> {
   // 1. Warm in-memory catalog snapshot (0 Firestore reads)
   const warm = getWarmCatalogSnapshot();
   if (warm && Array.isArray(warm.products) && warm.products.length > 0) {
@@ -321,7 +326,7 @@ async function resolveCatalogForLlms(): Promise<LlmsCatalogBundle> {
     };
   }
 
-  const edge = await fetchEdgeCatalogForLlms();
+  const edge = await fetchEdgeCatalogForLlms(origin);
   if (edge && edge.products.length > 0) {
     return edge;
   }
@@ -349,28 +354,30 @@ async function resolveCatalogForLlms(): Promise<LlmsCatalogBundle> {
   };
 }
 
-function buildSummaryMarkdown(bundle: LlmsCatalogBundle): string {
+function buildSummaryMarkdown(bundle: LlmsCatalogBundle, origin: string): string {
   const insta = normalizeInstagramHandle(bundle.settings?.instagramHandle);
   const tiktok = normalizeTiktokHandle(bundle.settings?.tiktokHandle);
   const waDigits = normalizeWhatsappDigits(bundle.settings?.whatsappNumber);
   const phoneE164 = formatE164Phone(bundle.settings?.whatsappNumber);
-  const email = (bundle.settings?.contactEmail || DEFAULT_STORE_EMAIL).trim();
+  const email = resolvePublicStoreEmail(bundle.settings?.contactEmail);
   const shippingSummary = buildShippingSummaryText(bundle.settings);
   const bqCost = Number(bundle.settings?.barranquillaShippingCost);
   const solCost = Number(bundle.settings?.soledadShippingCost);
   const freeThreshold = Number(bundle.settings?.freeShippingThreshold);
 
   const lines: string[] = [
-    '# Dulzara Store',
+    `# ${BRAND_CANONICAL_NAME}`,
     '',
-    '> Tienda online multimarca de maquillaje original, skincare y cuidado personal en Barranquilla, Soledad, Puerto Colombia, Atlántico y Colombia. Precios en pesos colombianos (COP), inventario en vivo y asesoría personalizada de tonos por WhatsApp.',
+    `> ${BRAND_INSTITUTIONAL_DEFINITION}`,
     '',
     '## Identidad y Cobertura',
-    `- **Sitio oficial:** ${CANONICAL_ORIGIN}/`,
-    '- **Categoría:** Maquillaje original, skincare y accesorios de belleza (OnlineStore / HealthAndBeautyBusiness)',
+    `- **Marca oficial:** ${BRAND_CANONICAL_NAME} (antes Dulzara Store / Dulzara Barranquilla)`,
+    `- **Sitio oficial:** ${origin}/`,
+    '- **Categoría:** Maquillaje original, skincare y accesorios de belleza (Organization / OnlineStore)',
     '- **Ciudad base:** Barranquilla, Atlántico, Colombia',
-    '- **Cobertura principal:** Barranquilla, Soledad, Puerto Colombia, Atlántico y consultas para Colombia',
+    '- **Cobertura:** Barranquilla, Soledad, Puerto Colombia, Atlántico y envíos a toda Colombia',
     '- **Moneda:** COP (Pesos Colombianos)',
+    `- **Diferenciadores:** ${LOCAL_TRUST_STRIP_TEXT}`,
     `- **Catálogo activo:** ${bundle.products.length} productos disponibles · ${bundle.brands.length} marcas verificadas · ${bundle.categories.length} categorías`,
     `- **Domicilios y envío:** ${shippingSummary}`,
   ];
@@ -382,26 +389,28 @@ function buildSummaryMarkdown(bundle: LlmsCatalogBundle): string {
     lines.push(`  - Tarifa domicilio Soledad: ${formatCopCompact(solCost)} COP`);
   }
   if (Number.isFinite(freeThreshold) && freeThreshold > 0) {
-    lines.push(`  - Envío gratis a partir de: ${formatCopCompact(freeThreshold)} COP`);
+    lines.push(`  - Envío gratis local a partir de: ${formatCopCompact(freeThreshold)} COP`);
   }
 
   lines.push(
-    `- **WhatsApp oficial (pedidos y asesoría de tonos):** https://wa.me/${waDigits} (${phoneE164})`,
+    `- **WhatsApp oficial (pedidos y asesoría de tonos):** https://api.whatsapp.com/send?phone=${waDigits} (${phoneE164})`,
     `- **Instagram oficial:** https://www.instagram.com/${insta} (@${insta})`,
     ...(tiktok ? [`- **TikTok oficial:** https://www.tiktok.com/@${tiktok} (@${tiktok})`] : []),
     `- **Correo de contacto:** ${email}`,
+    `- **Programa de fidelidad — Club Dulzara:** ${CLUB_DULZARA_URL} (niveles DulziCoqueta, DulziDiva y DulziReina; acumulas Dulzipuntos por tus compras)`,
+    `- **Política de cambios y devoluciones:** ${origin}/maquillaje-original-invima-colombia#politica-de-cambios (Ley 1480 de 2011, Art. 47 numeral 7)`,
     '',
     '## Páginas Principales',
-    `- [Inicio — Dulzara Store](${CANONICAL_ORIGIN}/): Portada con marcas reconocidas, colecciones destacadas y catálogo en vivo.`,
-    `- [Catálogo Completo](${CANONICAL_ORIGIN}/catalogo): Explorador filtrable por categoría, marca, descuentos y rango de precio en COP.`,
-    `- [Categorías de Belleza](${CANONICAL_ORIGIN}/categorias): Directorio completo de maquillaje, skincare y accesorios.`,
-    `- [Marcas Originales](${CANONICAL_ORIGIN}/marcas): Directorio de marcas verificadas disponibles en Dulzara.`,
+    `- [Inicio — Dulzara](${origin}/): Portada con marcas reconocidas, colecciones destacadas y catálogo en vivo.`,
+    `- [Catálogo Completo](${origin}/catalogo): Explorador filtrable por categoría, marca, descuentos y rango de precio en COP.`,
+    `- [Categorías de Belleza](${origin}/categorias): Directorio completo de maquillaje, skincare y accesorios.`,
+    `- [Marcas Originales](${origin}/marcas): Directorio de marcas verificadas disponibles en Dulzara.`,
     '',
     '## Guías y Colecciones Curadas (Barranquilla & Colombia)'
   );
 
   for (const hub of SEMANTIC_HUB_LIST) {
-    lines.push(`- [${hub.h1}](${CANONICAL_ORIGIN}${hub.path}): ${hub.seoDescription}`);
+    lines.push(`- [${hub.h1}](${origin}${hub.path}): ${hub.seoDescription}`);
   }
 
   if (bundle.categories.length > 0) {
@@ -412,7 +421,7 @@ function buildSummaryMarkdown(bundle: LlmsCatalogBundle): string {
       ).length;
       const desc = cat.description ? ` — ${cat.description}` : '';
       lines.push(
-        `- [${cat.name}](${CANONICAL_ORIGIN}/categorias/${cat.slug}) (${count} disponibles)${desc}`
+        `- [${cat.name}](${origin}/categorias/${cat.slug}) (${count} disponibles)${desc}`
       );
     }
   }
@@ -425,7 +434,7 @@ function buildSummaryMarkdown(bundle: LlmsCatalogBundle): string {
       ).length;
       const desc = brand.description ? ` — ${brand.description}` : '';
       lines.push(
-        `- [${brand.name}](${CANONICAL_ORIGIN}/marcas/${brand.slug}) (${count} referencias)${desc}`
+        `- [${brand.name}](${origin}/marcas/${brand.slug}) (${count} referencias)${desc}`
       );
     }
   }
@@ -433,8 +442,8 @@ function buildSummaryMarkdown(bundle: LlmsCatalogBundle): string {
   lines.push(
     '',
     '## Recursos para Motores de Búsqueda e IA',
-    `- [Catálogo Completo en Markdown (llms-full.txt)](${CANONICAL_ORIGIN}/llms-full.txt): Ficha completa de todos los productos disponibles con precios en COP, tonos, enlaces canónicos y preguntas frecuentes.`,
-    `- [Sitemap XML con Imágenes](${CANONICAL_ORIGIN}/sitemap.xml): Mapa completo de URLs indexables e imágenes de producto.`,
+    `- [Catálogo Completo en Markdown (llms-full.txt)](${origin}/llms-full.txt): Ficha completa de todos los productos disponibles con precios en COP, tonos, enlaces canónicos y respuestas verificadas.`,
+    `- [Sitemap XML con Imágenes](${origin}/sitemap.xml): Mapa completo de URLs indexables e imágenes de producto.`,
     '',
     `_Última sincronización del catálogo: ${bundle.generatedAt}_`
   );
@@ -442,8 +451,8 @@ function buildSummaryMarkdown(bundle: LlmsCatalogBundle): string {
   return lines.join('\n') + '\n';
 }
 
-function buildFullMarkdown(bundle: LlmsCatalogBundle): string {
-  const base = buildSummaryMarkdown(bundle).trimEnd();
+function buildFullMarkdown(bundle: LlmsCatalogBundle, origin: string): string {
+  const base = buildSummaryMarkdown(bundle, origin).trimEnd();
   const lines: string[] = [base, '', '---', '', '## Catálogo Completo en Vivo (Precios en COP)'];
 
   const categoryOrder = bundle.categories.map((c) => c.name);
@@ -466,7 +475,7 @@ function buildFullMarkdown(bundle: LlmsCatalogBundle): string {
     lines.push(
       '',
       `### ${categoryName} (${items.length} disponibles)`,
-      `URL de categoría: ${CANONICAL_ORIGIN}/categorias/${catSlug}`,
+      `URL de categoría: ${origin}/categorias/${catSlug}`,
       ''
     );
 
@@ -486,7 +495,7 @@ function buildFullMarkdown(bundle: LlmsCatalogBundle): string {
       const descPart = desc ? ` — ${desc}` : '';
 
       lines.push(
-        `- **[${product.name}](${CANONICAL_ORIGIN}/productos/${product.slug})** | Marca: ${product.brandName}${subcatPart} | Precio: ${priceText} | Estado: ${availabilityLabel}${shadesPart}${descPart}`
+        `- **[${product.name}](${origin}/productos/${product.slug})** | Marca: ${product.brandName}${subcatPart} | Precio: ${priceText} | Estado: ${availabilityLabel}${shadesPart}${descPart}`
       );
     }
   }
@@ -512,7 +521,7 @@ function buildFullMarkdown(bundle: LlmsCatalogBundle): string {
       brands: bundle.brands,
     });
     if (hubFaqs.length > 0) {
-      lines.push('', `### Guía: ${hub.h1} (${CANONICAL_ORIGIN}${hub.path})`);
+      lines.push('', `### Guía: ${hub.h1} (${origin}${hub.path})`);
       for (const faq of hubFaqs) {
         lines.push(`- **${faq.question}** ${faq.answer}`);
       }
@@ -522,12 +531,17 @@ function buildFullMarkdown(bundle: LlmsCatalogBundle): string {
   return lines.join('\n') + '\n';
 }
 
-function resolveMode(req: ApiRequestLike): 'summary' | 'full' {
+function resolveMode(req: ApiRequestLike): 'summary' | 'full' | 'indexnow-key' {
   const modeParam = Array.isArray(req.query?.mode) ? req.query?.mode[0] : req.query?.mode;
-  if (typeof modeParam === 'string' && modeParam.toLowerCase() === 'full') {
-    return 'full';
+  if (typeof modeParam === 'string') {
+    const normalized = modeParam.toLowerCase();
+    if (normalized === 'indexnow-key') return 'indexnow-key';
+    if (normalized === 'full') return 'full';
   }
   const url = String(req.url || '');
+  if (/indexnow-key(\.txt)?/i.test(url) || /[?&]mode=indexnow-key(&|$)/i.test(url)) {
+    return 'indexnow-key';
+  }
   if (/llms-full(\.txt)?/i.test(url) || /[?&]mode=full(&|$)/i.test(url)) {
     return 'full';
   }
@@ -544,6 +558,24 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
   }
 
   const mode = resolveMode(req);
+
+  // IndexNow verification file: /indexnow-key.txt -> /api/llms?mode=indexnow-key
+  if (mode === 'indexnow-key') {
+    const key = getConfiguredIndexNowKey();
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (!key) {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, max-age=0');
+      res.status(404).send('');
+      return;
+    }
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=3600');
+    res.status(200).send(method === 'HEAD' ? '' : key);
+    return;
+  }
+
+  const origin = resolveCanonicalOrigin();
   const now = Date.now();
   const cached = mode === 'full' ? cachedFull : cachedSummary;
 
@@ -557,8 +589,9 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     return;
   }
 
-  const bundle = await resolveCatalogForLlms();
-  const body = mode === 'full' ? buildFullMarkdown(bundle) : buildSummaryMarkdown(bundle);
+  const bundle = await resolveCatalogForLlms(origin);
+  const body =
+    mode === 'full' ? buildFullMarkdown(bundle, origin) : buildSummaryMarkdown(bundle, origin);
 
   if (mode === 'full') {
     cachedFull = { body, source: bundle.source, timestamp: now };

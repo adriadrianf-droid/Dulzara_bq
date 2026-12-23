@@ -695,6 +695,12 @@ async function run() {
     default: llmsHandler,
     resetLlmsCacheForTesting,
   } = await import('../api/llms');
+  const { notifyIndexNow } = await import('../api/_lib/indexNow');
+  const {
+    sanitizeWhatsAppTextBmp,
+    buildApiWhatsAppUrl,
+    buildApiWhatsAppShareUrl,
+  } = await import('../api/_lib/seoAeoContent');
   const realFirestoreSdk = await import('firebase/firestore');
 
   const emulator = new InMemoryFirestoreEmulator();
@@ -763,6 +769,7 @@ async function run() {
     delete process.env.ORDER_BACKUP_WEBHOOK_URL;
     delete process.env.ORDER_BACKUP_WEBHOOK_SECRET;
     delete process.env.ORDER_INTEGRITY_SECRET;
+    delete process.env.INDEXNOW_KEY;
   };
 
   // =========================================================================
@@ -1164,7 +1171,7 @@ async function run() {
         const elapsed = performance.now() - tStart;
 
         assert.ok(elapsed < 20, `WhatsApp debe abrir instantáneamente, tardó ${elapsed.toFixed(2)}ms`);
-        assert.ok(wa.whatsappUrl.startsWith('https://wa.me/573026897100?text='));
+        assert.ok(wa.whatsappUrl.startsWith('https://api.whatsapp.com/send?phone=573026897100&text='));
         assert.equal(
           instantOrder.whatsappSent,
           false,
@@ -3390,7 +3397,7 @@ async function run() {
         const prepared = storeService.prepareOrderInstant(customer, rawItems);
         const wa = createSafeWhatsAppOrderLink('573026897100', prepared);
         assert.ok(
-          wa.whatsappUrl.startsWith('https://wa.me/573026897100?text='),
+          wa.whatsappUrl.startsWith('https://api.whatsapp.com/send?phone=573026897100&text='),
           'Enlace de WhatsApp debe generarse inmediatamente durante caída total'
         );
 
@@ -4469,10 +4476,10 @@ async function run() {
   );
 
   // =========================================================================
-  // TEST 39: Unified JSON-LD @graph, AEO FAQs, hreflang, and zero fake AggregateRating across SSR routes
+  // TEST 39: Schema JSON-LD 2026 (@graph, WebSite only on /, ProductGroup, 0 FAQPage, 4 Hubs, HTML tables)
   // =========================================================================
   await test(
-    '39. SSR SEO/AEO/GEO (@graph unificado, FAQPage sincronizado con <details>, hreflang es-CO, hubs semánticos y 0 AggregateRating falsos)',
+    '39. SSR Schema 2026 (@graph unificado, WebSite solo en /, ProductGroup, 0 FAQPage JSON-LD, 4 hubs y 0 AggregateRating falsos)',
     async () => {
       resetAll();
       const origFetch = globalThis.fetch;
@@ -4500,8 +4507,16 @@ async function run() {
         return JSON.parse(matches[0][1]) as Record<string, unknown>;
       };
 
+      const slugify = (val: unknown): string =>
+        String(val || '')
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9\s-]/g, '')
+          .trim()
+          .replace(/\s+/g, '-');
+
       try {
-        // Sample a real brand with >= 1 available product & a real product slug from backup
         const firstBrand = (realStaticBackup.brands.find((b) =>
           realStaticBackup.products.some(
             (p) =>
@@ -4511,29 +4526,63 @@ async function run() {
               p.catalogAvailability !== 'out_of_stock'
           )
         ) || realStaticBackup.brands[0]) as Record<string, unknown>;
-        const firstBrandSlug = String(firstBrand.slug || firstBrand.name || '')
-          .toLowerCase()
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .replace(/[^a-z0-9\s-]/g, '')
-          .trim()
-          .replace(/\s+/g, '-');
-        const firstProdSlug = String(validSimpleProduct.slug || validSimpleProduct.name || '')
-          .toLowerCase()
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .replace(/[^a-z0-9\s-]/g, '')
-          .trim()
-          .replace(/\s+/g, '-');
+        const firstBrandSlug = slugify(firstBrand.slug || firstBrand.name);
+        const firstSimpleSlug = slugify(validSimpleProduct.slug || validSimpleProduct.name);
+
+        const brandsById = new Map(
+          realStaticBackup.brands.map((b) => [String(b.id), b as Record<string, unknown>])
+        );
+        const brandedMultiShadeProduct = realStaticBackup.products.find((p) => {
+          const shades = Array.isArray(p.shades) ? p.shades : [];
+          return (
+            p.isActive !== false &&
+            p.isRecognizedBrand === true &&
+            Boolean(p.brandId) &&
+            brandsById.has(String(p.brandId)) &&
+            shades.length >= 2 &&
+            Number(p.price) > 0
+          );
+        });
+        assert.ok(
+          brandedMultiShadeProduct,
+          'Debe existir al menos un producto con marca real y 2+ tonos en catalog-backup.json'
+        );
+        const expectedRealBrandName = String(
+          brandsById.get(String(brandedMultiShadeProduct.brandId))?.name || ''
+        );
+        const brandedMultiShadeSlug = slugify(
+          brandedMultiShadeProduct.slug || brandedMultiShadeProduct.name
+        );
+
+        const unbrandedMultiShadeProduct = realStaticBackup.products.find((p) => {
+          const shades = Array.isArray(p.shades) ? p.shades : [];
+          return (
+            p.isActive !== false &&
+            (!p.isRecognizedBrand || !p.brandId) &&
+            shades.length >= 2 &&
+            Number(p.price) > 0
+          );
+        });
+        assert.ok(
+          unbrandedMultiShadeProduct,
+          'Debe existir al menos un producto sin marca asignada y 2+ tonos en catalog-backup.json'
+        );
+        const unbrandedMultiShadeSlug = slugify(
+          unbrandedMultiShadeProduct.slug || unbrandedMultiShadeProduct.name
+        );
 
         const routesToVerify = [
           '/',
+          '/catalogo',
           '/maquillaje-barranquilla',
           '/maquillaje-clima-calido',
           '/maquillaje-viral-colombia',
+          '/maquillaje-original-invima-colombia',
           '/categorias/rostro',
           `/marcas/${firstBrandSlug}`,
-          `/productos/${firstProdSlug}`,
+          `/productos/${firstSimpleSlug}`,
+          `/productos/${brandedMultiShadeSlug}`,
+          `/productos/${unbrandedMultiShadeSlug}`,
         ];
 
         for (const routePath of routesToVerify) {
@@ -4548,61 +4597,226 @@ async function run() {
           assert.ok(html.includes('<html lang="es-CO">'), `${routePath} debe declarar lang="es-CO"`);
           assert.ok(html.includes('hreflang="es-CO"'), `${routePath} debe incluir hreflang="es-CO"`);
           assert.ok(html.includes('hreflang="x-default"'), `${routePath} debe incluir hreflang="x-default"`);
-          const isBrandWithNoAvailableStock =
-            routePath.startsWith('/marcas/') &&
-            !realStaticBackup.products.some((p) => {
-              if (p.isActive === false || p.isRecognizedBrand !== true || p.brandId !== firstBrand.id) {
-                return false;
-              }
-              if (p.catalogAvailability === 'available') return true;
-              if (p.catalogAvailability === 'unavailable' || p.catalogAvailability === 'out_of_stock') {
-                return false;
-              }
-              const shades = Array.isArray(p.shades) ? (p.shades as Array<{ stock?: number }>) : [];
-              return shades.length > 0 ? shades.some((s) => Number(s.stock) > 0) : Number(p.stock) > 0;
-            });
-          if (isBrandWithNoAvailableStock) {
-            assert.ok(
-              html.includes('content="noindex, follow"'),
-              `${routePath} sin stock disponible debe emitir white-hat noindex, follow`
-            );
-          } else {
-            assert.ok(html.includes('max-snippet:-1'), `${routePath} debe incluir max-snippet:-1`);
-          }
-          assert.equal(
-            html.includes('AggregateRating'),
-            false,
-            `${routePath} nunca debe inventar AggregateRating`
-          );
+          assert.ok(html.includes('og:site_name" content="Dulzara"'), `${routePath} debe usar og:site_name="Dulzara"`);
+          assert.equal(html.includes('AggregateRating'), false, `${routePath} nunca debe inventar AggregateRating`);
+          assert.equal(html.includes('"FAQPage"'), false, `${routePath} no debe emitir FAQPage JSON-LD deprecado`);
 
           const parsed = extractJsonLd(html);
           assert.equal(parsed['@context'], 'https://schema.org');
           const graph = parsed['@graph'] as Array<Record<string, unknown>>;
           assert.ok(Array.isArray(graph) && graph.length >= 2, `${routePath} debe tener @graph poblado`);
 
-          const storeNode = graph.find((n) => Array.isArray(n['@type']) && (n['@type'] as string[]).includes('HealthAndBeautyBusiness'));
-          assert.ok(storeNode, `${routePath} debe incluir entidad Organization + OnlineStore + HealthAndBeautyBusiness`);
-          const areaServedJson = JSON.stringify(storeNode.areaServed || []);
-          assert.ok(areaServedJson.includes('Barranquilla'), 'areaServed debe incluir Barranquilla');
-          assert.ok(areaServedJson.includes('Soledad'), 'areaServed debe incluir Soledad');
-          assert.ok(areaServedJson.includes('Puerto Colombia'), 'areaServed debe incluir Puerto Colombia');
-          assert.ok(areaServedJson.includes('Colombia'), 'areaServed debe incluir Colombia');
-
-          if (routePath === '/' || routePath.startsWith('/maquillaje-') || routePath.startsWith('/categorias/') || routePath.startsWith('/marcas/')) {
-            const faqNode = graph.find((n) => n['@type'] === 'FAQPage');
-            assert.ok(faqNode, `${routePath} debe incluir nodo FAQPage en @graph`);
-            const questions = faqNode.mainEntity as Array<{ name: string; acceptedAnswer: { text: string } }>;
-            assert.ok(Array.isArray(questions) && questions.length >= 3, `${routePath} debe incluir >=3 preguntas FAQ`);
-            assert.ok(html.includes('<details'), `${routePath} debe renderizar preguntas FAQ visibles en <details>`);
+          // WebSite MUST appear ONLY on homepage '/'
+          const websiteNodes = graph.filter((n) => n['@type'] === 'WebSite');
+          if (routePath === '/') {
+            assert.equal(websiteNodes.length, 1, 'Homepage / debe emitir exactamente 1 nodo WebSite');
+            assert.equal(websiteNodes[0].name, 'Dulzara');
+            assert.ok(
+              Array.isArray(websiteNodes[0].alternateName) &&
+                (websiteNodes[0].alternateName as string[]).includes('Dulzara Store'),
+              'WebSite alternateName debe preservar Dulzara Store'
+            );
+          } else {
+            assert.equal(
+              websiteNodes.length,
+              0,
+              `Ruta interna ${routePath} NO debe emitir nodo WebSite (encontrados: ${websiteNodes.length})`
+            );
           }
 
-          if (routePath.startsWith('/productos/')) {
+          // Organization + OnlineStore 2026 entity node
+          const orgNode = graph.find(
+            (n) =>
+              n['@id'] === 'https://dulzara.vercel.app/#organization' &&
+              Array.isArray(n['@type']) &&
+              (n['@type'] as string[]).includes('Organization') &&
+              (n['@type'] as string[]).includes('OnlineStore')
+          );
+          assert.ok(orgNode, `${routePath} debe incluir entidad ["Organization", "OnlineStore"] con @id #organization`);
+          assert.equal(orgNode.name, 'Dulzara');
+          assert.equal(orgNode.email, 'dulzara.bq@gmail.com');
+
+          // Recursive check: 0 addressRegion inside ANY DefinedRegion for CO across the entire @graph
+          const assertNoCoAddressRegionInDefinedRegion = (node: unknown, contextLabel: string) => {
+            if (!node || typeof node !== 'object') return;
+            if (Array.isArray(node)) {
+              for (const item of node) assertNoCoAddressRegionInDefinedRegion(item, contextLabel);
+              return;
+            }
+            const rec = node as Record<string, unknown>;
+            if (rec['@type'] === 'DefinedRegion' && rec.addressCountry === 'CO') {
+              assert.equal(
+                rec.addressRegion,
+                undefined,
+                `${contextLabel}: DefinedRegion para CO NO debe incluir addressRegion (Google Search solo lo soporta en US/AU/JP)`
+              );
+            }
+            for (const val of Object.values(rec)) {
+              assertNoCoAddressRegionInDefinedRegion(val, contextLabel);
+            }
+          };
+          assertNoCoAddressRegionInDefinedRegion(graph, routePath);
+
+          assert.ok(orgNode.hasShippingService, `${routePath} debe declarar hasShippingService (ShippingService)`);
+          const shippingServices = orgNode.hasShippingService as Array<Record<string, unknown>>;
+          assert.ok(
+            typeof shippingServices[0]?.description === 'string' &&
+              shippingServices[0].description.includes('Barranquilla') &&
+              shippingServices[0].description.includes('Soledad'),
+            `${routePath} ShippingService debe aclarar Barranquilla y Soledad en description`
+          );
+
+          assert.ok(orgNode.hasMerchantReturnPolicy, `${routePath} debe declarar hasMerchantReturnPolicy`);
+          const returnPolicy = orgNode.hasMerchantReturnPolicy as Record<string, unknown>;
+          assert.equal(
+            returnPolicy.merchantReturnLink,
+            'https://dulzara.vercel.app/maquillaje-original-invima-colombia#politica-de-cambios'
+          );
+
+          const memberProgram = orgNode.hasMemberProgram as Record<string, unknown>;
+          assert.ok(memberProgram && memberProgram.name === 'Club Dulzara', `${routePath} debe declarar hasMemberProgram Club Dulzara`);
+          assert.ok(
+            typeof memberProgram.description === 'string' && memberProgram.description.trim().length >= 20,
+            `${routePath} MemberProgram debe incluir propiedad obligatoria description`
+          );
+          const tiers = memberProgram.hasTiers as Array<Record<string, unknown>>;
+          assert.ok(Array.isArray(tiers) && tiers.length === 3, 'Club Dulzara debe declarar 3 niveles');
+          const tierNames = tiers.map((t) => String(t.name));
+          assert.deepEqual(tierNames, ['DulziCoqueta', 'DulziDiva', 'DulziReina']);
+          assert.equal(tiers[0].hasTierRequirement, undefined, 'DulziCoqueta (entrada gratuita) no debe tener hasTierRequirement');
+          assert.equal(
+            tiers[1].hasTierRequirement,
+            'Acumular 200 Dulzipuntos históricos en Club Dulzara',
+            'DulziDiva debe declarar hasTierRequirement de 200 Dulzipuntos'
+          );
+          assert.equal(
+            tiers[2].hasTierRequirement,
+            'Acumular 500 Dulzipuntos históricos en Club Dulzara',
+            'DulziReina debe declarar hasTierRequirement de 500 Dulzipuntos'
+          );
+          for (const tier of tiers) {
+            assert.equal(tier.hasTierBenefit, 'https://schema.org/TierBenefitLoyaltyPoints');
+          }
+
+          if (routePath === '/maquillaje-original-invima-colombia') {
+            assert.ok(
+              html.includes('id="politica-de-cambios"'),
+              'Hub 4 debe contener ancla id="politica-de-cambios"'
+            );
+          }
+
+          if (routePath.startsWith('/maquillaje-')) {
+            assert.ok(html.includes('<table'), `Hub ${routePath} debe renderizar tabla comparativa HTML <table>`);
+            assert.ok(/<h2\b[^>]*>¿/.test(html), `Hub ${routePath} debe renderizar preguntas visibles en <h2>`);
+            assert.ok(html.includes('https://api.whatsapp.com/send?'), `Hub ${routePath} debe incluir CTA WhatsApp api.whatsapp.com`);
+          }
+
+          if (routePath === '/categorias/rostro') {
+            assert.ok(html.includes('<table'), 'Categoría Rostro debe incluir tabla comparativa HTML <table>');
+            assert.ok(/<h2\b[^>]*>¿/.test(html), 'Categoría Rostro debe renderizar preguntas visibles en <h2>');
+          }
+
+          if (routePath === `/productos/${firstSimpleSlug}`) {
             const prodNode = graph.find((n) => n['@type'] === 'Product');
-            assert.ok(prodNode, 'Ficha de producto debe emitir nodo Product');
+            assert.ok(prodNode, 'Producto sin variantes debe emitir nodo Product');
             const offers = prodNode.offers as Record<string, unknown>;
             assert.equal(offers.priceCurrency, 'COP');
             assert.ok(Number(offers.price) > 0, 'Product Offer debe tener precio real > 0');
-            assert.equal((offers.seller as Record<string, unknown>)?.['@id'], 'https://dulzara.vercel.app/#store');
+            assert.equal(offers.itemCondition, 'https://schema.org/NewCondition');
+            assert.equal((offers.seller as Record<string, unknown>)?.['@id'], 'https://dulzara.vercel.app/#organization');
+            assert.equal(
+              offers.shippingDetails,
+              undefined,
+              'Offer no debe incluir shippingDetails plano para heredar Organization.hasShippingService'
+            );
+            if (!validSimpleProduct.isRecognizedBrand || !validSimpleProduct.brandId) {
+              assert.equal(prodNode.brand, undefined, 'Producto sin marca no debe usar Dulzara como brand');
+            }
+          }
+
+          if (
+            routePath === `/productos/${brandedMultiShadeSlug}` ||
+            routePath === `/productos/${unbrandedMultiShadeSlug}`
+          ) {
+            const isBrandedRoute = routePath === `/productos/${brandedMultiShadeSlug}`;
+            const groupNode = graph.find((n) => n['@type'] === 'ProductGroup');
+            assert.ok(groupNode, 'Producto con 2+ tonos debe emitir nodo ProductGroup');
+            assert.ok(Array.isArray(groupNode.image) && (groupNode.image as string[]).length >= 1, 'ProductGroup padre debe incluir image');
+            assert.ok(typeof groupNode.description === 'string' && groupNode.description.length > 0, 'ProductGroup padre debe incluir description');
+            assert.ok(typeof groupNode.url === 'string' && groupNode.url.startsWith('https://'), 'ProductGroup padre debe incluir url');
+
+            if (isBrandedRoute) {
+              const groupBrand = groupNode.brand as Record<string, unknown> | undefined;
+              assert.ok(groupBrand, 'Producto con marca real debe incluir brand en ProductGroup');
+              assert.equal(
+                groupBrand.name,
+                expectedRealBrandName,
+                `ProductGroup debe emitir marca real "${expectedRealBrandName}" y nunca Dulzara`
+              );
+              assert.notEqual(groupBrand.name, 'Dulzara');
+            } else {
+              assert.equal(
+                groupNode.brand,
+                undefined,
+                'Producto sin marca asignada NO debe declarar Dulzara como brand en ProductGroup'
+              );
+            }
+
+            const variants = groupNode.hasVariant as Array<Record<string, unknown>>;
+            assert.ok(Array.isArray(variants) && variants.length >= 2, 'ProductGroup debe declarar hasVariant con >=2 tonos');
+            const seenSkus = new Set<string>();
+            for (const variant of variants) {
+              assert.equal(variant['@type'], 'Product', 'Cada variante debe ser @type Product');
+              assert.ok(typeof variant.sku === 'string' && variant.sku.trim().length > 0, 'Cada variante debe incluir sku');
+              assert.equal(seenSkus.has(variant.sku), false, `SKU duplicado detectado en variante: ${variant.sku}`);
+              seenSkus.add(variant.sku);
+              assert.ok(
+                typeof variant.image === 'string' && /^https?:\/\//i.test(variant.image),
+                'Cada variante debe incluir image http(s) válida'
+              );
+              assert.ok(
+                typeof variant.description === 'string' && variant.description.trim().length > 0,
+                'Cada variante debe incluir description'
+              );
+              assert.ok(
+                typeof variant.url === 'string' && /^https?:\/\//i.test(variant.url),
+                'Cada variante debe incluir url válida'
+              );
+              if (isBrandedRoute) {
+                assert.equal(
+                  (variant.brand as Record<string, unknown> | undefined)?.name,
+                  expectedRealBrandName,
+                  'Cada variante con marca real debe conservar la marca real del fabricante'
+                );
+              } else {
+                assert.equal(
+                  variant.brand,
+                  undefined,
+                  'Variante sin marca asignada no debe declarar Dulzara como brand'
+                );
+              }
+              const vOffer = variant.offers as Record<string, unknown>;
+              assert.ok(vOffer, 'Cada variante debe incluir offers');
+              assert.ok(typeof vOffer.url === 'string' && /^https?:\/\//i.test(vOffer.url), 'offers debe incluir url');
+              assert.equal(vOffer.priceCurrency, 'COP', 'offers debe usar priceCurrency COP');
+              assert.ok(Number(vOffer.price) > 0, 'offers debe tener precio > 0');
+              assert.ok(
+                vOffer.availability === 'https://schema.org/InStock' ||
+                  vOffer.availability === 'https://schema.org/OutOfStock',
+                `offers.availability debe ser InStock o OutOfStock (recibido: ${String(vOffer.availability)})`
+              );
+              assert.equal(vOffer.itemCondition, 'https://schema.org/NewCondition', 'offers debe incluir itemCondition NewCondition');
+              assert.equal(
+                (vOffer.seller as Record<string, unknown>)?.['@id'],
+                'https://dulzara.vercel.app/#organization',
+                'offers.seller debe apuntar a #organization'
+              );
+              assert.equal(
+                vOffer.shippingDetails,
+                undefined,
+                'Offer en variante no debe incluir shippingDetails plano para heredar Organization.hasShippingService'
+              );
+            }
           }
         }
 
@@ -4614,10 +4828,10 @@ async function run() {
   );
 
   // =========================================================================
-  // TEST 40: /llms.txt & /llms-full.txt (GEO Markdown endpoints) — valid, clean, resilient
+  // TEST 40: /llms.txt, /llms-full.txt & /indexnow-key.txt (GEO & IndexNow endpoints)
   // =========================================================================
   await test(
-    '40. /llms.txt y /llms-full.txt sirven Markdown válido para motores de IA sin campos privados, sin Base64 y con resiliencia 200 ante 429',
+    '40. /llms.txt, /llms-full.txt y /indexnow-key.txt sirven salidas válidas con rebrand Dulzara, Club Dulzara y resiliencia 200/404',
     async () => {
       resetAll();
       const origFetch = globalThis.fetch;
@@ -4644,12 +4858,17 @@ async function run() {
           'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
         );
         const sumBody = String(sumRes.getBody());
-        assert.ok(sumBody.startsWith('# Dulzara Store'), '/llms.txt debe iniciar con H1 # Dulzara Store');
+        assert.ok(sumBody.startsWith('# Dulzara\n'), '/llms.txt debe iniciar con H1 # Dulzara');
+        assert.ok(sumBody.includes('Dulzara (antes Dulzara Store)'), '/llms.txt debe incluir continuidad Dulzara (antes Dulzara Store)');
+        assert.ok(sumBody.includes('https://dulzipoints.vercel.app/'), '/llms.txt debe incluir Club Dulzara');
         assert.ok(sumBody.includes('https://dulzara.vercel.app/maquillaje-barranquilla'));
         assert.ok(sumBody.includes('https://dulzara.vercel.app/maquillaje-clima-calido'));
         assert.ok(sumBody.includes('https://dulzara.vercel.app/maquillaje-viral-colombia'));
+        assert.ok(sumBody.includes('https://dulzara.vercel.app/maquillaje-original-invima-colombia'));
         assert.ok(sumBody.includes('https://dulzara.vercel.app/llms-full.txt'));
         assert.ok(sumBody.includes('https://dulzara.vercel.app/sitemap.xml'));
+        assert.ok(sumBody.includes('https://api.whatsapp.com/send?phone='));
+        assert.ok(sumBody.includes('dulzara.bq@gmail.com'));
 
         const fullRes = createMockApiRes();
         await llmsHandler({ method: 'GET', url: '/llms-full.txt', query: { mode: 'full' } }, fullRes.res);
@@ -4661,11 +4880,27 @@ async function run() {
         assert.ok(fullBody.includes('COP'), '/llms-full.txt debe incluir precios en COP');
         assert.ok(fullBody.includes('Preguntas Frecuentes Verificadas (AEO)'), '/llms-full.txt debe incluir bloque AEO');
 
-        // Zero private fields or Base64 leaks in either output
-        for (const forbidden of ['supplierCost', 'supplierStatus', 'supplierName', 'physicalStockBackup', 'data:image/']) {
-          assert.equal(sumBody.includes(forbidden), false, `/llms.txt no debe filtrar ${forbidden}`);
-          assert.equal(fullBody.includes(forbidden), false, `/llms-full.txt no debe filtrar ${forbidden}`);
+        // Zero private fields, Base64 leaks, or wa.me links in either output
+        for (const forbidden of ['supplierCost', 'supplierStatus', 'supplierName', 'physicalStockBackup', 'data:image/', 'wa.me']) {
+          assert.equal(sumBody.includes(forbidden), false, `/llms.txt no debe contener ${forbidden}`);
+          assert.equal(fullBody.includes(forbidden), false, `/llms-full.txt no debe contener ${forbidden}`);
         }
+
+        // IndexNow key route: 404 no-store when INDEXNOW_KEY unset
+        delete process.env.INDEXNOW_KEY;
+        const missingKeyRes = createMockApiRes();
+        await llmsHandler({ method: 'GET', url: '/indexnow-key.txt', query: { mode: 'indexnow-key' } }, missingKeyRes.res);
+        assert.equal(missingKeyRes.getStatus(), 404, '/indexnow-key.txt debe responder 404 cuando INDEXNOW_KEY no está configurada');
+        assert.equal(missingKeyRes.getHeaders()['cache-control'], 'no-store, max-age=0');
+
+        // IndexNow key route: 200 text/plain exact key when INDEXNOW_KEY is configured
+        process.env.INDEXNOW_KEY = 'dulzara-test-indexnow-key-2026';
+        const validKeyRes = createMockApiRes();
+        await llmsHandler({ method: 'GET', url: '/indexnow-key.txt', query: { mode: 'indexnow-key' } }, validKeyRes.res);
+        assert.equal(validKeyRes.getStatus(), 200, '/indexnow-key.txt debe responder 200 cuando INDEXNOW_KEY existe');
+        assert.equal(validKeyRes.getHeaders()['content-type'], 'text/plain; charset=utf-8');
+        assert.equal(String(validKeyRes.getBody()), 'dulzara-test-indexnow-key-2026');
+        delete process.env.INDEXNOW_KEY;
 
         // Method guard
         const postRes = createMockApiRes();
@@ -4675,16 +4910,17 @@ async function run() {
 
         assert.equal(firestoreCalls, 0, '/api/llms no debe consultar Firestore directamente');
       } finally {
+        delete process.env.INDEXNOW_KEY;
         globalThis.fetch = origFetch;
       }
     }
   );
 
   // =========================================================================
-  // TEST 41: Image-enriched XML sitemap & Semantic Hubs presence
+  // TEST 41: Image-enriched XML sitemap & all 4 Semantic Hubs presence
   // =========================================================================
   await test(
-    '41. /api/sitemap genera XML válido con xmlns:image, <image:image>, <lastmod> reales y los 3 hubs semánticos',
+    '41. /api/sitemap genera XML válido con xmlns:image, <image:image>, marca Dulzara y los 4 hubs semánticos',
     async () => {
       resetAll();
       const origFetch = globalThis.fetch;
@@ -4713,6 +4949,8 @@ async function run() {
         assert.ok(xml.includes('https://dulzara.vercel.app/maquillaje-barranquilla</loc>'));
         assert.ok(xml.includes('https://dulzara.vercel.app/maquillaje-clima-calido</loc>'));
         assert.ok(xml.includes('https://dulzara.vercel.app/maquillaje-viral-colombia</loc>'));
+        assert.ok(xml.includes('https://dulzara.vercel.app/maquillaje-original-invima-colombia</loc>'));
+        assert.equal(xml.includes('Dulzara Store'), false, 'Sitemap <image:title> debe usar Dulzara (sin Dulzara Store)');
         assert.equal(xml.includes('data:image/'), false, 'Sitemap nunca debe incluir URIs Base64');
         assert.equal(
           fs.existsSync(path.join(process.cwd(), 'public', 'sitemap.xml')),
@@ -4726,31 +4964,45 @@ async function run() {
   );
 
   // =========================================================================
-  // TEST 42: robots.txt & vercel.json AI crawler policies and rewrites
+  // TEST 42: robots.txt (Disallow repeated in EVERY User-agent block), vercel.json & 7 serverless functions budget
   // =========================================================================
   await test(
-    '42. public/robots.txt y vercel.json permiten crawlers de Google/IA, protegen rutas privadas y enrutan /llms.txt + hubs semánticos',
+    '42. public/robots.txt blindado por bloque, vercel.json con bots IA 2026 + /indexnow-key.txt + 4 hubs y exactamente 7 funciones en api/',
     async () => {
       const robotsTxt = fs.readFileSync(path.join(process.cwd(), 'public', 'robots.txt'), 'utf8');
-      for (const bot of [
+      const requiredBots = [
         'Googlebot',
         'Bingbot',
         'OAI-SearchBot',
         'ChatGPT-User',
         'PerplexityBot',
+        'Perplexity-User',
         'ClaudeBot',
         'Claude-SearchBot',
+        'Claude-User',
         'Applebot',
+        'DuckAssistBot',
         'Google-Extended',
-      ]) {
-        assert.ok(robotsTxt.includes(`User-agent: ${bot}`), `robots.txt debe permitir explícitamente a ${bot}`);
+        '*',
+      ];
+      for (const bot of requiredBots) {
+        assert.ok(robotsTxt.includes(`User-agent: ${bot}`), `robots.txt debe declarar bloque explícito para ${bot}`);
+      }
+
+      // RFC 9309: verify EVERY User-agent block repeats all 4 private Disallow rules
+      const blocks = robotsTxt.split(/\n(?=User-agent:\s)/).filter((b) => b.startsWith('User-agent:'));
+      assert.ok(blocks.length >= requiredBots.length, `Se esperaban >=${requiredBots.length} bloques User-agent en robots.txt`);
+      for (const block of blocks) {
+        const uaLine = block.split('\n')[0].trim();
+        for (const privatePath of ['/admin', '/api/orders', '/api/verify-orders', '/api/catalog-revalidate']) {
+          assert.ok(
+            block.includes(`Disallow: ${privatePath}`),
+            `Bloque "${uaLine}" en robots.txt debe repetir Disallow: ${privatePath}`
+          );
+        }
       }
       assert.ok(robotsTxt.includes('Allow: /llms.txt'));
       assert.ok(robotsTxt.includes('Allow: /llms-full.txt'));
-      assert.ok(robotsTxt.includes('Disallow: /admin'));
-      assert.ok(robotsTxt.includes('Disallow: /api/orders'));
-      assert.ok(robotsTxt.includes('Disallow: /api/verify-orders'));
-      assert.ok(robotsTxt.includes('Disallow: /api/catalog-revalidate'));
       assert.ok(robotsTxt.includes('Sitemap: https://dulzara.vercel.app/sitemap.xml'));
 
       const vercelConfig = JSON.parse(
@@ -4765,6 +5017,26 @@ async function run() {
         includeFiles.includes('api/_lib/**'),
         'vercel.json includeFiles debe incluir api/_lib/**'
       );
+
+      // Verify exact 7 serverless functions budget in api/
+      const apiFunctions = fs
+        .readdirSync(path.join(process.cwd(), 'api'))
+        .filter((f) => f.endsWith('.ts') && !f.startsWith('_'))
+        .sort();
+      assert.deepEqual(
+        apiFunctions,
+        [
+          'catalog-revalidate.ts',
+          'catalog.ts',
+          'llms.ts',
+          'orders.ts',
+          'seo-page.ts',
+          'sitemap.ts',
+          'verify-orders.ts',
+        ],
+        `api/ debe mantener exactamente las 7 funciones serverless (encontradas: ${apiFunctions.join(', ')})`
+      );
+
       const seoPageSrc = fs.readFileSync(path.join(process.cwd(), 'api', 'seo-page.ts'), 'utf8');
       const llmsSrc = fs.readFileSync(path.join(process.cwd(), 'api', 'llms.ts'), 'utf8');
       const sitemapSrc = fs.readFileSync(path.join(process.cwd(), 'api', 'sitemap.ts'), 'utf8');
@@ -4784,12 +5056,20 @@ async function run() {
       const rewrites = vercelConfig.rewrites || [];
       assert.ok(rewrites.some((r) => r.source === '/llms.txt' && r.destination === '/api/llms?mode=summary'));
       assert.ok(rewrites.some((r) => r.source === '/llms-full.txt' && r.destination === '/api/llms?mode=full'));
+      assert.ok(rewrites.some((r) => r.source === '/indexnow-key.txt' && r.destination === '/api/llms?mode=indexnow-key'));
 
-      for (const hubPath of ['/maquillaje-barranquilla', '/maquillaje-clima-calido', '/maquillaje-viral-colombia']) {
+      for (const hubPath of [
+        '/maquillaje-barranquilla',
+        '/maquillaje-clima-calido',
+        '/maquillaje-viral-colombia',
+        '/maquillaje-original-invima-colombia',
+      ]) {
         const botRule = rewrites.find((r) => r.source === hubPath && Array.isArray(r.has) && r.destination === `/api/seo-page?path=${hubPath}`);
         assert.ok(botRule, `vercel.json debe tener rewrite SSR para bots en ${hubPath}`);
         const uaRegex = botRule.has?.[0]?.value || '';
-        assert.ok(uaRegex.includes('OAI-SearchBot') && uaRegex.includes('PerplexityBot') && uaRegex.includes('ClaudeBot'));
+        for (const botToken of ['OAI-SearchBot', 'PerplexityBot', 'Perplexity-User', 'ClaudeBot', 'Claude-User', 'DuckAssistBot']) {
+          assert.ok(uaRegex.includes(botToken), `Bot regex en ${hubPath} debe incluir ${botToken}`);
+        }
         assert.ok(
           rewrites.some((r) => r.source === hubPath && !r.has && r.destination === '/index.html'),
           `vercel.json debe tener SPA fallback a /index.html para ${hubPath}`
@@ -4799,18 +5079,58 @@ async function run() {
   );
 
   // =========================================================================
-  // TEST 43: Technical SEO hygiene (index.html es-CO + hreflang + api/tsconfig.json clean)
+  // TEST 43: Technical SEO hygiene (index.html Schema 2026 + site.webmanifest + api/tsconfig.json clean)
   // =========================================================================
   await test(
-    '43. Higiene SEO técnica: index.html (lang="es-CO", hreflang, @graph) y api/tsconfig.json limpio sin "types": ["node"]',
+    '43. Higiene SEO técnica: index.html (Dulzara Site Name, Schema 2026, 0 AggregateRating), site.webmanifest y api/tsconfig.json limpio',
     async () => {
       const indexHtml = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
       assert.ok(indexHtml.includes('<html lang="es-CO">'), 'index.html debe usar lang="es-CO"');
       assert.ok(indexHtml.includes('hreflang="es-CO"'), 'index.html debe incluir hreflang="es-CO"');
       assert.ok(indexHtml.includes('hreflang="x-default"'), 'index.html debe incluir hreflang="x-default"');
       assert.ok(indexHtml.includes('max-snippet:-1'), 'index.html debe incluir max-snippet:-1');
-      assert.ok(indexHtml.includes('HealthAndBeautyBusiness'), 'index.html @graph debe incluir HealthAndBeautyBusiness');
+      assert.ok(indexHtml.includes('og:site_name" content="Dulzara"'), 'index.html debe declarar og:site_name="Dulzara"');
+      assert.ok(indexHtml.includes('application-name" content="Dulzara"'), 'index.html debe declarar application-name="Dulzara"');
+      assert.ok(indexHtml.includes('https://dulzara.vercel.app/#organization'), 'index.html @graph debe usar @id #organization');
+      assert.ok(indexHtml.includes('"hasShippingService"'), 'index.html debe declarar hasShippingService');
+      assert.ok(indexHtml.includes('"hasMerchantReturnPolicy"'), 'index.html debe declarar hasMerchantReturnPolicy');
+      assert.ok(indexHtml.includes('"hasMemberProgram"'), 'index.html debe declarar hasMemberProgram');
+      assert.ok(indexHtml.includes('dulzara.bq@gmail.com'), 'index.html debe usar dulzara.bq@gmail.com');
       assert.equal(indexHtml.includes('AggregateRating'), false, 'index.html nunca debe incluir AggregateRating inventado');
+      assert.equal(indexHtml.includes('HealthAndBeautyBusiness'), false, 'index.html debe migrar a ["Organization", "OnlineStore"]');
+
+      // Parse index.html JSON-LD to validate DefinedRegion (0 addressRegion for CO) and MemberProgram
+      const indexLdMatch = indexHtml.match(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/i);
+      assert.ok(indexLdMatch, 'index.html debe contener script JSON-LD válido');
+      const indexGraph = (JSON.parse(indexLdMatch[1]) as { '@graph': Array<Record<string, unknown>> })['@graph'];
+      const indexOrg = indexGraph.find((n) => n['@id'] === 'https://dulzara.vercel.app/#organization')!;
+      assert.ok(indexOrg, 'index.html debe incluir nodo #organization');
+      const checkIndexDefinedRegion = (node: unknown) => {
+        if (!node || typeof node !== 'object') return;
+        if (Array.isArray(node)) {
+          for (const item of node) checkIndexDefinedRegion(item);
+          return;
+        }
+        const rec = node as Record<string, unknown>;
+        if (rec['@type'] === 'DefinedRegion' && rec.addressCountry === 'CO') {
+          assert.equal(rec.addressRegion, undefined, 'index.html DefinedRegion para CO no debe tener addressRegion');
+        }
+        for (const val of Object.values(rec)) checkIndexDefinedRegion(val);
+      };
+      checkIndexDefinedRegion(indexGraph);
+      const indexMp = indexOrg.hasMemberProgram as Record<string, unknown>;
+      assert.ok(typeof indexMp?.description === 'string' && indexMp.description.length >= 20, 'index.html MemberProgram debe incluir description');
+      const indexTiers = indexMp.hasTiers as Array<Record<string, unknown>>;
+      assert.equal(indexTiers[0]?.hasTierRequirement, undefined);
+      assert.equal(indexTiers[1]?.hasTierRequirement, 'Acumular 200 Dulzipuntos históricos en Club Dulzara');
+      assert.equal(indexTiers[2]?.hasTierRequirement, 'Acumular 500 Dulzipuntos históricos en Club Dulzara');
+
+      const manifest = JSON.parse(
+        fs.readFileSync(path.join(process.cwd(), 'public', 'site.webmanifest'), 'utf8')
+      ) as { name?: string; short_name?: string; description?: string };
+      assert.equal(manifest.name, 'Dulzara');
+      assert.equal(manifest.short_name, 'Dulzara');
+      assert.ok(String(manifest.description || '').includes('Dulzara (antes Dulzara Store)'));
 
       const apiTsconfig = JSON.parse(
         fs.readFileSync(path.join(process.cwd(), 'api', 'tsconfig.json'), 'utf8')
@@ -4823,10 +5143,188 @@ async function run() {
     }
   );
 
+  // =========================================================================
+  // TEST 44: BMP-Safe api.whatsapp.com/send conversion bridge & zero wa.me/astral emojis
+  // =========================================================================
+  await test(
+    '44. Puente de conversión WhatsApp BMP-safe (api.whatsapp.com/send, 0 wa.me, 0 emojis astrales > U+FFFF, preserva ♡ y ✨)',
+    async () => {
+      // 1. Direct sanitizer & URL builder checks
+      const dirty = '¡Hola, Dulzara! 🌸💖 Quiero mi labial ✨ ♡ 💄\uFFFD';
+      const clean = sanitizeWhatsAppTextBmp(dirty);
+      assert.ok(clean.includes('¡Hola, Dulzara!'), 'Debe preservar el saludo ¡Hola, Dulzara!');
+      assert.ok(clean.includes('✨'), 'Debe preservar el símbolo BMP ✨');
+      assert.ok(clean.includes('♡'), 'Debe preservar el símbolo BMP ♡');
+      assert.equal(clean.includes('\uFFFD'), false, 'Debe eliminar caracteres de reemplazo \\uFFFD');
+      for (const ch of clean) {
+        const cp = ch.codePointAt(0) ?? 0;
+        assert.ok(cp <= 0xffff, `No deben quedar emojis astrales (> U+FFFF), encontrado U+${cp.toString(16)}`);
+      }
+
+      const sendUrl = buildApiWhatsAppUrl('573122568522', dirty);
+      assert.ok(sendUrl.startsWith('https://api.whatsapp.com/send?phone=573122568522&text='));
+      const decodedText = new URL(sendUrl).searchParams.get('text') || '';
+      assert.ok(decodedText.includes('♡') && decodedText.includes('✨'));
+      for (const ch of decodedText) {
+        assert.ok((ch.codePointAt(0) ?? 0) <= 0xffff);
+      }
+
+      const shareUrl = buildApiWhatsAppShareUrl(dirty);
+      assert.ok(shareUrl.startsWith('https://api.whatsapp.com/send?text='));
+
+      // 2. Order message BMP-safety + greeting verification
+      const sampleOrder = {
+        id: 'DLZ-BMP-2026',
+        customer: {
+          fullName: 'Valeria Gómez',
+          phone: '3121112233',
+          department: 'Atlántico',
+          city: 'Barranquilla',
+          address: 'Cra 53 #80-20',
+          neighborhood: 'Alto Prado',
+        },
+        items: [
+          {
+            productId: String(validSimpleProduct.id),
+            name: String(validSimpleProduct.name),
+            price: Number(validSimpleProduct.price),
+            quantity: 1,
+            imageUrl: String(validSimpleProduct.imageUrl || ''),
+          },
+        ],
+        subtotal: Number(validSimpleProduct.price),
+        shippingCost: 10000,
+        total: Number(validSimpleProduct.price) + 10000,
+        status: 'pending' as const,
+        createdAt: new Date().toISOString(),
+        whatsappSent: false,
+      };
+      const wa = createSafeWhatsAppOrderLink('573122568522', sampleOrder);
+      assert.ok(wa.whatsappUrl.startsWith('https://api.whatsapp.com/send?phone=573122568522&text='));
+      assert.ok(wa.fullMessage.includes('¡Hola, Dulzara!'), 'Mensaje de pedido debe saludar a Dulzara');
+      assert.ok(wa.fullMessage.includes('TOTAL ESTIMADO'), 'Mensaje de pedido debe preservar TOTAL ESTIMADO');
+      for (const ch of wa.fullMessage) {
+        assert.ok((ch.codePointAt(0) ?? 0) <= 0xffff, 'Mensaje de pedido no debe contener emojis astrales');
+      }
+
+      // 3. Zero runtime wa.me URLs across src/, api/, index.html
+      const scanTargets = [
+        path.join(process.cwd(), 'index.html'),
+        path.join(process.cwd(), 'src', 'utils', 'formatters.ts'),
+        path.join(process.cwd(), 'src', 'components', 'ProductPageView.tsx'),
+        path.join(process.cwd(), 'src', 'components', 'ProductDetailModal.tsx'),
+        path.join(process.cwd(), 'src', 'components', 'SemanticHubView.tsx'),
+        path.join(process.cwd(), 'src', 'components', 'Footer.tsx'),
+        path.join(process.cwd(), 'api', 'seo-page.ts'),
+        path.join(process.cwd(), 'api', 'llms.ts'),
+      ];
+      for (const filePath of scanTargets) {
+        const content = fs.readFileSync(filePath, 'utf8');
+        assert.equal(
+          content.includes('https://wa.me'),
+          false,
+          `${path.relative(process.cwd(), filePath)} no debe contener enlaces https://wa.me`
+        );
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 45: IndexNow non-blocking helper, Club Dulzara zero-COP-value discipline & zero .js duplicates
+  // =========================================================================
+  await test(
+    '45. IndexNow no bloqueante (no-op sin clave + envío seguro con timeout), Club Dulzara sin valor COP/punto y 0 residuos .js en src/utils/',
+    async () => {
+      resetAll();
+      const origFetch = globalThis.fetch;
+
+      try {
+        // 1. Clean no-op when INDEXNOW_KEY is unset (0 fetch calls)
+        let fetchCalls = 0;
+        globalThis.fetch = (async () => {
+          fetchCalls += 1;
+          return { ok: true, status: 200 } as unknown as Response;
+        }) as typeof fetch;
+
+        delete process.env.INDEXNOW_KEY;
+        const noopResult = await notifyIndexNow(['https://dulzara.vercel.app/']);
+        assert.equal(noopResult.submitted, false);
+        assert.equal(noopResult.reason, 'missing_key');
+        assert.equal(fetchCalls, 0, 'notifyIndexNow no debe hacer llamadas de red cuando falta INDEXNOW_KEY');
+
+        // 2. Valid POST payload when INDEXNOW_KEY is configured
+        process.env.INDEXNOW_KEY = 'dulzara-indexnow-secret-123';
+        let capturedUrl = '';
+        let capturedPayloadRaw = '';
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          fetchCalls += 1;
+          capturedUrl = String(input);
+          capturedPayloadRaw = String(init?.body || '{}');
+          return { ok: true, status: 202 } as unknown as Response;
+        }) as typeof fetch;
+
+        const okResult = await notifyIndexNow([
+          'https://dulzara.vercel.app/',
+          'https://dulzara.vercel.app/maquillaje-original-invima-colombia',
+        ]);
+        const capturedBody = JSON.parse(capturedPayloadRaw) as Record<string, unknown>;
+        assert.equal(okResult.submitted, true);
+        assert.equal(okResult.status, 202);
+        assert.equal(capturedUrl, 'https://api.indexnow.org/indexnow');
+        assert.equal(capturedBody.host, 'dulzara.vercel.app');
+        assert.equal(capturedBody.key, 'dulzara-indexnow-secret-123');
+        assert.equal(capturedBody.keyLocation, 'https://dulzara.vercel.app/indexnow-key.txt');
+
+        // 3. Network failure must NEVER throw (non-blocking guarantee)
+        globalThis.fetch = (async () => {
+          throw new Error('ECONNRESET');
+        }) as typeof fetch;
+        const errResult = await notifyIndexNow(['https://dulzara.vercel.app/']);
+        assert.equal(errResult.submitted, false);
+        assert.equal(errResult.reason, 'network_error');
+
+        // 4. Club Dulzara teaser must exist and NEVER disclose a COP value per point
+        const clubFiles = [
+          'src/components/CartDrawer.tsx',
+          'src/components/ProductPageView.tsx',
+          'src/components/ProductDetailModal.tsx',
+          'api/seo-page.ts',
+          'api/llms.ts',
+        ];
+        const forbiddenPointValuePatterns = [
+          /valor\s+por\s+punto/i,
+          /cada\s+dulzipunto\s+vale/i,
+          /punto\s*=\s*\$/i,
+          /pesos?\s+por\s+(cada\s+)?dulzipunto/i,
+        ];
+        for (const rel of clubFiles) {
+          const content = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+          assert.ok(content.includes('Club Dulzara'), `${rel} debe incluir referencia a Club Dulzara`);
+          for (const pat of forbiddenPointValuePatterns) {
+            assert.equal(pat.test(content), false, `${rel} nunca debe exponer valor en COP por punto`);
+          }
+        }
+
+        // 5. Zero redundant .js files in src/utils/
+        const jsFilesInUtils = fs
+          .readdirSync(path.join(process.cwd(), 'src', 'utils'))
+          .filter((f) => f.endsWith('.js'));
+        assert.deepEqual(
+          jsFilesInUtils,
+          [],
+          `src/utils/ no debe contener archivos .js residuales (encontrados: ${jsFilesInUtils.join(', ')})`
+        );
+      } finally {
+        delete process.env.INDEXNOW_KEY;
+        globalThis.fetch = origFetch;
+      }
+    }
+  );
+
   // Print summary
   const passed = results.filter((r) => r.pass).length;
   const failed = results.filter((r) => !r.pass);
-  console.log('\n=== DULZARA STORE — VERIFICACIÓN REAL END-TO-END ===');
+  console.log('\n=== DULZARA — VERIFICACIÓN REAL END-TO-END ===');
   for (const r of results) {
     console.log(`${r.pass ? '✅' : '❌'} ${r.name}${r.pass ? '' : `\n   → ${r.detail}`}`);
   }

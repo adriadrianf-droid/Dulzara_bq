@@ -37,6 +37,15 @@ import {
   isCatalogProductAvailable,
   isCatalogShadeAvailable,
 } from '../utils/availability';
+import {
+  buildApiWhatsAppShareUrl,
+  CLUB_DULZARA_URL,
+  type SemanticHubSlug,
+} from '../utils/seoAeoContent';
+import {
+  trackClubDulzaraClick,
+  trackWhatsappAdviceClick,
+} from '../utils/analyticsEvents';
 import { SwatchCircle } from './SwatchCircle';
 import { ProductCard } from './ProductCard';
 import { BrandLogoStage } from './BrandLogoCard';
@@ -66,6 +75,7 @@ interface ProductPageViewProps {
   onNavigateCategories: () => void;
   onNavigateCategory: (category: string, subcategory?: string | null) => void;
   onNavigateBrand: (brand: Brand) => void;
+  onNavigateHub?: (hubSlug: SemanticHubSlug, hashAnchor?: string) => void;
 }
 
 export const ProductPageView: React.FC<ProductPageViewProps> = ({
@@ -88,6 +98,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
   onNavigateCategories,
   onNavigateCategory,
   onNavigateBrand,
+  onNavigateHub,
 }) => {
   const [quantity, setQuantity] = useState(1);
   const [justAdded, setJustAdded] = useState(false);
@@ -410,19 +421,31 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
     }
   };
 
-  const shareWhatsAppHref = `https://wa.me/?text=${encodeURIComponent(
+  const estimatedDulzipuntos = Math.floor((product.price * quantity) / 1000);
+
+  const shareWhatsAppHref = buildApiWhatsAppShareUrl(
     `Mira este producto en Dulzara: ${product.name} (${formatCOP(product.price)}) ${productDirectUrl}`
-  )}`;
+  );
 
   const handleDirectWhatsAppQuestion = () => {
+    trackWhatsappAdviceClick({
+      item_category: product.category,
+      cart_value_cop: product.price * quantity,
+      source_location: 'product_page',
+    });
     const shadeText =
       hasShades && selectedShade ? ` (${variantLabel}: ${selectedShade.name})` : '';
-    const msg = `¡Hola Dulzara! Me interesa el producto: *${product.name}*${shadeText} con precio de ${formatCOP(product.price)}.\nEnlace: ${productDirectUrl}\n¿Tienen disponibilidad y me pueden dar más información?`;
+    const msg = `¡Hola, Dulzara! Me interesa el producto: *${product.name}*${shadeText} con precio de ${formatCOP(product.price)}.\nEnlace: ${productDirectUrl}\n¿Tienen disponibilidad y me pueden dar más información?`;
     window.open(createWhatsAppUrl(settings.whatsappNumber, msg), '_blank', 'noopener,noreferrer');
   };
 
   const handleShadeAdvisoryWhatsApp = () => {
-    const msg = `¡Hola Dulzara! Quiero comprar el producto *${product.name}* (${productDirectUrl}) pero tengo dudas sobre cuál tono elegir, ¿me podrían asesorar?`;
+    trackWhatsappAdviceClick({
+      item_category: product.category,
+      cart_value_cop: product.price * quantity,
+      source_location: 'product_page_shade',
+    });
+    const msg = `¡Hola, Dulzara! Quiero comprar *${product.name}* (${productDirectUrl}) pero tengo dudas sobre cuál tono elegir, ¿me podrían asesorar?`;
     window.open(createWhatsAppUrl(settings.whatsappNumber, msg), '_blank', 'noopener,noreferrer');
   };
 
@@ -882,8 +905,8 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                 <MessageCircle className="w-3.5 h-3.5 text-[#215B44] shrink-0" />
                 <span className="underline decoration-[#DEC0CA] underline-offset-4 hover:decoration-[#A84B68]">
                   {hasShades
-                    ? '¿Dudas con tu tono? Te asesoramos'
-                    : 'Consultar por WhatsApp'}
+                    ? '¿Dudas con tu tono? Te asesoramos por WhatsApp ♡'
+                    : 'Consultar por WhatsApp ♡'}
                 </span>
               </button>
 
@@ -912,7 +935,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                 <a
                   href={shareWhatsAppHref}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   aria-label="Compartir producto por WhatsApp"
                   title="Compartir por WhatsApp"
                   className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-[#E8F3EC] hover:bg-[#215B44] border border-[#215B44]/30 text-[#215B44] hover:text-white transition-colors"
@@ -921,6 +944,33 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                 </a>
               </div>
             </div>
+
+            {estimatedDulzipuntos > 0 && (
+              <div className="pt-2 border-t border-[#DEC0CA]/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#7A4E63]">
+                <span>
+                  Con esta compra sumarías aprox.{' '}
+                  <strong className="text-[#592B40] font-semibold tabular-nums">
+                    {estimatedDulzipuntos} Dulzipuntos
+                  </strong>{' '}
+                  en{' '}
+                  <a
+                    href={CLUB_DULZARA_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() =>
+                      trackClubDulzaraClick({
+                        item_category: product.category,
+                        cart_value_cop: product.price * quantity,
+                        source_location: 'product_page',
+                      })
+                    }
+                    className="font-semibold text-[#A84B68] underline decoration-[#DEC0CA] underline-offset-2 hover:text-[#8F3B56]"
+                  >
+                    Club Dulzara ♡
+                  </a>
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Description, Benefits, How to Use, Ingredients */}
@@ -969,18 +1019,35 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
               </div>
             )}
 
-            {/* Trust Strip */}
+            {/* Compact Trust Block (Originality, Gift Packaging, Shipping, Return Policy) */}
             <div className="p-4 bg-[#FBF5F7] rounded-2xl border border-[#DEC0CA]/45 space-y-2 text-xs text-[#592B40]">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-[#A84B68] shrink-0" />
-                <span>Productos 100% originales con garantía de frescura</span>
+              <div className="flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#A84B68] shrink-0 mt-0.5" />
+                <span>
+                  <strong>100% original con lote verificable</strong> y sellado de origen · Empaque de regalo perfumado en cada pedido.
+                </span>
               </div>
-              <div className="flex items-center gap-2">
-                <Truck className="w-4 h-4 text-[#A84B68] shrink-0" />
+              <div className="flex items-start gap-2">
+                <Truck className="w-4 h-4 text-[#A84B68] shrink-0 mt-0.5" />
                 <span>
                   Domicilios en Barranquilla y Soledad · Envío gratis desde{' '}
-                  <strong className="text-[#A84B68]">{formatCOP(settings.freeShippingThreshold)}</strong>
+                  <strong className="text-[#A84B68]">{formatCOP(settings.freeShippingThreshold)}</strong> · Envíos a toda Colombia.
                 </span>
+              </div>
+              <div className="pt-1.5 border-t border-[#DEC0CA]/35 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#7A4E63]">
+                <span>Cuidamos la higiene cosmética y tus garantías legales.</span>
+                <a
+                  href="/maquillaje-original-invima-colombia#politica-de-cambios"
+                  onClick={(e) => {
+                    if (!onNavigateHub) return;
+                    handleLinkClick(e, () =>
+                      onNavigateHub('maquillaje-original-invima-colombia', 'politica-de-cambios')
+                    );
+                  }}
+                  className="font-semibold text-[#A84B68] underline decoration-[#DEC0CA] underline-offset-2 hover:text-[#8F3B56]"
+                >
+                  Ver política de cambios y garantías
+                </a>
               </div>
             </div>
           </div>

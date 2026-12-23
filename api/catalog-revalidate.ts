@@ -4,6 +4,8 @@ import {
   resolveAllowedCorsOrigin,
   verifyAdminFirebaseToken,
 } from './_lib/catalogCore.js';
+import { getConfiguredIndexNowKey, notifyIndexNow } from './_lib/indexNow.js';
+import { resolveCanonicalOrigin, SEMANTIC_HUB_LIST } from './_lib/seoAeoContent.js';
 
 interface ApiRequestLike {
   method?: string;
@@ -179,6 +181,50 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
       ? { published: false, targets: [], skippedReason: 'stale_or_non_primary_source' }
       : await publishPersistentCatalogBackup(fresh, { force: forceBackup });
 
+  // Non-blocking IndexNow ping (clean no-op if process.env.INDEXNOW_KEY is unset; 2s cap, never throws)
+  let indexNowResult: Record<string, unknown> = {
+    submitted: false,
+    reason: 'missing_key',
+    urlCount: 0,
+  };
+  if (getConfiguredIndexNowKey()) {
+    try {
+      const canonicalOrigin = resolveCanonicalOrigin();
+      const toSlugLite = (raw: unknown): string =>
+        String(raw || '')
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/(^-|-$)/g, '');
+      const urlsToSubmit: string[] = [
+        `${canonicalOrigin}/`,
+        `${canonicalOrigin}/catalogo`,
+        `${canonicalOrigin}/categorias`,
+        `${canonicalOrigin}/marcas`,
+        ...SEMANTIC_HUB_LIST.map((hub) => `${canonicalOrigin}${hub.path}`),
+      ];
+      for (const cat of fresh.categories.slice(0, 20)) {
+        const slug = toSlugLite(cat.slug || cat.name);
+        if (slug) urlsToSubmit.push(`${canonicalOrigin}/categorias/${slug}`);
+      }
+      for (const brand of fresh.brands.slice(0, 40)) {
+        const slug = toSlugLite(brand.slug || brand.name);
+        if (slug) urlsToSubmit.push(`${canonicalOrigin}/marcas/${slug}`);
+      }
+      for (const prod of fresh.products.slice(0, 250)) {
+        const slug = toSlugLite(prod.slug || prod.name);
+        if (slug) urlsToSubmit.push(`${canonicalOrigin}/productos/${slug}`);
+      }
+      indexNowResult = (await notifyIndexNow(
+        urlsToSubmit,
+        canonicalOrigin
+      )) as unknown as Record<string, unknown>;
+    } catch {
+      indexNowResult = { submitted: false, reason: 'network_error', urlCount: 0 };
+    }
+  }
+
   res.status(200).send(
     JSON.stringify({
       ok: true,
@@ -193,6 +239,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         categories: fresh.categories.length,
       },
       backup: backupResult,
+      indexNow: indexNowResult,
     })
   );
 }

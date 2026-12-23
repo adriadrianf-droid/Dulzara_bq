@@ -68,8 +68,10 @@ import {
   SEMANTIC_HUBS,
   buildHomeFaqs,
   buildCategoryFaqs,
+  buildCategoryComparisonTable,
   type SemanticHubSlug,
 } from './utils/seoAeoContent';
+import { trackWhatsappAdviceClick } from './utils/analyticsEvents';
 import type { CheckoutOrderResult } from './components/CheckoutModal';
 
 // Lazy load modals, standalone route views & admin modules to keep initial mobile JS bundle lean
@@ -443,7 +445,7 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleNavigateHub = (hubSlug: SemanticHubSlug) => {
+  const handleNavigateHub = (hubSlug: SemanticHubSlug, hashAnchor?: string) => {
     setActiveView('semantic-hub');
     setActiveHubSlug(hubSlug);
     setActiveBrandSlug(null);
@@ -455,8 +457,21 @@ export default function App() {
     clearDiscountsFilter();
     setQuickViewProduct(null);
     setSearchQuery('');
-    pushPath(SEMANTIC_HUBS[hubSlug].path, { view: 'semantic-hub', hubSlug });
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    const cleanAnchor = hashAnchor ? hashAnchor.replace(/^#/, '').trim() : '';
+    const targetPath = cleanAnchor
+      ? `${SEMANTIC_HUBS[hubSlug].path}#${cleanAnchor}`
+      : SEMANTIC_HUBS[hubSlug].path;
+    pushPath(targetPath, { view: 'semantic-hub', hubSlug });
+    if (cleanAnchor) {
+      window.setTimeout(() => {
+        const el = document.getElementById(cleanAnchor);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }, 120);
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const handleToggleDiscounts = () => {
@@ -1320,8 +1335,9 @@ export default function App() {
   };
 
   const handleOpenWhatsAppAdvice = () => {
+    trackWhatsappAdviceClick({ source_location: 'site_advice' });
     const msg =
-      '¡Hola equipo Dulzara! Me gustaría recibir asesoría personalizada sobre sus productos y tonos.';
+      '¡Hola, Dulzara! Me gustaría recibir asesoría personalizada sobre sus productos y tonos.';
     window.open(createWhatsAppUrl(settings.whatsappNumber, msg), '_blank', 'noopener,noreferrer');
   };
 
@@ -1410,8 +1426,10 @@ export default function App() {
     [settings, customerProducts.length, brands, availableCategories]
   );
 
-  const categoryFaqs = useMemo(() => {
-    if (activeView !== 'category-detail' || !activeCategory) return [];
+  const { categoryFaqs, categoryComparisonTable } = useMemo(() => {
+    if (activeView !== 'category-detail' || !activeCategory) {
+      return { categoryFaqs: [], categoryComparisonTable: null };
+    }
     const matching = customerProducts.filter((p) => {
       if (p.category !== activeCategory) return false;
       if (
@@ -1422,12 +1440,15 @@ export default function App() {
       }
       return true;
     });
-    return buildCategoryFaqs({
-      categoryName: activeCategory,
-      subcategoryName: activeSubcategory,
-      products: matching,
-      settings,
-    });
+    return {
+      categoryFaqs: buildCategoryFaqs({
+        categoryName: activeCategory,
+        subcategoryName: activeSubcategory,
+        products: matching,
+        settings,
+      }),
+      categoryComparisonTable: buildCategoryComparisonTable(activeCategory, matching),
+    };
   }, [activeView, activeCategory, activeSubcategory, customerProducts, settings]);
 
   const renderCatalogSection = () => (
@@ -2013,6 +2034,7 @@ export default function App() {
                 handleSelectCategory(cat, sub || null, { scrollTop: true })
               }
               onNavigateBrand={handleNavigateBrand}
+              onNavigateHub={handleNavigateHub}
             />
           </Suspense>
         ) : isStandaloneCatalogOrCategory ? (
@@ -2020,9 +2042,10 @@ export default function App() {
             {renderCatalogSection()}
             {activeView === 'category-detail' && !searchQuery && categoryFaqs.length > 0 && (
               <AeoFaqSection
-                title={`Preguntas frecuentes sobre ${activeSubcategory || activeCategory}`}
+                title={`Preguntas frecuentes sobre ${activeSubcategory || activeCategory} en Dulzara`}
                 subtitle="Stock real en vivo, precios en COP y domicilios en Barranquilla y Soledad."
                 faqs={categoryFaqs}
+                comparisonTable={categoryComparisonTable}
               />
             )}
           </>
@@ -2117,10 +2140,10 @@ export default function App() {
             {/* Full Interactive Catalog on Home */}
             {renderCatalogSection()}
 
-            {/* Answer-First AEO FAQs synced 100% with Home FAQPage JSON-LD */}
+            {/* Answer-First AEO FAQs (visible H2 questions + direct answers, zero FAQPage JSON-LD) */}
             {!searchQuery && homeFaqs.length > 0 && (
               <AeoFaqSection
-                title="Preguntas frecuentes sobre Dulzara Store"
+                title="Preguntas frecuentes sobre Dulzara"
                 subtitle="Todo sobre entregas en Barranquilla y Soledad, marcas originales y asesoría de tonos."
                 faqs={homeFaqs}
               />

@@ -173,7 +173,7 @@ export const DEFAULT_SETTINGS: StoreSettings = {
   barranquillaShippingCost: 10000,
   soledadShippingCost: 10000,
   instagramHandle: '@dulzara_bq',
-  contactEmail: 'contacto@dulzara.com',
+  contactEmail: 'dulzara.bq@gmail.com',
   cityOrigin: 'Barranquilla Atlántico, Colombia',
   ...DEFAULT_HERO_SETTINGS,
 };

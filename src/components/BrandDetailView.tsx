@@ -20,7 +20,7 @@ import {
   OFFICIAL_CATEGORIES,
 } from '../types/store';
 import { getBrandSlug, CANONICAL_ORIGIN } from '../utils/seo';
-import { buildBrandFaqs } from '../utils/seoAeoContent';
+import { buildBrandComparisonTable, buildBrandFaqs } from '../utils/seoAeoContent';
 import {
   formatCOP,
   getSpanishWordVariants,
@@ -134,6 +134,11 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
       settings,
     });
   }, [brand, allBrandProducts, settings]);
+
+  const brandComparisonTable = useMemo(() => {
+    if (!brand || allBrandProducts.length < 2) return null;
+    return buildBrandComparisonTable(brand, allBrandProducts);
+  }, [brand, allBrandProducts]);
 
   const brandCategories = useMemo(() => {
     const orderedNames =
@@ -952,9 +957,10 @@ export const BrandDetailView: React.FC<BrandDetailViewProps> = ({
 
       {brandFaqs.length > 0 && (
         <AeoFaqSection
-          title={`Preguntas frecuentes sobre ${brand.name}`}
+          title={`Preguntas frecuentes sobre ${brand.name} en Dulzara`}
           subtitle="Disponibilidad real, precios en pesos colombianos y envíos desde Barranquilla."
           faqs={brandFaqs}
+          comparisonTable={brandComparisonTable}
           className="!px-0 !py-4"
         />
       )}

@@ -3,7 +3,16 @@ import { MessageCircle, Heart, ShieldCheck, Truck, Instagram } from 'lucide-reac
 import { StoreSettings, Brand, CategoryItem, OFFICIAL_CATEGORIES } from '../types/store';
 import { createWhatsAppUrl, formatCOP } from '../utils/formatters';
 import { getBrandSlug, getCategorySlug } from '../utils/seo';
-import { SEMANTIC_HUB_LIST, type SemanticHubSlug } from '../utils/seoAeoContent';
+import {
+  BRAND_INSTITUTIONAL_DEFINITION,
+  CLUB_DULZARA_URL,
+  SEMANTIC_HUB_LIST,
+  type SemanticHubSlug,
+} from '../utils/seoAeoContent';
+import {
+  trackClubDulzaraClick,
+  trackWhatsappAdviceClick,
+} from '../utils/analyticsEvents';
 
 interface FooterProps {
   settings: StoreSettings;
@@ -16,7 +25,7 @@ interface FooterProps {
   onNavigateCategories?: () => void;
   onNavigateBrands?: () => void;
   onSelectBrand?: (brand: Brand) => void;
-  onNavigateHub?: (hubSlug: SemanticHubSlug) => void;
+  onNavigateHub?: (hubSlug: SemanticHubSlug, hashAnchor?: string) => void;
 }
 
 export const Footer: React.FC<FooterProps> = ({
@@ -34,7 +43,7 @@ export const Footer: React.FC<FooterProps> = ({
 }) => {
   const whatsappUrl = createWhatsAppUrl(
     settings.whatsappNumber,
-    '¡Hola equipo Dulzara! Tengo una consulta sobre sus productos.'
+    '¡Hola, Dulzara! Tengo una consulta sobre sus productos.'
   );
 
   const cleanInsta = settings.instagramHandle
@@ -77,13 +86,14 @@ export const Footer: React.FC<FooterProps> = ({
               </span>
             </div>
             <p className="text-xs text-[#7A4E63] leading-relaxed max-w-sm">
-              Tienda multimarca colombiana dedicada a la belleza, maquillaje y cuidado personal. Fórmulas originales y pigmentos sofisticados para realzar tu delicadeza con total autenticidad.
+              {BRAND_INSTITUTIONAL_DEFINITION}
             </p>
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               <a
                 href={whatsappUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
+                onClick={() => trackWhatsappAdviceClick({ source_location: 'footer' })}
                 className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-full bg-[#E8F3EC] border border-[#215B44]/25 text-[#215B44] hover:bg-[#215B44] hover:text-white text-xs font-semibold transition-colors"
               >
                 <MessageCircle className="w-3.5 h-3.5 shrink-0" />
@@ -221,6 +231,32 @@ export const Footer: React.FC<FooterProps> = ({
                     </a>
                   </li>
                 ))}
+                <li>
+                  <a
+                    href="/maquillaje-original-invima-colombia#politica-de-cambios"
+                    onClick={(e) =>
+                      handleLinkClick(e, () => {
+                        if (onNavigateHub) {
+                          onNavigateHub('maquillaje-original-invima-colombia', 'politica-de-cambios');
+                        }
+                      })
+                    }
+                    className="hover:text-[#A84B68] transition-colors inline-block"
+                  >
+                    Política de cambios y garantías
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href={CLUB_DULZARA_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => trackClubDulzaraClick({ source_location: 'footer' })}
+                    className="hover:text-[#A84B68] font-medium text-[#592B40] transition-colors inline-block"
+                  >
+                    Club Dulzara (Dulzipuntos) ♡
+                  </a>
+                </li>
               </ul>
             </div>
           </div>

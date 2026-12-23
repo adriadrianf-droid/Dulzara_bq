@@ -431,9 +431,9 @@ export default async function handler(
     };
 
     const primaryImg = getStringField(fields, 'imageUrl').trim();
-    pushImg(primaryImg, `${name} | Dulzara Store`);
+    pushImg(primaryImg, `${name} | Dulzara`);
     for (const extra of getStringArrayField(fields, 'galleryImages').slice(0, 4)) {
-      pushImg(extra, `${name} - Vista galería | Dulzara Store`);
+      pushImg(extra, `${name} - Vista galería | Dulzara`);
     }
 
     if (categorySlug) {
@@ -441,7 +441,7 @@ export default async function handler(
       if (prodImages.length > 0 && !categorySampleImage.has(categorySlug)) {
         categorySampleImage.set(categorySlug, {
           loc: prodImages[0].loc,
-          title: `${categoryName} en Dulzara Store`,
+          title: `${categoryName} en Dulzara`,
         });
       }
       if (subcategorySlug) {
@@ -480,7 +480,7 @@ export default async function handler(
       images: [
         {
           loc: SITE_DEFAULT_OG_IMAGE,
-          title: 'Dulzara Store · Maquillaje original y belleza en Barranquilla',
+          title: 'Dulzara · Maquillaje original y skincare en Barranquilla',
         },
       ],
     },
@@ -502,7 +502,7 @@ export default async function handler(
       changefreq: 'daily',
       priority: '0.9',
     },
-    // Curated Semantic Hubs (Barranquilla, Clima Cálido, Viral Colombia)
+    // Curated Semantic Hubs (Barranquilla, Clima Cálido, Viral Colombia, Original e INVIMA)
     ...SEMANTIC_HUB_LIST.map((hub) => ({
       loc: `${CANONICAL_ORIGIN}${hub.path}`,
       lastmod: catalogLastmod,
@@ -548,7 +548,7 @@ export default async function handler(
     const catImg = getStringField(fields, 'imageUrl').trim();
     const fallbackCatImg = categorySampleImage.get(slug) || categorySampleImage.get(nameSlug);
     const catImages: SitemapImage[] = isSafeHttpUrl(catImg)
-      ? [{ loc: catImg, title: `${name} en Dulzara Store` }]
+      ? [{ loc: catImg, title: `${name} en Dulzara` }]
       : fallbackCatImg
       ? [fallbackCatImg]
       : [];
@@ -633,7 +633,7 @@ export default async function handler(
       changefreq: 'weekly',
       priority: '0.85',
       images: isSafeHttpUrl(logoUrl)
-        ? [{ loc: logoUrl, title: `${name} original en Dulzara Store` }]
+        ? [{ loc: logoUrl, title: `${name} original en Dulzara` }]
         : undefined,
     });
   }

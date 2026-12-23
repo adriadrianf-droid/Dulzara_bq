@@ -1,4 +1,5 @@
 import { CustomerInfo, OrderItem, VariantType } from '../types/store';
+import { sanitizeWhatsAppTextBmp } from './seoAeoContent';
 
 /**
  * Returns the capitalized Spanish label for a product's variantType
@@ -44,7 +45,7 @@ export function formatCOP(amount: number): string {
 }
 
 /**
- * Builds a clear, professional WhatsApp message for finalizing the order
+ * Builds a clear, professional, BMP-safe WhatsApp message for finalizing the order
  */
 export function buildWhatsAppMessage(
   orderId: string,
@@ -70,7 +71,8 @@ export function buildWhatsAppMessage(
     ? `\n*Observaciones:* ${customer.notes.trim()}`
     : '';
 
-  return `*NUEVO PEDIDO DULZARA*
+  return sanitizeWhatsAppTextBmp(`*¡Hola, Dulzara!* ♡
+*NUEVO PEDIDO DULZARA*
 Ref: *#${orderId}*
 *----------------------------------------*
 
@@ -95,18 +97,18 @@ ${itemsText}
 _Dulzara confirmará disponibilidad, precio final y entrega al responder este mensaje._
 
 *----------------------------------------*
-*Hola equipo Dulzara,* he creado mi pedido a través de la tienda web y deseo confirmarlo. ¡Quedo atento(a) para coordinar el envío!`;
+He creado mi pedido en la tienda online de Dulzara y deseo confirmarlo. ¡Quedo atento(a) para coordinar el envío! ✨`);
 }
 
 /**
- * Maximum safe URL length for wa.me links across mobile iOS Safari, Android Chrome,
- * and WhatsApp app handoff without silent truncation or URI rejection.
+ * Maximum safe URL length for api.whatsapp.com/send links across mobile iOS Safari,
+ * Android Chrome, and WhatsApp app handoff without silent truncation or URI rejection.
  */
 export const MAX_SAFE_WHATSAPP_URL_LENGTH = 3500;
 
 /**
- * Builds a compact WhatsApp summary for very large orders (e.g. 50-150+ items)
- * that would exceed wa.me URL limits if sent in full, while preserving order reference,
+ * Builds a compact BMP-safe WhatsApp summary for very large orders (e.g. 50-150+ items)
+ * that would exceed URL limits if sent in full, while preserving order reference,
  * delivery details, totals, and the leading items.
  */
 export function buildCompactWhatsAppMessage(
@@ -140,7 +142,8 @@ export function buildCompactWhatsAppMessage(
       ? `\n... y *${remainingCount} referencia(s) adicional(es)* (${items.length} líneas / ${totalUnits} unidades en total).\n_(Resumen compacto por límite de WhatsApp; puedo pegar la lista completa aquí o validarla con la Ref *#${orderId}*)_`
       : '';
 
-  return `*NUEVO PEDIDO DULZARA*
+  return sanitizeWhatsAppTextBmp(`*¡Hola, Dulzara!* ♡
+*NUEVO PEDIDO DULZARA*
 Ref: *#${orderId}*
 *----------------------------------------*
 
@@ -161,11 +164,12 @@ ${previewText}${moreNote}
 • *TOTAL ESTIMADO:* *${formatCOP(total)}*
 _Dulzara confirmará disponibilidad, precio final y entrega al responder este mensaje._
 
-*Hola equipo Dulzara,* deseo confirmar mi pedido *#${orderId}*.`;
+Deseo confirmar mi pedido *#${orderId}* en Dulzara. ✨`);
 }
 
 /**
- * Creates the direct wa.me URL with normalized international prefix
+ * Creates the direct https://api.whatsapp.com/send URL with normalized international prefix
+ * and strict BMP-safe UTF-8 text sanitization (zero 4-byte astral emojis, zero U+FFFD).
  */
 export function createWhatsAppUrl(phoneNumber: string, message: string): string {
   // Clean phone number: keep only digits
@@ -181,11 +185,12 @@ export function createWhatsAppUrl(phoneNumber: string, message: string): string 
 
   // Fallback if empty or invalid
   if (!cleanPhone) {
-    cleanPhone = '573124567890';
+    cleanPhone = '573122568522';
   }
 
-  const encodedMessage = encodeURIComponent(message);
-  return `https://wa.me/${cleanPhone}?text=${encodedMessage}`;
+  const safeMessage = sanitizeWhatsAppTextBmp(message);
+  const encodedMessage = encodeURIComponent(safeMessage);
+  return `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodedMessage}`;
 }
 
 export interface SafeWhatsAppOrderLink {

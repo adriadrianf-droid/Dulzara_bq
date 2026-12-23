@@ -12,6 +12,7 @@ import {
   getCityShippingCost,
   type SubmitOrderBackgroundResult,
 } from '../services/storeService';
+import { trackWhatsappOrderClick } from '../utils/analyticsEvents';
 import { SwatchCircle } from './SwatchCircle';
 
 const COVERAGE_CITIES: {
@@ -226,6 +227,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       );
 
       // Open WhatsApp synchronously inside the user gesture so mobile Safari/Instagram never block it
+      trackWhatsappOrderClick({
+        cart_value_cop: order.total,
+        source_location: 'checkout_modal',
+      });
       try {
         window.open(whatsappUrl, '_blank', 'noopener,noreferrer');
       } catch (openErr) {

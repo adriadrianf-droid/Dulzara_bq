@@ -1,8 +1,10 @@
 import React, { useEffect } from 'react';
-import { X, Trash2, ArrowRight, ShoppingBag, Truck } from 'lucide-react';
+import { X, Trash2, ArrowRight, ShoppingBag, Truck, Sparkles } from 'lucide-react';
 import { CartItem } from '../types/store';
 import { formatCOP, getCartItemKey, getVariantLabel } from '../utils/formatters';
 import { getMaxOrderQuantity } from '../utils/availability';
+import { CLUB_DULZARA_URL } from '../utils/seoAeoContent';
+import { trackClubDulzaraClick } from '../utils/analyticsEvents';
 import { BeautyImage } from './BeautyImage';
 import { SwatchCircle } from './SwatchCircle';
 
@@ -45,6 +47,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const totalUnits = items.reduce((acc, it) => acc + it.quantity, 0);
 
   const amountNeededForFreeShipping = Math.max(0, freeShippingThreshold - subtotal);
+  const estimatedDulzipuntos = Math.floor(subtotal / 1000);
   const progressPercent =
     freeShippingThreshold > 0
       ? Math.min(100, Math.round((subtotal / freeShippingThreshold) * 100))
@@ -99,10 +102,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               <span className="flex items-center gap-1.5">
                 <Truck className="w-3.5 h-3.5 text-[#A84B68]" />
                 {amountNeededForFreeShipping === 0 ? (
-                  <span className="text-[#215B44] font-semibold">¡Felicidades! Tienes Envío GRATIS</span>
+                  <span className="text-[#215B44] font-semibold">
+                    ¡Listo! Tienes envío gratis en Barranquilla y Soledad ✨
+                  </span>
                 ) : (
                   <span>
-                    Te faltan <strong className="text-[#A84B68]">{formatCOP(amountNeededForFreeShipping)}</strong> para envío gratis
+                    Te faltan <strong className="text-[#A84B68]">{formatCOP(amountNeededForFreeShipping)} COP</strong> para envío gratis en Barranquilla y Soledad ✨
                   </span>
                 )}
               </span>
@@ -285,6 +290,33 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 <span className="leading-none">Proceder a la entrega</span>
                 <ArrowRight className="w-4 h-4 shrink-0" />
               </button>
+
+              {estimatedDulzipuntos > 0 && (
+                <div className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#FFFDFB] border border-[#DEC0CA]/55 text-[11px] text-[#592B40]">
+                  <Sparkles className="w-3.5 h-3.5 text-[#A84B68] shrink-0" aria-hidden="true" />
+                  <span>
+                    Con esta compra sumarías aprox.{' '}
+                    <strong className="tabular-nums text-[#A84B68]">
+                      {estimatedDulzipuntos} Dulzipuntos
+                    </strong>{' '}
+                    en{' '}
+                    <a
+                      href={CLUB_DULZARA_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() =>
+                        trackClubDulzaraClick({
+                          cart_value_cop: subtotal,
+                          source_location: 'cart_drawer',
+                        })
+                      }
+                      className="font-semibold text-[#A84B68] underline underline-offset-2 hover:text-[#8F3B56]"
+                    >
+                      Club Dulzara ♡
+                    </a>
+                  </span>
+                </div>
+              )}
 
               <p className="text-[11px] text-center text-[#7A4E63]">
                 Sin necesidad de crear cuenta · Finalización directa por WhatsApp

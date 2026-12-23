@@ -7,6 +7,7 @@ import {
   getVariantLabel,
   getCartItemKey,
 } from '../utils/formatters';
+import { trackWhatsappOrderClick } from '../utils/analyticsEvents';
 import { SwatchCircle } from './SwatchCircle';
 
 interface OrderConfirmationModalProps {
@@ -202,6 +203,12 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
                 href={whatsappUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() =>
+                  trackWhatsappOrderClick({
+                    cart_value_cop: order.total,
+                    source_location: 'order_confirmation',
+                  })
+                }
                 className="btn-dulzara-whatsapp flex-1 min-h-[44px] py-3 px-5 font-bold text-sm rounded-full text-center flex items-center justify-center gap-2 shadow-sm hover:shadow-md active:scale-98"
               >
                 <MessageCircle className="w-5 h-5 fill-white text-[#215B44] shrink-0" />
