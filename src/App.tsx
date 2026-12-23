@@ -1350,6 +1350,42 @@ export default function App() {
     callback();
   };
 
+  const homeFaqs = useMemo(
+    () =>
+      buildHomeFaqs({
+        settings,
+        productCount: customerProducts.length,
+        brands,
+        categories: availableCategories,
+      }),
+    [settings, customerProducts.length, brands, availableCategories]
+  );
+
+  const { categoryFaqs, categoryComparisonTable } = useMemo(() => {
+    if (activeView !== 'category-detail' || !activeCategory) {
+      return { categoryFaqs: [], categoryComparisonTable: null };
+    }
+    const matching = customerProducts.filter((p) => {
+      if (p.category !== activeCategory) return false;
+      if (
+        activeSubcategory &&
+        (p.subcategory || '').toLowerCase() !== activeSubcategory.toLowerCase()
+      ) {
+        return false;
+      }
+      return true;
+    });
+    return {
+      categoryFaqs: buildCategoryFaqs({
+        categoryName: activeCategory,
+        subcategoryName: activeSubcategory,
+        products: matching,
+        settings,
+      }),
+      categoryComparisonTable: buildCategoryComparisonTable(activeCategory, matching),
+    };
+  }, [activeView, activeCategory, activeSubcategory, customerProducts, settings]);
+
   // If Admin Panel is opened and user is authenticated
   if (isAdminPanelActive && adminUser) {
     return (
@@ -1414,42 +1450,6 @@ export default function App() {
     : activeView === 'catalog'
     ? 'Explora nuestro catálogo multimarca de maquillaje, skincare y cuidado personal con domicilios rápidos en Barranquilla y Soledad.'
     : '';
-
-  const homeFaqs = useMemo(
-    () =>
-      buildHomeFaqs({
-        settings,
-        productCount: customerProducts.length,
-        brands,
-        categories: availableCategories,
-      }),
-    [settings, customerProducts.length, brands, availableCategories]
-  );
-
-  const { categoryFaqs, categoryComparisonTable } = useMemo(() => {
-    if (activeView !== 'category-detail' || !activeCategory) {
-      return { categoryFaqs: [], categoryComparisonTable: null };
-    }
-    const matching = customerProducts.filter((p) => {
-      if (p.category !== activeCategory) return false;
-      if (
-        activeSubcategory &&
-        (p.subcategory || '').toLowerCase() !== activeSubcategory.toLowerCase()
-      ) {
-        return false;
-      }
-      return true;
-    });
-    return {
-      categoryFaqs: buildCategoryFaqs({
-        categoryName: activeCategory,
-        subcategoryName: activeSubcategory,
-        products: matching,
-        settings,
-      }),
-      categoryComparisonTable: buildCategoryComparisonTable(activeCategory, matching),
-    };
-  }, [activeView, activeCategory, activeSubcategory, customerProducts, settings]);
 
   const renderCatalogSection = () => (
     <section

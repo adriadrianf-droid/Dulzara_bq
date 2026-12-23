@@ -895,18 +895,23 @@ export function buildHomeFaqs(ctx: {
   brands: SeoBrandLike[];
   categories: string[];
 }): AeoFaqItem[] {
-  const brandNames = ctx.brands.slice(0, 5).map((b) => b.name);
+  const safeBrands = Array.isArray(ctx?.brands) ? ctx.brands : [];
+  const safeCategories = Array.isArray(ctx?.categories) ? ctx.categories : [];
+  const brandNames = safeBrands
+    .slice(0, 5)
+    .map((b) => String(b?.name || '').trim())
+    .filter(Boolean);
   const brandsSnippet =
     brandNames.length > 0
       ? brandNames.join(', ')
       : 'Atenea, Ani-K, Bloomshell, Bioaqua y Alma Beauty';
   const catSnippet =
-    ctx.categories.length > 0
-      ? ctx.categories.slice(0, 5).join(', ')
+    safeCategories.length > 0
+      ? safeCategories.slice(0, 5).join(', ')
       : 'Rostro, Labios, Ojos y Cejas, Skincare y Cuidado, y Kits y Accesorios';
-  const shippingSummary = buildShippingSummaryText(ctx.settings);
+  const shippingSummary = buildShippingSummaryText(ctx?.settings);
   const countPhrase =
-    ctx.productCount > 0
+    Number(ctx?.productCount) > 0
       ? `${ctx.productCount} referencias activas en stock real`
       : 'un catálogo activo actualizado';
 
@@ -942,10 +947,16 @@ export function buildHubFaqs(
     brands: SeoBrandLike[];
   }
 ): AeoFaqItem[] {
-  const shippingSummary = buildShippingSummaryText(ctx.settings);
-  const brandNames = ctx.brands.slice(0, 5).map((b) => b.name).join(', ');
-  const count = ctx.matchedProducts.length;
-  const prices = ctx.matchedProducts.map((p) => Number(p.price) || 0).filter((n) => n > 0);
+  const safeBrands = Array.isArray(ctx?.brands) ? ctx.brands : [];
+  const safeMatchedProducts = Array.isArray(ctx?.matchedProducts) ? ctx.matchedProducts : [];
+  const shippingSummary = buildShippingSummaryText(ctx?.settings);
+  const brandNames = safeBrands
+    .slice(0, 5)
+    .map((b) => String(b?.name || '').trim())
+    .filter(Boolean)
+    .join(', ');
+  const count = safeMatchedProducts.length;
+  const prices = safeMatchedProducts.map((p) => Number(p?.price) || 0).filter((n) => n > 0);
   const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
   const priceLine =
     minPrice > 0
@@ -1027,11 +1038,12 @@ export function buildCategoryFaqs(ctx: {
   const label = ctx.subcategoryName
     ? `${ctx.subcategoryName} en ${ctx.categoryName}`
     : ctx.categoryName;
-  const count = ctx.products.length;
-  const prices = ctx.products.map((p) => Number(p.price) || 0).filter((n) => n > 0);
+  const safeProducts = Array.isArray(ctx?.products) ? ctx.products : [];
+  const count = safeProducts.length;
+  const prices = safeProducts.map((p) => Number(p?.price) || 0).filter((n) => n > 0);
   const minP = prices.length > 0 ? Math.min(...prices) : 0;
   const maxP = prices.length > 0 ? Math.max(...prices) : 0;
-  const shippingSummary = buildShippingSummaryText(ctx.settings);
+  const shippingSummary = buildShippingSummaryText(ctx?.settings);
 
   const priceRangeText =
     minP > 0 && maxP > 0
@@ -1142,12 +1154,13 @@ export function buildBrandFaqs(ctx: {
   products: SeoProductLike[];
   settings?: SeoStoreSettingsLike | null;
 }): AeoFaqItem[] {
-  const count = ctx.products.length;
-  const categories = Array.from(new Set(ctx.products.map((p) => p.category).filter(Boolean)));
-  const prices = ctx.products.map((p) => Number(p.price) || 0).filter((n) => n > 0);
+  const safeProducts = Array.isArray(ctx?.products) ? ctx.products : [];
+  const count = safeProducts.length;
+  const categories = Array.from(new Set(safeProducts.map((p) => p?.category).filter(Boolean)));
+  const prices = safeProducts.map((p) => Number(p?.price) || 0).filter((n) => n > 0);
   const minP = prices.length > 0 ? Math.min(...prices) : 0;
   const maxP = prices.length > 0 ? Math.max(...prices) : 0;
-  const shippingSummary = buildShippingSummaryText(ctx.settings);
+  const shippingSummary = buildShippingSummaryText(ctx?.settings);
 
   const catsLine =
     categories.length > 0 ? `en ${categories.join(', ')}` : 'en nuestro catálogo multimarca';
