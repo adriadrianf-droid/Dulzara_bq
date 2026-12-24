@@ -29,6 +29,7 @@ import {
   buildApiWhatsAppUrl,
   formatCatalogUpdatedDate,
   formatCopCompact,
+  resolveFreeShippingThreshold,
   type AeoFaqItem,
   type AeoComparisonTable,
   type SeoShadeLike,
@@ -209,6 +210,15 @@ function getSchemaAvailabilityUrl(product: ProductRecord): string {
   return 'https://schema.org/InStock';
 }
 
+function toSafeNumberOrUndefined(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
 function extractPublicSettings(raw: Record<string, unknown> | null | undefined): SeoStoreSettingsLike {
   if (!raw || typeof raw !== 'object') return {};
   return {
@@ -218,14 +228,10 @@ function extractPublicSettings(raw: Record<string, unknown> | null | undefined):
     tiktokHandle: typeof raw.tiktokHandle === 'string' ? raw.tiktokHandle : undefined,
     contactEmail: typeof raw.contactEmail === 'string' ? raw.contactEmail : undefined,
     cityOrigin: typeof raw.cityOrigin === 'string' ? raw.cityOrigin : undefined,
-    freeShippingThreshold:
-      typeof raw.freeShippingThreshold === 'number' ? raw.freeShippingThreshold : undefined,
-    barranquillaShippingCost:
-      typeof raw.barranquillaShippingCost === 'number' ? raw.barranquillaShippingCost : undefined,
-    soledadShippingCost:
-      typeof raw.soledadShippingCost === 'number' ? raw.soledadShippingCost : undefined,
-    standardShippingCost:
-      typeof raw.standardShippingCost === 'number' ? raw.standardShippingCost : undefined,
+    freeShippingThreshold: toSafeNumberOrUndefined(raw.freeShippingThreshold),
+    barranquillaShippingCost: toSafeNumberOrUndefined(raw.barranquillaShippingCost),
+    soledadShippingCost: toSafeNumberOrUndefined(raw.soledadShippingCost),
+    standardShippingCost: toSafeNumberOrUndefined(raw.standardShippingCost),
     catalogUpdatedAt:
       typeof raw.catalogUpdatedAt === 'string' ? raw.catalogUpdatedAt : undefined,
   };
@@ -825,6 +831,7 @@ export default async function handler(
     name: string;
     slug: string;
     description: string;
+    imageUrl: string;
     subcategories: SubcategoryRecord[];
   }> = [];
 
@@ -844,6 +851,7 @@ export default async function handler(
           cat.description ||
           CATEGORY_SEO_FALLBACK[cat.slug]?.description ||
           `Explora productos originales de ${cat.name} en Dulzara.`,
+        imageUrl: cat.imageUrl || '',
         subcategories: cat.subcategories,
       });
     }
@@ -858,6 +866,7 @@ export default async function handler(
         description:
           CATEGORY_SEO_FALLBACK[slug]?.description ||
           `Explora productos originales de ${prod.category} en Dulzara.`,
+        imageUrl: '',
         subcategories: [],
       });
     }
@@ -1142,7 +1151,10 @@ export default async function handler(
               )
               .join(' · ')}</p>`
           : '';
-        return `<li style="margin-bottom:16px;"><h2><a href="${origin}/categorias/${escapeHtml(cat.slug)}" style="color:#592B40;">${escapeHtml(cat.name)}</a></h2><p style="margin:4px 0;">${escapeHtml(cat.description)} (${catCount} productos)</p>${subLinks}</li>`;
+        const catImgHtml = isSafeHttpUrl(cat.imageUrl)
+          ? `<img src="${escapeHtml(cat.imageUrl)}" alt="Categoría ${escapeHtml(cat.name)} en Dulzara" width="120" height="90" style="width:120px;height:90px;object-fit:cover;border-radius:12px;border:1px solid rgba(222,192,202,0.5);margin-bottom:8px;display:block;" />`
+          : '';
+        return `<li style="margin-bottom:18px;">${catImgHtml}<h2><a href="${origin}/categorias/${escapeHtml(cat.slug)}" style="color:#592B40;">${escapeHtml(cat.name)}</a></h2><p style="margin:4px 0;">${escapeHtml(cat.description)} (${catCount} productos)</p>${subLinks}</li>`;
       })
       .join('');
 
@@ -1383,6 +1395,10 @@ export default async function handler(
           .join('')}</p></section>`
       : '';
 
+    const categoryCoverImgHtml = isSafeHttpUrl(matchedDynCat?.imageUrl)
+      ? `<figure style="margin:14px 0;"><img src="${escapeHtml(matchedDynCat.imageUrl)}" alt="Categoría ${escapeHtml(categoryName)} en Dulzara" style="max-width:420px;width:100%;height:auto;border-radius:16px;border:1px solid rgba(222,192,202,0.5);" /></figure>`
+      : '';
+
     const html = renderHtmlDocument({
       origin,
       title,
@@ -1391,10 +1407,11 @@ export default async function handler(
       ogImage: isSafeHttpUrl(matchedDynCat?.imageUrl)
         ? matchedDynCat.imageUrl
         : defaultOgImage,
+      ogImageAlt: `Categoría ${categoryName} en Dulzara`,
       robots: defaultRobots,
       jsonLd: { '@context': 'https://schema.org', '@graph': graph },
       navCategories: activeNavCategories,
-      bodyHtml: `<nav aria-label="Breadcrumb"><a href="${origin}/">Inicio</a> / <a href="${origin}/categorias">Categorías</a> / <span>${escapeHtml(categoryName)}</span></nav><h1>${escapeHtml(categoryName)} en Dulzara</h1><p>${escapeHtml(description)}</p>${subNavHtml}<section><h2>Productos disponibles (${catProducts.length})</h2><ul>${catProducts
+      bodyHtml: `<nav aria-label="Breadcrumb"><a href="${origin}/">Inicio</a> / <a href="${origin}/categorias">Categorías</a> / <span>${escapeHtml(categoryName)}</span></nav><h1>${escapeHtml(categoryName)} en Dulzara</h1>${categoryCoverImgHtml}<p>${escapeHtml(description)}</p>${subNavHtml}<section><h2>Productos disponibles (${catProducts.length})</h2><ul>${catProducts
         .map(
           (prod) =>
             `<li style="margin-bottom:10px;"><a href="${origin}/productos/${escapeHtml(prod.slug)}">${escapeHtml(prod.name)}</a> — <strong>${escapeHtml(formatCOP(prod.price))}</strong></li>`
@@ -1717,10 +1734,7 @@ export default async function handler(
         ? `<p><strong>Tonos / variantes disponibles:</strong> ${escapeHtml(product.shadeNames.join(', '))}</p>`
         : '';
 
-    const freeThreshold =
-      Number(settings.freeShippingThreshold) > 0
-        ? formatCopCompact(Number(settings.freeShippingThreshold))
-        : '$80.000';
+    const freeThreshold = formatCopCompact(resolveFreeShippingThreshold(settings));
     const approxPoints = Math.floor((Number(product.price) || 0) / 1000);
     const productTrustHtml = `<section style="margin-top:20px;padding:14px 18px;background:#FFFDFB;border:1px solid rgba(222,192,202,0.6);border-radius:14px;font-size:13px;"><p style="margin:0 0 6px;"><strong>Confianza Dulzara:</strong> Producto 100% original con lote verificable · Empaque de regalo perfumado · Envío gratis en Barranquilla y Soledad desde ${escapeHtml(freeThreshold)} COP · <a href="${origin}/maquillaje-original-invima-colombia#politica-de-cambios" style="color:#A84B68;">Política de cambios y devoluciones</a>.</p>${approxPoints > 0 ? `<p style="margin:0;color:#7A4E63;">Con esta compra sumarías aprox. ${approxPoints} Dulzipuntos en <a href="${CLUB_DULZARA_URL}" rel="noopener noreferrer" style="color:#A84B68;">Club Dulzara ♡</a></p>` : ''}</section>`;
 

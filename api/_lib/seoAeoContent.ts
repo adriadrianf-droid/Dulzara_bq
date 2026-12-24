@@ -41,6 +41,23 @@ export const SITE_LOGO_URL = `${SITE_CANONICAL_ORIGIN}/favicon-512x512.png`;
 export const DEFAULT_STORE_WHATSAPP = '573122568522';
 export const DEFAULT_STORE_INSTAGRAM = 'dulzara_bq';
 export const DEFAULT_STORE_EMAIL = 'dulzara.bq@gmail.com';
+export const DEFAULT_FREE_SHIPPING_THRESHOLD_COP = 80000;
+
+/**
+ * Resolves the active free-shipping threshold from configured store settings,
+ * safely parsing numbers or numeric strings and falling back only when unset.
+ */
+export function resolveFreeShippingThreshold(
+  settings?: SeoStoreSettingsLike | null,
+  fallback = DEFAULT_FREE_SHIPPING_THRESHOLD_COP
+): number {
+  const raw = settings?.freeShippingThreshold;
+  const parsed = typeof raw === 'number' ? raw : Number(raw);
+  if (Number.isFinite(parsed) && parsed > 0) {
+    return Math.round(parsed);
+  }
+  return fallback;
+}
 
 export interface SeoStoreSettingsLike {
   brandName?: string;
@@ -661,7 +678,7 @@ export function selectProductsForSemanticHub<T extends SeoProductLike>(
 export function buildShippingSummaryText(settings?: SeoStoreSettingsLike | null): string {
   const bqCost = Number(settings?.barranquillaShippingCost);
   const solCost = Number(settings?.soledadShippingCost);
-  const freeThreshold = Number(settings?.freeShippingThreshold);
+  const freeThreshold = resolveFreeShippingThreshold(settings, 0);
 
   const parts: string[] = [];
   if (Number.isFinite(bqCost) && bqCost > 0 && Number.isFinite(solCost) && solCost > 0) {
@@ -672,7 +689,7 @@ export function buildShippingSummaryText(settings?: SeoStoreSettingsLike | null)
     parts.push('Realizamos domicilios locales en Barranquilla y Soledad');
   }
 
-  if (Number.isFinite(freeThreshold) && freeThreshold > 0) {
+  if (freeThreshold > 0) {
     parts.push(`con envío gratis desde ${formatCopCompact(freeThreshold)} COP`);
   }
 
@@ -680,7 +697,7 @@ export function buildShippingSummaryText(settings?: SeoStoreSettingsLike | null)
 }
 
 /**
- * Builds a dynamic warm-climate routine bundle near the configured free-shipping threshold (~$80.000 COP)
+ * Builds a dynamic warm-climate routine bundle near the configured free-shipping threshold
  * using only real, available products from the catalog.
  */
 export function buildClimateRoutineSuggestion<T extends SeoProductLike>(
@@ -691,10 +708,7 @@ export function buildClimateRoutineSuggestion<T extends SeoProductLike>(
   totalCop: number;
   freeThresholdCop: number;
 } {
-  const targetThreshold =
-    Number(settings?.freeShippingThreshold) > 0
-      ? Number(settings?.freeShippingThreshold)
-      : 80000;
+  const targetThreshold = resolveFreeShippingThreshold(settings);
 
   const pickByPatterns = (patterns: string[], excludeIds: Set<string>): T | undefined => {
     const candidates = availableProducts.filter((p) => {
@@ -751,9 +765,7 @@ export function buildHubAnswerFirstSummary(
   const solCost = Number(ctx.settings?.soledadShippingCost) > 0
     ? formatCopCompact(Number(ctx.settings?.soledadShippingCost))
     : '$15.000';
-  const freeThreshold = Number(ctx.settings?.freeShippingThreshold) > 0
-    ? formatCopCompact(Number(ctx.settings?.freeShippingThreshold))
-    : '$80.000';
+  const freeThreshold = formatCopCompact(resolveFreeShippingThreshold(ctx.settings));
   const count = ctx.matchedProducts.length;
   const prices = ctx.matchedProducts.map((p) => Number(p.price) || 0).filter((n) => n > 0);
   const minPrice = prices.length > 0 ? formatCopCompact(Math.min(...prices)) : '$10.000';
@@ -791,9 +803,7 @@ export function buildHubComparisonTable(
   const solCost = Number(ctx.settings?.soledadShippingCost) > 0
     ? `${formatCopCompact(Number(ctx.settings?.soledadShippingCost))} COP`
     : '$15.000 COP';
-  const freeThreshold = Number(ctx.settings?.freeShippingThreshold) > 0
-    ? `${formatCopCompact(Number(ctx.settings?.freeShippingThreshold))} COP`
-    : '$80.000 COP';
+  const freeThreshold = `${formatCopCompact(resolveFreeShippingThreshold(ctx.settings))} COP`;
 
   if (hubSlug === 'maquillaje-barranquilla') {
     return {
@@ -962,10 +972,7 @@ export function buildHubFaqs(
     minPrice > 0
       ? `desde ${formatCopCompact(minPrice)} COP`
       : 'en pesos colombianos (COP)';
-  const freeThreshold =
-    Number(ctx.settings?.freeShippingThreshold) > 0
-      ? formatCopCompact(Number(ctx.settings?.freeShippingThreshold))
-      : '$80.000';
+  const freeThreshold = formatCopCompact(resolveFreeShippingThreshold(ctx.settings));
 
   if (hubSlug === 'maquillaje-barranquilla') {
     return [
@@ -1252,11 +1259,7 @@ export function buildStoreOrganizationNode(ctx: {
     Number(ctx.settings?.soledadShippingCost) > 0
       ? Math.round(Number(ctx.settings?.soledadShippingCost))
       : 15000;
-  const freeThreshold =
-    Number.isFinite(Number(ctx.settings?.freeShippingThreshold)) &&
-    Number(ctx.settings?.freeShippingThreshold) > 0
-      ? Math.round(Number(ctx.settings?.freeShippingThreshold))
-      : 80000;
+  const freeThreshold = resolveFreeShippingThreshold(ctx.settings);
 
   const sameAs = [`https://www.instagram.com/${insta}`];
   if (tiktok) {
@@ -1431,12 +1434,11 @@ export function buildOfferShippingDetails(
   settings?: SeoStoreSettingsLike | null
 ): Record<string, unknown> | undefined {
   const bqCost = Number(settings?.barranquillaShippingCost);
-  const freeThreshold = Number(settings?.freeShippingThreshold);
+  const freeThreshold = resolveFreeShippingThreshold(settings, 0);
   if (!Number.isFinite(bqCost) || bqCost < 0) {
     return undefined;
   }
-  const qualifiesFree =
-    Number.isFinite(freeThreshold) && freeThreshold > 0 && productPrice >= freeThreshold;
+  const qualifiesFree = freeThreshold > 0 && productPrice >= freeThreshold;
   const effectiveRate = qualifiesFree ? 0 : Math.round(bqCost);
 
   return {

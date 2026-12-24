@@ -46,11 +46,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   );
   const totalUnits = items.reduce((acc, it) => acc + it.quantity, 0);
 
-  const amountNeededForFreeShipping = Math.max(0, freeShippingThreshold - subtotal);
+  const safeFreeShippingThreshold =
+    Number.isFinite(Number(freeShippingThreshold)) && Number(freeShippingThreshold) >= 0
+      ? Math.round(Number(freeShippingThreshold))
+      : 0;
+  const amountNeededForFreeShipping = Math.max(0, safeFreeShippingThreshold - subtotal);
   const estimatedDulzipuntos = Math.floor(subtotal / 1000);
   const progressPercent =
-    freeShippingThreshold > 0
-      ? Math.min(100, Math.round((subtotal / freeShippingThreshold) * 100))
+    safeFreeShippingThreshold > 0
+      ? Math.min(100, Math.round((subtotal / safeFreeShippingThreshold) * 100))
       : 100;
 
   return (

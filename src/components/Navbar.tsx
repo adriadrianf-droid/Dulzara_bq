@@ -77,6 +77,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileMenuLevel, setMobileMenuLevel] = useState<'root' | 'categories' | 'brands'>('root');
   const [expandedMobileCat, setExpandedMobileCat] = useState<string | null>(null);
+  const [failedCategoryImages, setFailedCategoryImages] = useState<Record<string, boolean>>({});
 
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -293,11 +294,8 @@ export const Navbar: React.FC<NavbarProps> = ({
         if (catProducts.length === 0) return null;
 
         const slug = getCategorySlug(name, categories);
-        // Mobile menu automatically derives a representative thumbnail from an associated product photo
-        const productThumbUrl =
-          catProducts.find((p) => p.imageUrl?.trim())?.imageUrl?.trim() ||
-          catObj?.imageUrl?.trim() ||
-          '';
+        // Strictly use the real admin-configured category image (never substitute random product photos)
+        const categoryImageUrl = catObj?.imageUrl?.trim() || '';
 
         const subList: Array<{ id: string; name: string; slug: string }> = [];
         const seenSubs = new Set<string>();
@@ -331,7 +329,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         return {
           name,
           slug,
-          imageUrl: productThumbUrl,
+          imageUrl: categoryImageUrl,
           subcategories: subList,
         };
       })
@@ -1021,18 +1019,25 @@ export const Navbar: React.FC<NavbarProps> = ({
                               }
                               className="flex-1 min-w-0 flex items-center gap-3 px-3 py-2.5 text-left"
                             >
-                              <span className="w-9 h-9 rounded-xl bg-[#FBF5F7] border border-[#DEC0CA]/45 flex items-center justify-center shrink-0 overflow-hidden">
-                                {cat.imageUrl ? (
+                              <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#FBF5F7] to-[#F7ECEF] border border-[#DEC0CA]/45 flex items-center justify-center shrink-0 overflow-hidden">
+                                {cat.imageUrl &&
+                                !failedCategoryImages[`${cat.slug}:${cat.imageUrl}`] ? (
                                   <img
                                     src={cat.imageUrl}
-                                    alt=""
-                                    aria-hidden="true"
+                                    alt={`Categoría ${cat.name} en Dulzara`}
                                     loading="lazy"
+                                    decoding="async"
                                     referrerPolicy="no-referrer"
+                                    onError={() =>
+                                      setFailedCategoryImages((prev) => ({
+                                        ...prev,
+                                        [`${cat.slug}:${cat.imageUrl}`]: true,
+                                      }))
+                                    }
                                     className="w-full h-full object-cover object-center"
                                   />
                                 ) : (
-                                  <Layers className="w-4 h-4 text-[#A84B68]" />
+                                  <Layers className="w-4 h-4 text-[#A84B68]/75" strokeWidth={1.6} />
                                 )}
                               </span>
                               <span

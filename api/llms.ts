@@ -131,6 +131,15 @@ function extractRawStoreData(payload: Record<string, unknown>): LlmsCatalogBundl
       ? (payload.settings as Record<string, unknown>)
       : null;
 
+  const toSafeNumber = (val: unknown): number | undefined => {
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    if (typeof val === 'string' && val.trim() !== '') {
+      const parsed = Number(val);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return undefined;
+  };
+
   const settings: SeoStoreSettingsLike | null = rawSettings
     ? {
         brandName: typeof rawSettings.brandName === 'string' ? rawSettings.brandName : undefined,
@@ -143,22 +152,10 @@ function extractRawStoreData(payload: Record<string, unknown>): LlmsCatalogBundl
         contactEmail:
           typeof rawSettings.contactEmail === 'string' ? rawSettings.contactEmail : undefined,
         cityOrigin: typeof rawSettings.cityOrigin === 'string' ? rawSettings.cityOrigin : undefined,
-        freeShippingThreshold:
-          typeof rawSettings.freeShippingThreshold === 'number'
-            ? rawSettings.freeShippingThreshold
-            : undefined,
-        barranquillaShippingCost:
-          typeof rawSettings.barranquillaShippingCost === 'number'
-            ? rawSettings.barranquillaShippingCost
-            : undefined,
-        soledadShippingCost:
-          typeof rawSettings.soledadShippingCost === 'number'
-            ? rawSettings.soledadShippingCost
-            : undefined,
-        standardShippingCost:
-          typeof rawSettings.standardShippingCost === 'number'
-            ? rawSettings.standardShippingCost
-            : undefined,
+        freeShippingThreshold: toSafeNumber(rawSettings.freeShippingThreshold),
+        barranquillaShippingCost: toSafeNumber(rawSettings.barranquillaShippingCost),
+        soledadShippingCost: toSafeNumber(rawSettings.soledadShippingCost),
+        standardShippingCost: toSafeNumber(rawSettings.standardShippingCost),
       }
     : null;
 
@@ -317,18 +314,19 @@ async function resolveCatalogForLlms(origin: string): Promise<LlmsCatalogBundle>
     };
   }
 
-  // 2. Static/shared backup first on cold start if available, or edge /api/catalog (0 direct Firestore reads)
+  // 2. Prefer live Edge-cached /api/catalog (0 direct Firestore reads) so admin updates like freeShippingThreshold propagate immediately
+  const edge = await fetchEdgeCatalogForLlms(origin);
+  if (edge && edge.products.length > 0) {
+    return edge;
+  }
+
+  // 3. Static/shared backup fallback if Edge /api/catalog is unreachable (still 0 Firestore reads)
   const backup = await loadStaticOrExternalBackup();
   if (backup && Array.isArray(backup.products) && backup.products.length > 0) {
     return {
       ...extractRawStoreData(backup as unknown as Record<string, unknown>),
       source: backup.source || 'static-backup',
     };
-  }
-
-  const edge = await fetchEdgeCatalogForLlms(origin);
-  if (edge && edge.products.length > 0) {
-    return edge;
   }
 
   // 3. Managed catalogCore fallback (still prefers shared backup & never crashes)

@@ -5845,6 +5845,487 @@ async function run() {
     }
   );
 
+  // =========================================================================
+  // TEST 48: Real category photos prioritized over random product photos across Navbar, CategoriesView & SSR
+  // =========================================================================
+  await test(
+    '48. Fotos reales de Categorías: prioridad absoluta a cat.imageUrl en Navbar, CategoriesView y SSR (sin pisar con fotos de productos)',
+    async () => {
+      resetAll();
+      resetSeoCacheForTesting();
+      resetServerCatalogCacheForTesting();
+
+      const React = (await import('react')).default;
+      const { renderToString } = await import('react-dom/server');
+      const { CategoriesView } = await import('../src/components/CategoriesView');
+
+      const realCatPhoto = 'https://res.cloudinary.com/zthp0ulb/image/upload/v1/dulzara/categories/rostro-admin-propia.webp';
+      const randomProdPhoto = 'https://res.cloudinary.com/zthp0ulb/image/upload/v1/dulzara/products/producto-aleatorio.webp';
+
+      const mockCategories = [
+        {
+          id: 'cat-rostro',
+          name: 'Rostro',
+          slug: 'rostro',
+          order: 0,
+          imageUrl: realCatPhoto,
+          description: 'Maquillaje para rostro original',
+          subcategories: [],
+        },
+        {
+          id: 'cat-labios',
+          name: 'Labios',
+          slug: 'labios',
+          order: 1,
+          imageUrl: '',
+          description: 'Labiales y tintas',
+          subcategories: [],
+        },
+      ];
+
+      const mockProducts = [
+        {
+          id: 'p-rostro-1',
+          name: 'Base Luminosa Test',
+          slug: 'base-luminosa-test',
+          category: 'Rostro',
+          price: 45000,
+          stock: 5,
+          imageUrl: randomProdPhoto,
+          description: 'Base',
+          shortDescription: 'Base',
+          benefits: [],
+          ingredients: '',
+          howToUse: '',
+          catalogAvailability: 'available',
+        },
+        {
+          id: 'p-labios-1',
+          name: 'Tinta Labios Test',
+          slug: 'tinta-labios-test',
+          category: 'Labios',
+          price: 25000,
+          stock: 5,
+          imageUrl: randomProdPhoto,
+          description: 'Tinta',
+          shortDescription: 'Tinta',
+          benefits: [],
+          ingredients: '',
+          howToUse: '',
+          catalogAvailability: 'available',
+        },
+      ];
+
+      // 1. CategoriesView renders the real admin photo for Rostro and placeholder (NEVER random product photo) for Labios
+      const categoriesHtml = renderToString(
+        React.createElement(CategoriesView, {
+          categories: mockCategories as never,
+          customerProducts: mockProducts as never,
+          onNavigateHome: () => {},
+          onNavigateCatalog: () => {},
+          onSelectCategory: () => {},
+        })
+      );
+      assert.ok(
+        categoriesHtml.includes(realCatPhoto),
+        'CategoriesView debe renderizar la foto propia de la categoría Rostro'
+      );
+      assert.equal(
+        categoriesHtml.includes(randomProdPhoto),
+        false,
+        'CategoriesView nunca debe usar fotos aleatorias de productos ni siquiera cuando una categoría no tiene foto configurada'
+      );
+
+      // 2. Navbar source strictly derives categoryImageUrl from catObj?.imageUrl (never catProducts.find(...))
+      const navbarSrc = fs.readFileSync(
+        path.join(process.cwd(), 'src', 'components', 'Navbar.tsx'),
+        'utf8'
+      );
+      assert.ok(
+        navbarSrc.includes("const categoryImageUrl = catObj?.imageUrl?.trim() || '';"),
+        'Navbar.tsx debe obtener la miniatura exclusivamente de catObj?.imageUrl'
+      );
+      assert.equal(
+        navbarSrc.includes('catProducts.find((p) => p.imageUrl?.trim())'),
+        false,
+        'Navbar.tsx no debe priorizar ni sustituir la foto de categoría por un producto aleatorio'
+      );
+
+      // 3. SSR api/seo-page.ts emits the real category image on /categorias and /categorias/rostro
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/catalog')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              products: mockProducts,
+              brands: [],
+              categories: mockCategories,
+              settings: realStaticBackup.settings,
+              generatedAt: new Date().toISOString(),
+            }),
+          } as unknown as Response;
+        }
+        return { ok: false, status: 404, json: async () => ({}) } as unknown as Response;
+      }) as typeof fetch;
+
+      try {
+        const catsRes = createMockApiRes();
+        await seoPageHandler({ method: 'GET', url: '/categorias', query: { path: '/categorias' } }, catsRes.res);
+        assert.equal(catsRes.getStatus(), 200);
+        const catsSsrHtml = String(catsRes.getBody());
+        assert.ok(
+          catsSsrHtml.includes(realCatPhoto),
+          'SSR /categorias debe emitir la imagen real configurada para la categoría'
+        );
+
+        const rostroRes = createMockApiRes();
+        await seoPageHandler(
+          { method: 'GET', url: '/categorias/rostro', query: { path: '/categorias/rostro' } },
+          rostroRes.res
+        );
+        assert.equal(rostroRes.getStatus(), 200);
+        const rostroSsrHtml = String(rostroRes.getBody());
+        assert.ok(
+          rostroSsrHtml.includes(`<img src="${realCatPhoto}"`) &&
+            rostroSsrHtml.includes(`property="og:image" content="${realCatPhoto}"`),
+          'SSR /categorias/rostro debe emitir la foto real de categoría tanto en <img> visible como en og:image'
+        );
+      } finally {
+        globalThis.fetch = origFetch;
+        resetSeoCacheForTesting();
+        resetServerCatalogCacheForTesting();
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 49: Interactive Boutique FAQ Section (AeoFaqSection) — Collapsed by default, 100% DOM-mounted (SEO/AEO/GEO-safe) + SSR parity
+  // =========================================================================
+  await test(
+    '49. AeoFaqSection interactivo colapsado por defecto pero con el 100% de preguntas <h2> y respuestas <p> siempre montadas en el DOM inicial + paridad SSR',
+    async () => {
+      resetAll();
+      resetSeoCacheForTesting();
+      resetServerCatalogCacheForTesting();
+
+      const React = (await import('react')).default;
+      const { renderToString } = await import('react-dom/server');
+      const { AeoFaqSection } = await import('../src/components/AeoFaqSection');
+      const { buildHomeFaqs } = await import('../api/_lib/seoAeoContent');
+
+      const faqs = buildHomeFaqs({
+        settings: {
+          barranquillaShippingCost: 10000,
+          soledadShippingCost: 15000,
+          freeShippingThreshold: 90000,
+        },
+        productCount: 48,
+        brands: [{ id: 'b1', name: 'Atenea' }, { id: 'b2', name: 'Bioaqua' }],
+        categories: ['Rostro', 'Labios', 'Skincare y Cuidado'],
+      });
+      assert.ok(faqs.length >= 4, 'buildHomeFaqs debe retornar al menos 4 preguntas AEO');
+
+      // 1. Default render (collapsed visually via CSS Grid) MUST include ALL <h2> questions and <p> answers in raw initial HTML
+      const faqHtml = renderToString(
+        React.createElement(AeoFaqSection, {
+          title: 'Preguntas frecuentes sobre Dulzara',
+          faqs,
+        })
+      );
+      assert.ok(
+        faqHtml.includes('aria-expanded="false"'),
+        'AeoFaqSection debe iniciar visualmente colapsado (aria-expanded="false")'
+      );
+      assert.ok(
+        faqHtml.includes('Ver preguntas'),
+        'AeoFaqSection colapsado debe mostrar el botón interactivo "Ver preguntas"'
+      );
+      assert.ok(
+        faqHtml.includes('grid-rows-[0fr]'),
+        'AeoFaqSection debe usar colapso CSS Grid (grid-rows-[0fr]) sin desmontar contenido del DOM'
+      );
+
+      const h2Matches = faqHtml.match(/<h2[\s>][\s\S]*?<\/h2>/gi) || [];
+      assert.equal(
+        h2Matches.length,
+        faqs.length,
+        `Todas las ${faqs.length} preguntas deben renderizarse en el DOM inicial como <h2>`
+      );
+      for (const faq of faqs) {
+        assert.ok(
+          faqHtml.includes(faq.question),
+          `Pregunta AEO faltante en DOM inicial: ${faq.question}`
+        );
+        assert.ok(
+          faqHtml.includes(faq.answer),
+          `Respuesta AEO faltante en DOM inicial: ${faq.answer.slice(0, 60)}`
+        );
+      }
+
+      // 2. Source audit: ZERO conditional unmounting of FAQ questions/answers
+      const faqSrc = fs.readFileSync(
+        path.join(process.cwd(), 'src', 'components', 'AeoFaqSection.tsx'),
+        'utf8'
+      );
+      const faqCodeNoComments = faqSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+      assert.equal(
+        /\{\s*(?:isSectionOpen|isItemOpen|isOpen)\s*&&/.test(faqCodeNoComments),
+        false,
+        'AeoFaqSection.tsx nunca debe desmontar preguntas/respuestas con renderizado condicional'
+      );
+      assert.ok(
+        faqSrc.includes('aria-expanded') && faqSrc.includes('aria-controls') && faqSrc.includes('overflow-hidden'),
+        'AeoFaqSection.tsx debe declarar ARIA correcto (aria-expanded, aria-controls) y overflow-hidden'
+      );
+
+      // 3. SSR api/seo-page.ts emits the exact same Home FAQs visibly in HTML
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/catalog')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              ...realStaticBackup,
+              settings: {
+                ...(realStaticBackup.settings as Record<string, unknown>),
+                freeShippingThreshold: 90000,
+              },
+            }),
+          } as unknown as Response;
+        }
+        return { ok: false, status: 404, json: async () => ({}) } as unknown as Response;
+      }) as typeof fetch;
+
+      try {
+        const homeRes = createMockApiRes();
+        await seoPageHandler({ method: 'GET', url: '/', query: { path: '/' } }, homeRes.res);
+        assert.equal(homeRes.getStatus(), 200);
+        const ssrHomeHtml = String(homeRes.getBody());
+        for (const faq of faqs) {
+          assert.ok(
+            ssrHomeHtml.includes(faq.question),
+            `SSR / debe mantener paridad exacta con pregunta AEO: ${faq.question}`
+          );
+        }
+      } finally {
+        globalThis.fetch = origFetch;
+        resetSeoCacheForTesting();
+        resetServerCatalogCacheForTesting();
+      }
+    }
+  );
+
+  // =========================================================================
+  // TEST 50: 100% Dynamic freeShippingThreshold (90000 COP) across FAQs, CartDrawer, JSON-LD, SSR & llms.txt
+  // =========================================================================
+  await test(
+    '50. Umbral de envío gratis 100% dinámico (freeShippingThreshold=90000): FAQs, CartDrawer, JSON-LD hasShippingService, SSR y llms.txt sin $80.000/79999 hardcodeados',
+    async () => {
+      resetAll();
+      resetSeoCacheForTesting();
+      resetLlmsCacheForTesting();
+      resetServerCatalogCacheForTesting();
+
+      const React = (await import('react')).default;
+      const { renderToString } = await import('react-dom/server');
+      const { CartDrawer } = await import('../src/components/CartDrawer');
+      const {
+        buildHomeFaqs,
+        buildCategoryFaqs,
+        buildBrandFaqs,
+        buildHubFaqs,
+        buildHubAnswerFirstSummary,
+        buildHubComparisonTable,
+        buildClimateRoutineSuggestion,
+        buildStoreOrganizationNode,
+        SEMANTIC_HUB_LIST,
+      } = await import('../api/_lib/seoAeoContent');
+
+      const liveSettings90k = {
+        ...(realStaticBackup.settings as Record<string, unknown>),
+        barranquillaShippingCost: 10000,
+        soledadShippingCost: 15000,
+        freeShippingThreshold: 90000,
+      };
+      const sampleProducts = realStaticBackup.products.slice(0, 12);
+      const sampleBrands = realStaticBackup.brands.slice(0, 5);
+
+      // 1. All AEO text/FAQ/table/routine builders emit $90.000 and ZERO $80.000
+      const allGeneratedTexts: string[] = [];
+      for (const f of buildHomeFaqs({
+        settings: liveSettings90k,
+        productCount: sampleProducts.length,
+        brands: sampleBrands as never,
+        categories: ['Rostro', 'Labios'],
+      })) {
+        allGeneratedTexts.push(f.question, f.answer);
+      }
+      for (const f of buildCategoryFaqs({
+        categoryName: 'Rostro',
+        products: sampleProducts as never,
+        settings: liveSettings90k,
+      })) {
+        allGeneratedTexts.push(f.question, f.answer);
+      }
+      for (const f of buildBrandFaqs({
+        brand: { id: 'b1', name: 'Atenea' },
+        products: sampleProducts as never,
+        settings: liveSettings90k,
+      })) {
+        allGeneratedTexts.push(f.question, f.answer);
+      }
+      for (const hub of SEMANTIC_HUB_LIST) {
+        allGeneratedTexts.push(
+          buildHubAnswerFirstSummary(hub.slug, {
+            settings: liveSettings90k,
+            matchedProducts: sampleProducts as never,
+            brands: sampleBrands as never,
+          })
+        );
+        const tbl = buildHubComparisonTable(hub.slug, {
+          settings: liveSettings90k,
+          matchedProducts: sampleProducts as never,
+        });
+        allGeneratedTexts.push(tbl.title, tbl.caption || '', ...tbl.rows.flat());
+        for (const f of buildHubFaqs(hub.slug, {
+          settings: liveSettings90k,
+          matchedProducts: sampleProducts as never,
+          brands: sampleBrands as never,
+        })) {
+          allGeneratedTexts.push(f.question, f.answer);
+        }
+      }
+      const combinedAeo = allGeneratedTexts.join('\n');
+      assert.ok(combinedAeo.includes('$90.000'), 'Los bloques AEO deben reflejar $90.000 COP dinámicamente');
+      assert.equal(combinedAeo.includes('$80.000'), false, 'Ningún bloque AEO debe quedar con $80.000 hardcodeado');
+
+      const routine = buildClimateRoutineSuggestion(sampleProducts as never, liveSettings90k);
+      assert.equal(routine.freeThresholdCop, 90000, 'buildClimateRoutineSuggestion debe devolver freeThresholdCop=90000');
+
+      // 2. JSON-LD Organization.hasShippingService emits maxValue: 89999 & minValue: 90000
+      const orgNode = buildStoreOrganizationNode({
+        settings: liveSettings90k,
+        brands: sampleBrands as never,
+        categories: ['Rostro'],
+      });
+      const shippingServices = orgNode.hasShippingService as Array<Record<string, unknown>>;
+      assert.ok(Array.isArray(shippingServices) && shippingServices.length > 0);
+      assert.ok(String(shippingServices[0].description).includes('$90.000 COP'));
+      assert.equal(String(shippingServices[0].description).includes('$80.000'), false);
+      const conds = shippingServices[0].shippingConditions as Array<Record<string, Record<string, unknown>>>;
+      assert.equal(conds[0].orderValue.maxValue, 89999, 'Tramo pago debe calcular maxValue = freeThreshold - 1 (89999)');
+      assert.equal(conds[1].orderValue.minValue, 90000, 'Tramo envío gratis debe calcular minValue = 90000');
+
+      // 3. CartDrawer dynamically calculates remaining COP against 90000 (50000 -> falta 40.000; 90000 -> gratis)
+      const cartItem50k = {
+        product: { ...sampleProducts[0], price: 50000 },
+        quantity: 1,
+      };
+      const cartHtmlBelow = renderToString(
+        React.createElement(CartDrawer, {
+          isOpen: true,
+          onClose: () => {},
+          items: [cartItem50k as never],
+          onUpdateQuantity: () => {},
+          onRemoveItem: () => {},
+          onProceedToCheckout: () => {},
+          freeShippingThreshold: 90000,
+        })
+      );
+      assert.ok(
+        cartHtmlBelow.includes('40.000'),
+        'CartDrawer con subtotal $50.000 y umbral $90.000 debe indicar que faltan $40.000'
+      );
+      assert.equal(
+        cartHtmlBelow.includes('¡Listo! Tienes envío gratis'),
+        false,
+        'CartDrawer con subtotal $50.000 y umbral $90.000 no debe desbloquear envío gratis'
+      );
+
+      const cartItem90k = {
+        product: { ...sampleProducts[0], price: 90000 },
+        quantity: 1,
+      };
+      const cartHtmlFree = renderToString(
+        React.createElement(CartDrawer, {
+          isOpen: true,
+          onClose: () => {},
+          items: [cartItem90k as never],
+          onUpdateQuantity: () => {},
+          onRemoveItem: () => {},
+          onProceedToCheckout: () => {},
+          freeShippingThreshold: 90000,
+        })
+      );
+      assert.ok(
+        cartHtmlFree.includes('¡Listo! Tienes envío gratis'),
+        'CartDrawer con subtotal $90.000 y umbral $90.000 debe desbloquear envío gratis'
+      );
+
+      // 4. Live SSR (api/seo-page.ts) and /llms.txt + /llms-full.txt (api/llms.ts) reflect 90000 from /api/catalog
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/catalog')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              ...realStaticBackup,
+              settings: liveSettings90k,
+              generatedAt: new Date().toISOString(),
+            }),
+          } as unknown as Response;
+        }
+        return { ok: false, status: 404, json: async () => ({}) } as unknown as Response;
+      }) as typeof fetch;
+
+      try {
+        for (const route of ['/', '/maquillaje-barranquilla']) {
+          const res = createMockApiRes();
+          await seoPageHandler({ method: 'GET', url: route, query: { path: route } }, res.res);
+          assert.equal(res.getStatus(), 200);
+          const html = String(res.getBody());
+          assert.ok(html.includes('$90.000'), `SSR ${route} debe emitir $90.000 COP dinámico`);
+          assert.ok(html.includes('"maxValue":89999'), `SSR ${route} JSON-LD debe emitir maxValue: 89999`);
+          assert.ok(html.includes('"minValue":90000'), `SSR ${route} JSON-LD debe emitir minValue: 90000`);
+          assert.equal(html.includes('$80.000'), false, `SSR ${route} no debe contener $80.000 hardcodeado`);
+          assert.equal(html.includes('79999'), false, `SSR ${route} no debe contener 79999 hardcodeado`);
+        }
+
+        const llmsSumRes = createMockApiRes();
+        await llmsHandler({ method: 'GET', url: '/llms.txt', query: { mode: 'summary' } }, llmsSumRes.res);
+        assert.equal(llmsSumRes.getStatus(), 200);
+        const llmsSumBody = String(llmsSumRes.getBody());
+        assert.ok(llmsSumBody.includes('$90.000 COP'), '/llms.txt debe emitir $90.000 COP dinámico desde /api/catalog');
+        assert.equal(llmsSumBody.includes('$80.000'), false, '/llms.txt no debe contener $80.000 hardcodeado');
+
+        const llmsFullRes = createMockApiRes();
+        await llmsHandler({ method: 'GET', url: '/llms-full.txt', query: { mode: 'full' } }, llmsFullRes.res);
+        assert.equal(llmsFullRes.getStatus(), 200);
+        const llmsFullBody = String(llmsFullRes.getBody());
+        assert.ok(llmsFullBody.includes('$90.000 COP'), '/llms-full.txt debe emitir $90.000 COP dinámico');
+        assert.equal(llmsFullBody.includes('$80.000'), false, '/llms-full.txt no debe contener $80.000 hardcodeado');
+      } finally {
+        globalThis.fetch = origFetch;
+        resetSeoCacheForTesting();
+        resetLlmsCacheForTesting();
+        resetServerCatalogCacheForTesting();
+      }
+
+      // 5. index.html static fallback contains zero stale hardcoded $80.000 / 79999 / 80000
+      const indexHtml = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
+      assert.equal(indexHtml.includes('$80.000'), false, 'index.html no debe tener $80.000 hardcodeado');
+      assert.equal(indexHtml.includes('79999'), false, 'index.html no debe tener 79999 hardcodeado');
+      assert.equal(indexHtml.includes('80000'), false, 'index.html no debe tener 80000 hardcodeado');
+    }
+  );
+
   // Print summary
   const passed = results.filter((r) => r.pass).length;
   const failed = results.filter((r) => !r.pass);

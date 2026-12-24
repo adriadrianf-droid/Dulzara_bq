@@ -30,6 +30,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
   onSelectCategory,
 }) => {
   const [expandedCategorySlugs, setExpandedCategorySlugs] = useState<Record<string, boolean>>({});
+  const [failedCategoryImages, setFailedCategoryImages] = useState<Record<string, boolean>>({});
 
   const activeCategoryCards = useMemo(() => {
     const orderedNames =
@@ -53,11 +54,8 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
         if (catProducts.length === 0) return null;
 
         const slug = getCategorySlug(name, categories);
-        // Desktop / Categories Page prioritizes custom admin cover image, falling back cleanly to a real product photo
-        const coverImage =
-          catObj?.imageUrl?.trim() ||
-          catProducts.find((p) => p.imageUrl)?.imageUrl ||
-          '';
+        // Strictly use the real admin-configured category cover photo; show Dulzara placeholder if unset
+        const coverImage = catObj?.imageUrl?.trim() || '';
 
         const activeSubcategories = (catObj?.subcategories || [])
           .map((sub) => {
@@ -195,13 +193,20 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                   }}
                   className="relative aspect-[4/3] w-full bg-[#FBF5F7] overflow-hidden block shrink-0"
                 >
-                  {cat.imageUrl ? (
+                  {cat.imageUrl &&
+                  !failedCategoryImages[`${cat.slug}:${cat.imageUrl}`] ? (
                     <img
                       src={cat.imageUrl}
                       alt={`Categoría ${cat.name} en Dulzara`}
                       loading="lazy"
                       decoding="async"
                       referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedCategoryImages((prev) => ({
+                          ...prev,
+                          [`${cat.slug}:${cat.imageUrl}`]: true,
+                        }))
+                      }
                       className="w-full h-full object-cover object-center group-hover:scale-[1.04] transition-transform duration-500 ease-out"
                     />
                   ) : (
