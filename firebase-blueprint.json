@@ -88,8 +88,11 @@
         "customer": { "type": "object" },
         "items": { "type": "array" },
         "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "couponCode": { "type": "string", "maxLength": 32 },
         "shippingCost": { "type": "number" },
         "total": { "type": "number" },
+        "attribution": { "type": "object" },
         "status": { "type": "string", "enum": ["pendiente", "confirmado", "preparando", "enviado", "entregado"] },
         "stockDeducted": { "type": "boolean" },
         "stockDeductionLedger": { "type": "array" },
@@ -154,6 +157,47 @@
         "catalogVersion": { "type": "number" }
       },
       "required": ["brandName", "whatsappNumber", "freeShippingThreshold", "standardShippingCost"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Cupones temporales de descuento o envío gratis gestionados por administradores y validados exclusivamente en servidor (api/coupon-validate.ts y api/orders.ts).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32 },
+        "type": { "type": "string", "enum": ["percent", "fixed", "free_shipping"] },
+        "value": { "type": "number" },
+        "minSubtotal": { "type": "number" },
+        "maxUses": { "type": "integer" },
+        "usedCount": { "type": "integer" },
+        "startsAt": { "type": "string", "maxLength": 64 },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "active": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["code", "type", "value", "minSubtotal", "usedCount", "active", "createdAt", "updatedAt"]
+    },
+    "PromoLanding": {
+      "title": "PromoLanding",
+      "description": "Landing pages de alta conversión (/promo/:slug) para combos y promociones virales en TikTok e Instagram Reels.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "maxLength": 120 },
+        "subtitle": { "type": "string", "maxLength": 300 },
+        "heroImageUrl": { "type": "string", "maxLength": 1000 },
+        "productIds": { "type": "array" },
+        "couponCode": { "type": "string", "maxLength": 32 },
+        "ctaText": { "type": "string", "maxLength": 40 },
+        "badgeText": { "type": "string", "maxLength": 40 },
+        "active": { "type": "boolean" },
+        "startsAt": { "type": "string", "maxLength": 64 },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["slug", "title", "heroImageUrl", "productIds", "ctaText", "active", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -175,7 +219,7 @@
     },
     "/orders/{orderId}": {
       "schema": "Order",
-      "description": "Colección de pedidos creados por clientes y gestionados exclusivamente por administradores."
+      "description": "Colección de pedidos creados exclusivamente desde el servidor (api/orders.ts con cuenta de servicio IAM) y gestionados por administradores."
     },
     "/order_deletions/{orderId}": {
       "schema": "OrderDeletion",
@@ -188,6 +232,14 @@
     "/settings/store": {
       "schema": "StoreSettings",
       "description": "Documento único de configuración de la tienda y tiempos estimados de entrega."
+    },
+    "/coupons/{couponCode}": {
+      "schema": "Coupon",
+      "description": "Colección privada exclusiva de administradores para cupones temporales; los clientes validan únicamente vía POST /api/coupon-validate."
+    },
+    "/landings/{slug}": {
+      "schema": "PromoLanding",
+      "description": "Landing pages virales (/promo/:slug) con lectura individual pública (REST GET sin SDK) y listado/edición exclusivos de administradores."
     }
   }
 }

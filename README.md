@@ -46,10 +46,11 @@ Sigue exactamente este orden:
 
 1. **Crear y cargar la cuenta de servicio en Vercel:**
    - En Firebase Console (`turing-valor-007pf`) → **Configuración del proyecto → Cuentas de servicio → Generar nueva clave privada** (JSON).
-   - En Vercel → **Project Settings → Environment Variables**, agrega `FIREBASE_SERVICE_ACCOUNT_JSON` con el contenido JSON (o su versión Base64) en **Production** y **Preview**, y realiza un redeploy.
-2. **Verificar el endpoint de salud:**
-   - Abre `https://dulzara.vercel.app/api/orders?health=1` y confirma que devuelve exactamente `{"serviceAccount":true}`.
-3. **Publicar `firestore.rules` en la base de datos nombrada:**
-   - En Firebase Console → **Firestore Database**, selecciona la base de datos `ai-studio-dulzaratiendadem-a5afeb1e-af60-4534-9811-a82e4d0c9908` → pestaña **Reglas** → pega el contenido de `firestore.rules` → **Publicar**.
-4. **Fusionar a `main`:**
-   - Una vez verificado el paso 2 y publicado el paso 3, fusiona los cambios en `main`.
+   - En Vercel → **Project Settings → Environment Variables**, agrega `FIREBASE_SERVICE_ACCOUNT_JSON` con el contenido JSON (o su versión Base64) en **Production** y **Preview**.
+2. **Verificar Preview y fusionar a `main`:**
+   - Verifica en el despliegue **Preview** del PR que `/api/orders?health=1` devuelva `{"serviceAccount":true}`.
+   - Fusiona el PR a `main` y espera el despliegue automático de producción en Vercel.
+3. **Verificar el endpoint de salud en producción:**
+   - Confirma que `https://dulzara.vercel.app/api/orders?health=1` devuelva exactamente `{"serviceAccount":true}`.
+4. **Publicar `firestore.rules` en la base de datos nombrada:**
+   - **Solo después del paso 3**, entra a Firebase Console → **Firestore Database**, selecciona la base de datos `ai-studio-dulzaratiendadem-a5afeb1e-af60-4534-9811-a82e4d0c9908` → pestaña **Reglas** → pega el contenido de `firestore.rules` → **Publicar**.
