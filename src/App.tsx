@@ -22,8 +22,14 @@ import {
   SelectedShade,
   ProductInventoryRecord,
   OFFICIAL_CATEGORIES,
+  AppliedCoupon,
 } from './types/store';
-import { storeService, type SubmitOrderBackgroundResult } from './services/storeService';
+import {
+  storeService,
+  validateCouponCode,
+  type SubmitOrderBackgroundResult,
+} from './services/storeService';
+import { computeOrderPricing } from '../api/_lib/pricing';
 import { authService, AdminUser } from './services/authService';
 import {
   formatCOP,
@@ -220,6 +226,33 @@ export default function App() {
       });
     } catch {
       return [];
+    }
+  });
+
+  // Applied temporary coupon state (persisted in sessionStorage across refreshes)
+  const [appliedCoupon, setAppliedCoupon] = useState<AppliedCoupon | null>(() => {
+    try {
+      const saved = sessionStorage.getItem('dulzara_applied_coupon_v1');
+      if (!saved) return null;
+      const parsed = JSON.parse(saved) as Partial<AppliedCoupon>;
+      if (
+        parsed &&
+        typeof parsed.code === 'string' &&
+        (parsed.type === 'percent' || parsed.type === 'fixed' || parsed.type === 'free_shipping') &&
+        typeof parsed.value === 'number'
+      ) {
+        return {
+          kind: 'coupon',
+          code: parsed.code,
+          type: parsed.type,
+          value: parsed.value,
+          minSubtotal: typeof parsed.minSubtotal === 'number' ? parsed.minSubtotal : 0,
+          ...(typeof parsed.expiresAt === 'string' ? { expiresAt: parsed.expiresAt } : {}),
+        };
+      }
+      return null;
+    } catch {
+      return null;
     }
   });
 
@@ -1082,6 +1115,65 @@ export default function App() {
     return { cartCount: count, cartSubtotal: subtotal, inCartProductIds: ids };
   }, [cartItems]);
 
+  const cartPricing = useMemo(
+    () =>
+      computeOrderPricing({
+        subtotal: cartSubtotal,
+        city: 'Barranquilla',
+        settings,
+        coupon: appliedCoupon,
+      }),
+    [cartSubtotal, settings, appliedCoupon]
+  );
+
+  useEffect(() => {
+    try {
+      if (appliedCoupon) {
+        sessionStorage.setItem('dulzara_applied_coupon_v1', JSON.stringify(appliedCoupon));
+      } else {
+        sessionStorage.removeItem('dulzara_applied_coupon_v1');
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [appliedCoupon]);
+
+  const handleApplyCoupon = async (
+    code: string,
+    city = 'Barranquilla',
+    subtotalOverride?: number
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const targetSubtotal = typeof subtotalOverride === 'number' ? subtotalOverride : cartSubtotal;
+    const res = await validateCouponCode(code, targetSubtotal, city);
+    if (res.ok && res.coupon) {
+      setAppliedCoupon(res.coupon);
+      showToast(`Cupón ${res.coupon.code} aplicado ✦`);
+      return { ok: true };
+    }
+    return { ok: false, error: res.error || 'Cupón no válido' };
+  };
+
+  const handleRemoveCoupon = () => {
+    setAppliedCoupon(null);
+    showToast('Cupón retirado');
+  };
+
+  // Auto-apply ?cupon=CODE from URL on initial load
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const urlCoupon = params.get('cupon') || params.get('coupon');
+    if (!urlCoupon || !urlCoupon.trim()) return;
+    const normalized = urlCoupon.trim().toUpperCase();
+    void validateCouponCode(normalized, Math.max(cartSubtotal, 1), 'Barranquilla').then((res) => {
+      if (res.ok && res.coupon) {
+        setAppliedCoupon(res.coupon);
+        showToast(`Cupón ${res.coupon.code} aplicado ✦`);
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const isProductDiscounted = (p: Product): boolean =>
     Boolean(p.originalPrice) && p.originalPrice! > p.price;
 
@@ -1276,34 +1368,48 @@ export default function App() {
 
   const handleOrderSuccess = (result: CheckoutOrderResult) => {
     handleClearCart();
+    setAppliedCoupon(null);
     setIsCheckoutOpen(false);
     setCompletedOrder(result);
     loadData();
   };
 
   const handleOrderSyncResult = (orderId: string, syncResult: SubmitOrderBackgroundResult) => {
-    if (!syncResult.priceMismatch || typeof syncResult.serverTotal !== 'number') {
+    const serverOrder = syncResult.order;
+    const serverTotal = syncResult.serverTotal ?? serverOrder?.total;
+    if (typeof serverTotal !== 'number') {
       return;
     }
     setCompletedOrder((current) => {
       if (!current || current.order.id !== orderId) return current;
+      const totalChanged = serverTotal !== current.order.total;
+      const discountChanged =
+        (serverOrder?.discount ?? 0) !== (current.order.discount ?? 0) ||
+        (serverOrder?.couponCode ?? '') !== (current.order.couponCode ?? '');
+      if (!syncResult.priceMismatch && !totalChanged && !discountChanged) {
+        return current;
+      }
       const clientQuotedTotal = syncResult.clientQuotedTotal ?? current.order.total;
-      const updatedOrder: Order = syncResult.order
+      const updatedOrder: Order = serverOrder
         ? {
             ...current.order,
-            ...syncResult.order,
-            priceMismatch: true,
+            ...serverOrder,
+            priceMismatch: Boolean(syncResult.priceMismatch || totalChanged),
             clientQuotedTotal,
           }
         : {
             ...current.order,
             subtotal: syncResult.serverSubtotal ?? current.order.subtotal,
-            total: syncResult.serverTotal!,
+            discount: syncResult.serverDiscount ?? current.order.discount,
+            couponCode: syncResult.couponCode ?? current.order.couponCode,
+            total: serverTotal,
             shippingCost: Math.max(
               0,
-              syncResult.serverTotal! - (syncResult.serverSubtotal ?? current.order.subtotal)
+              serverTotal -
+                ((syncResult.serverSubtotal ?? current.order.subtotal) -
+                  (syncResult.serverDiscount ?? current.order.discount ?? 0))
             ),
-            priceMismatch: true,
+            priceMismatch: Boolean(syncResult.priceMismatch || totalChanged),
             clientQuotedTotal,
           };
       const rebuilt = createSafeWhatsAppOrderLink(settings.whatsappNumber, updatedOrder);
@@ -1313,10 +1419,14 @@ export default function App() {
         whatsappUrl: rebuilt.whatsappUrl,
         fullMessage: rebuilt.fullMessage,
         isCompact: rebuilt.isCompact,
-        priceAdjusted: {
-          clientQuotedTotal,
-          serverTotal: updatedOrder.total,
-        },
+        ...(totalChanged || syncResult.priceMismatch
+          ? {
+              priceAdjusted: {
+                clientQuotedTotal,
+                serverTotal: updatedOrder.total,
+              },
+            }
+          : {}),
       };
     });
   };
@@ -2173,13 +2283,13 @@ export default function App() {
                 </div>
                 <div className="text-left min-w-0">
                   <span className="text-xs font-bold block leading-tight tabular-nums truncate">
-                    {formatCOP(cartSubtotal)}
+                    {formatCOP(cartPricing.merchandiseNet)}
                   </span>
                   <span className="text-[10px] text-[#E6C1CC] block leading-tight truncate">
-                    {cartSubtotal >= settings.freeShippingThreshold
+                    {cartPricing.qualifiesFreeShipping
                       ? '¡Envío gratis desbloqueado! ✦'
                       : `Faltan ${formatCOP(
-                          settings.freeShippingThreshold - cartSubtotal
+                          cartPricing.freeShippingRemaining
                         )} para envío gratis`}
                   </span>
                 </div>
@@ -2237,6 +2347,10 @@ export default function App() {
             onRemoveItem={handleRemoveFromCart}
             onProceedToCheckout={() => setIsCheckoutOpen(true)}
             freeShippingThreshold={settings.freeShippingThreshold}
+            settings={settings}
+            appliedCoupon={appliedCoupon}
+            onApplyCoupon={(code) => handleApplyCoupon(code)}
+            onRemoveCoupon={handleRemoveCoupon}
           />
         </Suspense>
       )}
@@ -2248,6 +2362,9 @@ export default function App() {
             onClose={() => setIsCheckoutOpen(false)}
             items={cartItems}
             settings={settings}
+            appliedCoupon={appliedCoupon}
+            onApplyCoupon={(code, city) => handleApplyCoupon(code, city)}
+            onRemoveCoupon={handleRemoveCoupon}
             onOrderSuccess={handleOrderSuccess}
             onOrderSyncResult={handleOrderSyncResult}
           />

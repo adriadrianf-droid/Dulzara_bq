@@ -69,7 +69,10 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
       order.items,
       order.subtotal,
       order.shippingCost,
-      order.total
+      order.total,
+      order.couponCode || (typeof order.discount === 'number' && order.discount > 0)
+        ? { couponCode: order.couponCode, discount: order.discount }
+        : undefined
     );
 
   const handleCopyMessage = async () => {
@@ -311,6 +314,14 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
               <span>Subtotal:</span>
               <span className="tabular-nums text-[#592B40]">{formatCOP(order.subtotal)}</span>
             </div>
+            {(order.couponCode || (typeof order.discount === 'number' && order.discount > 0)) && (
+              <div className="flex justify-between text-[#215B44]">
+                <span>{order.couponCode ? `Cupón (${order.couponCode}):` : 'Descuento:'}</span>
+                <span className="tabular-nums font-semibold">
+                  {order.discount && order.discount > 0 ? `-${formatCOP(order.discount)}` : 'Envío gratis'}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between text-[#7A4E63]">
               <span>Costo de envío:</span>
               <span className="tabular-nums text-[#592B40]">

@@ -478,4 +478,87 @@ describe('Firestore security rules (Dulzara)', () => {
       ).toBe(200);
     });
   });
+
+  describe('coupons', () => {
+    const validCoupon = (code = 'DULZA10', overrides: Record<string, unknown> = {}) => ({
+      code,
+      type: 'percent',
+      value: 10,
+      minSubtotal: 50000,
+      maxUses: 100,
+      usedCount: 0,
+      startsAt: '2026-12-01T00:00:00.000Z',
+      expiresAt: '2027-01-31T23:59:59.000Z',
+      active: true,
+      description: '10% de descuento lanzamiento',
+      createdAt: NOW,
+      updatedAt: NOW,
+      ...overrides,
+    });
+
+    it('denies all public and customer reads/writes on coupons', async () => {
+      await fsCreate('coupons', 'DULZA10', validCoupon('DULZA10'), 'owner');
+      expect((await fsGet('coupons/DULZA10', 'anon')).status).toBe(403);
+      expect((await fsList('coupons', 'anon')).status).toBe(403);
+      expect((await fsGet('coupons/DULZA10', 'customer')).status).toBe(403);
+      expect((await fsGet('coupons/DULZA10', 'admin_unverified')).status).toBe(403);
+      expect((await fsCreate('coupons', 'HACK50', validCoupon('HACK50'), 'customer')).status).toBe(403);
+      expect((await fsDelete('coupons/DULZA10', 'customer')).status).toBe(403);
+    });
+
+    it('allows verified admins to CRUD valid coupons and enforces schema bounds', async () => {
+      expect((await fsCreate('coupons', 'DULZA10', validCoupon('DULZA10'), 'admin_email')).status).toBe(200);
+      expect((await fsGet('coupons/DULZA10', 'admin_doc')).status).toBe(200);
+      expect((await fsList('coupons', 'admin_email')).status).toBe(200);
+      expect(
+        (
+          await fsCreate(
+            'coupons',
+            'ENVIO0',
+            validCoupon('ENVIO0', { type: 'free_shipping', value: 0 }),
+            'admin_doc'
+          )
+        ).status
+      ).toBe(200);
+
+      // Invalid percent > 90
+      expect(
+        (await fsCreate('coupons', 'BAD95', validCoupon('BAD95', { type: 'percent', value: 95 }), 'admin_email')).status
+      ).toBe(403);
+      // free_shipping with non-zero value
+      expect(
+        (
+          await fsCreate(
+            'coupons',
+            'BADSHIP',
+            validCoupon('BADSHIP', { type: 'free_shipping', value: 5000 }),
+            'admin_email'
+          )
+        ).status
+      ).toBe(403);
+      // lowercase code rejected
+      expect(
+        (await fsCreate('coupons', 'badcode', validCoupon('badcode'), 'admin_email')).status
+      ).toBe(403);
+      // doc id != code rejected
+      expect(
+        (await fsCreate('coupons', 'CODEA', validCoupon('CODEB'), 'admin_email')).status
+      ).toBe(403);
+      // tampering createdAt on update rejected
+      expect(
+        (
+          await fsReplace(
+            'coupons/DULZA10',
+            validCoupon('DULZA10', { createdAt: '2020-01-01T00:00:00.000Z' }),
+            'admin_email'
+          )
+        ).status
+      ).toBe(403);
+      // valid update allowed
+      expect(
+        (await fsReplace('coupons/DULZA10', validCoupon('DULZA10', { active: false }), 'admin_email')).status
+      ).toBe(200);
+      expect((await fsDelete('coupons/DULZA10', 'admin_email')).status).toBe(200);
+    });
+  });
 });

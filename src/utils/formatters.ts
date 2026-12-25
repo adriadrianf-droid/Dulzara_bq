@@ -44,6 +44,11 @@ export function formatCOP(amount: number): string {
   return `$ ${COP_FORMATTER.format(Math.round(amount))}`;
 }
 
+export interface WhatsAppOrderCouponMeta {
+  couponCode?: string;
+  discount?: number;
+}
+
 /**
  * Builds a clear, professional, BMP-safe WhatsApp message for finalizing the order
  */
@@ -53,7 +58,8 @@ export function buildWhatsAppMessage(
   items: OrderItem[],
   subtotal: number,
   shippingCost: number,
-  total: number
+  total: number,
+  couponMeta?: WhatsAppOrderCouponMeta
 ): string {
   const itemsText = items
     .map((item) => {
@@ -64,8 +70,21 @@ export function buildWhatsAppMessage(
     })
     .join('\n');
 
+  const hasDiscount = typeof couponMeta?.discount === 'number' && couponMeta.discount > 0;
+  const couponLine = couponMeta?.couponCode
+    ? hasDiscount
+      ? `\n• *Cupón (${couponMeta.couponCode}):* -${formatCOP(couponMeta.discount!)}`
+      : `\n• *Cupón (${couponMeta.couponCode}):* Envío gratis`
+    : hasDiscount
+    ? `\n• *Descuento:* -${formatCOP(couponMeta!.discount!)}`
+    : '';
+
   const shippingText =
-    shippingCost === 0 ? '¡GRATIS! (Superó monto mínimo)' : formatCOP(shippingCost);
+    shippingCost === 0
+      ? couponMeta?.couponCode && !hasDiscount
+        ? '¡GRATIS! (Cupón aplicado)'
+        : '¡GRATIS! (Superó monto mínimo)'
+      : formatCOP(shippingCost);
 
   const notesText = customer.notes && customer.notes.trim()
     ? `\n*Observaciones:* ${customer.notes.trim()}`
@@ -91,7 +110,7 @@ ${itemsText}
 
 *----------------------------------------*
 *TOTALES:*
-• *Subtotal:* ${formatCOP(subtotal)}
+• *Subtotal:* ${formatCOP(subtotal)}${couponLine}
 • *Envío:* ${shippingText}
 • *TOTAL ESTIMADO:* *${formatCOP(total)}*
 _Dulzara confirmará disponibilidad, precio final y entrega al responder este mensaje._
@@ -118,11 +137,24 @@ export function buildCompactWhatsAppMessage(
   subtotal: number,
   shippingCost: number,
   total: number,
-  maxItemsPreview = 18
+  maxItemsPreview = 18,
+  couponMeta?: WhatsAppOrderCouponMeta
 ): string {
   const totalUnits = items.reduce((sum, item) => sum + Math.max(0, Number(item.quantity) || 0), 0);
+  const hasDiscount = typeof couponMeta?.discount === 'number' && couponMeta.discount > 0;
+  const couponLine = couponMeta?.couponCode
+    ? hasDiscount
+      ? `\n• *Cupón (${couponMeta.couponCode}):* -${formatCOP(couponMeta.discount!)}`
+      : `\n• *Cupón (${couponMeta.couponCode}):* Envío gratis`
+    : hasDiscount
+    ? `\n• *Descuento:* -${formatCOP(couponMeta!.discount!)}`
+    : '';
   const shippingText =
-    shippingCost === 0 ? '¡GRATIS! (Superó monto mínimo)' : formatCOP(shippingCost);
+    shippingCost === 0
+      ? couponMeta?.couponCode && !hasDiscount
+        ? '¡GRATIS! (Cupón aplicado)'
+        : '¡GRATIS! (Superó monto mínimo)'
+      : formatCOP(shippingCost);
   const notesText =
     customer.notes && customer.notes.trim()
       ? `\n*Observaciones:* ${customer.notes.trim().slice(0, 180)}`
@@ -159,7 +191,7 @@ ${previewText}${moreNote}
 
 *----------------------------------------*
 *TOTALES:*
-• *Subtotal:* ${formatCOP(subtotal)}
+• *Subtotal:* ${formatCOP(subtotal)}${couponLine}
 • *Envío:* ${shippingText}
 • *TOTAL ESTIMADO:* *${formatCOP(total)}*
 _Dulzara confirmará disponibilidad, precio final y entrega al responder este mensaje._
@@ -212,18 +244,26 @@ export function createSafeWhatsAppOrderLink(
     customer: CustomerInfo;
     items: OrderItem[];
     subtotal: number;
+    couponCode?: string;
+    discount?: number;
     shippingCost: number;
     total: number;
   },
   maxUrlLength = MAX_SAFE_WHATSAPP_URL_LENGTH
 ): SafeWhatsAppOrderLink {
+  const couponMeta: WhatsAppOrderCouponMeta | undefined =
+    order.couponCode || (typeof order.discount === 'number' && order.discount > 0)
+      ? { couponCode: order.couponCode, discount: order.discount }
+      : undefined;
+
   const fullMessage = buildWhatsAppMessage(
     order.id,
     order.customer,
     order.items,
     order.subtotal,
     order.shippingCost,
-    order.total
+    order.total,
+    couponMeta
   );
   const fullUrl = createWhatsAppUrl(phoneNumber, fullMessage);
   if (fullUrl.length <= maxUrlLength) {
@@ -245,7 +285,8 @@ export function createSafeWhatsAppOrderLink(
       order.subtotal,
       order.shippingCost,
       order.total,
-      count
+      count,
+      couponMeta
     );
     const compactUrl = createWhatsAppUrl(phoneNumber, compactMessage);
     if (compactUrl.length <= maxUrlLength || count === 0) {
@@ -265,7 +306,8 @@ export function createSafeWhatsAppOrderLink(
     order.subtotal,
     order.shippingCost,
     order.total,
-    0
+    0,
+    couponMeta
   );
   return {
     whatsappUrl: createWhatsAppUrl(phoneNumber, minimalMessage),

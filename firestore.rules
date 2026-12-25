@@ -353,11 +353,52 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function isValidCouponCode(code) {
+      return code is string && code.matches('^[A-Z0-9-]{3,32}$');
+    }
+
+    function isValidCoupon(data, couponCode) {
+      return data.keys().hasAll([
+          'code', 'type', 'value', 'minSubtotal', 'usedCount', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'type', 'value', 'minSubtotal', 'maxUses', 'usedCount',
+          'startsAt', 'expiresAt', 'active', 'description', 'createdAt', 'updatedAt'
+        ]) &&
+        data.code is string && data.code == couponCode && isValidCouponCode(data.code) &&
+        data.type in ['percent', 'fixed', 'free_shipping'] &&
+        data.value is number &&
+        (
+          (data.type == 'percent' && data.value >= 1 && data.value <= 90) ||
+          (data.type == 'fixed' && data.value >= 1 && data.value <= 10000000) ||
+          (data.type == 'free_shipping' && data.value == 0)
+        ) &&
+        data.minSubtotal is number && data.minSubtotal >= 0 && data.minSubtotal <= 100000000 &&
+        (!('maxUses' in data) || (data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 1000000)) &&
+        data.usedCount is int && data.usedCount >= 0 && data.usedCount <= 1000000 &&
+        (!('startsAt' in data) || (data.startsAt is string && data.startsAt.size() <= 64)) &&
+        (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 64)) &&
+        data.active is bool &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 200)) &&
+        data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
+    }
+
     // 5. Parámetros de la Tienda (WhatsApp, tarifas, tiempos estimados de entrega, Instagram, Ciudad, versión de catálogo)
     match /settings/{settingId} {
       allow get, list: if true;
       allow create, update: if isAdmin() && isValidId(settingId) && isValidStoreSettings(incoming());
       allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    // 6. Cupones Temporales (PRIVADO — gestión exclusiva de administradores; validación servidor vía cuenta de servicio)
+    match /coupons/{couponCode} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidCouponCode(couponCode) && isValidCoupon(incoming(), couponCode);
+      allow update: if isAdmin() && isValidCouponCode(couponCode) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        isValidCoupon(incoming(), couponCode);
+      allow delete: if isAdmin() && isValidCouponCode(couponCode);
     }
   }
 }

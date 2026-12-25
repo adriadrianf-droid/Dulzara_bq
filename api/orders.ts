@@ -12,6 +12,13 @@ import {
   signOrderIntegrity,
 } from './_lib/orderIntegrity.js';
 import {
+  fetchAndValidateCouponServer,
+  isCouponValidationFailure,
+  normalizeCouponCode,
+  type ServerValidatedCouponResult,
+} from './_lib/coupons.js';
+import { computeOrderPricing } from './_lib/pricing.js';
+import {
   getServiceAccountAuthHeader,
   isServiceAccountConfigured,
 } from './_lib/serviceAccount.js';
@@ -42,10 +49,22 @@ interface IncomingOrderItem {
   };
 }
 
+export interface OrderAttributionData {
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  utmContent?: string;
+  hasTtclid?: boolean;
+  hasFbclid?: boolean;
+  landingSlug?: string;
+}
+
 interface IncomingOrderBody {
   orderId?: string;
   honeypot?: string;
   _hp?: string;
+  couponCode?: string;
+  attribution?: Record<string, unknown>;
   customer?: {
     fullName?: string;
     phone?: string;
@@ -98,6 +117,8 @@ interface ValidatedOrderDocument {
   };
   items: ValidatedOrderItem[];
   subtotal: number;
+  couponCode?: string;
+  discount?: number;
   shippingCost: number;
   total: number;
   status: 'pendiente';
@@ -110,6 +131,7 @@ interface ValidatedOrderDocument {
   priceMismatch?: boolean;
   clientQuotedTotal?: number;
   integrityTag?: string;
+  attribution?: OrderAttributionData;
 }
 
 // Per-instance sliding-window rate limiter & idempotency cache (zero external DB cost)
@@ -244,27 +266,32 @@ function isShadeAvailableServer(
   return Number(shade.stock || 0) > 0;
 }
 
-function computeShippingCostServer(
-  settings: Record<string, unknown> | null,
-  city: string,
-  subtotal: number
-): number {
-  const freeThresholdRaw = Number(settings?.freeShippingThreshold);
-  const freeThreshold =
-    Number.isFinite(freeThresholdRaw) && freeThresholdRaw >= 0 ? Math.round(freeThresholdRaw) : 80000;
-  if (subtotal >= freeThreshold) return 0;
+function sanitizeOrderAttribution(raw: unknown): OrderAttributionData | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  const cleanStr = (val: unknown): string | undefined => {
+    if (typeof val !== 'string') return undefined;
+    const trimmed = val.trim().slice(0, 100);
+    return trimmed ? trimmed : undefined;
+  };
+  const utmSource = cleanStr(src.utmSource ?? src.utm_source);
+  const utmMedium = cleanStr(src.utmMedium ?? src.utm_medium);
+  const utmCampaign = cleanStr(src.utmCampaign ?? src.utm_campaign);
+  const utmContent = cleanStr(src.utmContent ?? src.utm_content);
+  const landingSlug = cleanStr(src.landingSlug ?? src.landing_slug);
+  const hasTtclid = typeof src.hasTtclid === 'boolean' ? src.hasTtclid : undefined;
+  const hasFbclid = typeof src.hasFbclid === 'boolean' ? src.hasFbclid : undefined;
 
-  const normCity = city.trim().toLowerCase();
-  const baseStandard = Number(settings?.standardShippingCost);
-  const fallbackRate =
-    Number.isFinite(baseStandard) && baseStandard >= 0 ? Math.round(baseStandard) : 10000;
-
-  if (normCity === 'soledad') {
-    const sol = Number(settings?.soledadShippingCost);
-    return Number.isFinite(sol) && sol >= 0 ? Math.round(sol) : fallbackRate;
-  }
-  const bq = Number(settings?.barranquillaShippingCost);
-  return Number.isFinite(bq) && bq >= 0 ? Math.round(bq) : fallbackRate;
+  const out: OrderAttributionData = {
+    ...(utmSource ? { utmSource } : {}),
+    ...(utmMedium ? { utmMedium } : {}),
+    ...(utmCampaign ? { utmCampaign } : {}),
+    ...(utmContent ? { utmContent } : {}),
+    ...(hasTtclid !== undefined ? { hasTtclid } : {}),
+    ...(hasFbclid !== undefined ? { hasFbclid } : {}),
+    ...(landingSlug ? { landingSlug } : {}),
+  };
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function computeOptionalIntegrityTag(order: ValidatedOrderDocument): string | undefined {
@@ -277,18 +304,27 @@ function buildLegacyCompatibleOrderPayload(order: ValidatedOrderDocument): Recor
     priceMismatch: _pm,
     clientQuotedTotal: _cqt,
     integrityTag: _it,
+    couponCode: _cc,
+    discount: _disc,
+    attribution: _attr,
     ...core
   } = order;
   return core;
 }
 
+interface CouponCommitSpec {
+  docName: string;
+  updateTime?: string;
+}
+
 async function sendFirestoreCreate(
   orderId: string,
   payload: Record<string, unknown>,
-  options?: { withServerTimestamp?: boolean }
+  options?: { withServerTimestamp?: boolean; couponCommit?: CouponCommitSpec }
 ): Promise<{
   ok: boolean;
   deduplicated?: boolean;
+  preconditionFailed?: boolean;
   status: number;
   errorKind?: OrderApiErrorKind;
   errorCode?: string;
@@ -318,33 +354,53 @@ async function sendFirestoreCreate(
     : 'public_rest';
 
   const useServerTimestampCommit = Boolean(options?.withServerTimestamp);
+  const couponCommit = options?.couponCommit;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
     // Use atomic Firestore REST :commit with currentDocument.exists=false + REQUEST_TIME transform
-    // so new orders receive an authoritative Firestore serverUpdatedAt timestamp (clock-skew immune).
+    // so new orders receive an authoritative Firestore serverUpdatedAt timestamp (clock-skew immune)
+    // and coupon usage increments atomically in the exact same commit.
     const url = useServerTimestampCommit
       ? `${FIRESTORE_BASE}:commit`
       : `${FIRESTORE_BASE}/orders?documentId=${encodeURIComponent(orderId)}`;
-    const bodyObj = useServerTimestampCommit
-      ? {
-          writes: [
-            {
-              update: {
-                name: `projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents/orders/${orderId}`,
-                fields,
-              },
-              currentDocument: { exists: false },
-              updateTransforms: [
-                {
-                  fieldPath: 'serverUpdatedAt',
-                  setToServerValue: 'REQUEST_TIME',
-                },
-              ],
-            },
-          ],
-        }
-      : { fields };
+
+    const writes: Record<string, unknown>[] = [
+      {
+        update: {
+          name: `projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents/orders/${orderId}`,
+          fields,
+        },
+        currentDocument: { exists: false },
+        updateTransforms: [
+          {
+            fieldPath: 'serverUpdatedAt',
+            setToServerValue: 'REQUEST_TIME',
+          },
+        ],
+      },
+    ];
+
+    if (useServerTimestampCommit && couponCommit) {
+      writes.push({
+        update: {
+          name: couponCommit.docName,
+          fields: {},
+        },
+        updateMask: { fieldPaths: [] },
+        currentDocument: couponCommit.updateTime
+          ? { updateTime: couponCommit.updateTime }
+          : { exists: true },
+        updateTransforms: [
+          {
+            fieldPath: 'usedCount',
+            increment: { integerValue: '1' },
+          },
+        ],
+      });
+    }
+
+    const bodyObj = useServerTimestampCommit ? { writes } : { fields };
 
     const res = await fetch(url, {
       method: 'POST',
@@ -357,15 +413,13 @@ async function sendFirestoreCreate(
     if (res.ok) {
       return { ok: true, status: 200, writeMode };
     }
-    if (res.status === 409) {
-      return { ok: true, deduplicated: true, status: 409, writeMode };
-    }
     if (res.status === 429) {
       return {
         ok: false,
         status: 429,
         errorKind: 'quota',
         errorCode: 'resource-exhausted',
+        writeMode,
       };
     }
 
@@ -376,8 +430,25 @@ async function sendFirestoreCreate(
       bodyText = '';
     }
     const lowerBody = bodyText.toLowerCase();
-    if (lowerBody.includes('already_exists') || lowerBody.includes('already exists')) {
-      return { ok: true, deduplicated: true, status: 409 };
+
+    if (
+      couponCommit &&
+      (res.status === 412 ||
+        lowerBody.includes('failed_precondition') ||
+        lowerBody.includes('precondition'))
+    ) {
+      return {
+        ok: false,
+        preconditionFailed: true,
+        status: res.status,
+        errorKind: 'transient',
+        errorCode: 'coupon-precondition-failed',
+        writeMode,
+      };
+    }
+
+    if (res.status === 409 || lowerBody.includes('already_exists') || lowerBody.includes('already exists')) {
+      return { ok: true, deduplicated: true, status: 409, writeMode };
     }
     if (
       lowerBody.includes('resource_exhausted') ||
@@ -389,6 +460,7 @@ async function sendFirestoreCreate(
         status: res.status,
         errorKind: 'quota',
         errorCode: 'resource-exhausted',
+        writeMode,
       };
     }
 
@@ -398,6 +470,7 @@ async function sendFirestoreCreate(
         status: res.status,
         errorKind: 'permanent',
         errorCode: res.status === 403 ? 'permission-denied' : 'invalid-argument',
+        writeMode,
       };
     }
     return {
@@ -405,18 +478,21 @@ async function sendFirestoreCreate(
       status: res.status,
       errorKind: 'transient',
       errorCode: `http-${res.status}`,
+      writeMode,
     };
   } catch {
     clearTimeout(timer);
-    return { ok: false, status: 0, errorKind: 'transient', errorCode: 'network-error' };
+    return { ok: false, status: 0, errorKind: 'transient', errorCode: 'network-error', writeMode };
   }
 }
 
 async function persistOrderToFirestoreRest(
-  order: ValidatedOrderDocument
+  order: ValidatedOrderDocument,
+  couponCommit?: CouponCommitSpec
 ): Promise<{
   ok: boolean;
   deduplicated?: boolean;
+  preconditionFailed?: boolean;
   status: number;
   errorKind?: OrderApiErrorKind;
   errorCode?: string;
@@ -425,13 +501,13 @@ async function persistOrderToFirestoreRest(
   const first = await sendFirestoreCreate(
     order.id,
     order as unknown as Record<string, unknown>,
-    { withServerTimestamp: true }
+    { withServerTimestamp: true, couponCommit }
   );
-  if (first.ok) return first;
+  if (first.ok || first.preconditionFailed) return first;
 
-  // Backwards-compatibility bridge: only for public_rest mode if older deployed firestore.rules
-  // reject the newly added optional audit keys with HTTP 403.
-  if (first.status === 403 && first.writeMode !== 'service_account') {
+  // Backwards-compatibility bridge: only for public_rest mode without coupons if older deployed
+  // firestore.rules reject newly added optional audit keys with HTTP 403.
+  if (first.status === 403 && first.writeMode !== 'service_account' && !couponCommit) {
     const legacy = await sendFirestoreCreate(
       order.id,
       buildLegacyCompatibleOrderPayload(order),
@@ -1063,9 +1139,41 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     return;
   }
 
-  const shippingCost = computeShippingCostServer(catalog.settings, city, calculatedSubtotal);
-  const total = calculatedSubtotal + shippingCost;
-  if (total > 1000000000) {
+  const rawCouponCode =
+    typeof body.couponCode === 'string' && body.couponCode.trim().length > 0
+      ? normalizeCouponCode(body.couponCode)
+      : '';
+
+  let validatedCoupon: ServerValidatedCouponResult | null = null;
+  if (rawCouponCode) {
+    const couponCheck = await fetchAndValidateCouponServer(rawCouponCode, calculatedSubtotal);
+    if (isCouponValidationFailure(couponCheck)) {
+      res.status(couponCheck.status).send(
+        JSON.stringify({
+          ok: false,
+          orderId,
+          persisted: false,
+          errorKind: couponCheck.status >= 500 ? 'transient' : 'permanent',
+          errorCode: couponCheck.errorCode,
+          error: couponCheck.error,
+        })
+      );
+      return;
+    }
+    validatedCoupon = couponCheck;
+  }
+
+  const pricing = computeOrderPricing({
+    subtotal: calculatedSubtotal,
+    city,
+    settings: catalog.settings,
+    coupon: validatedCoupon?.coupon || null,
+  });
+  const discount = pricing.discount;
+  const shippingCost = pricing.shippingCost;
+  const total = pricing.total;
+
+  if (total < 0 || total > 1000000000) {
     res.status(400).send(
       JSON.stringify({
         ok: false,
@@ -1078,6 +1186,8 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     );
     return;
   }
+
+  const attribution = sanitizeOrderAttribution(body.attribution);
 
   // Detect any price/total mismatch between what the shopper's cached catalog showed vs server catalog
   const quotedTotalRaw = Number(body.clientQuotedTotal);
@@ -1117,13 +1227,17 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
       ? '[verificacion:backup_verified] Pedido validado y firmado con respaldo vigente de catálogo. Pendiente de confirmación por WhatsApp.'
       : '[verificacion:server_verified] Pedido validado y firmado por servidor Dulzara. Pendiente de confirmación por WhatsApp.';
 
+  const couponNote = validatedCoupon
+    ? ` [cupón:${validatedCoupon.coupon.code}${discount > 0 ? ` -${formatCopCompact(discount)}` : ' envío gratis'}]`
+    : '';
+
   const mismatchNote = priceMismatch
     ? ` ⚠️ Diferencia de precio detectada: clienta vio ${formatCopCompact(
         clientQuotedTotal ?? quotedSubtotalRaw
       )}, catálogo vigente calcula ${formatCopCompact(total)}. Confirmar total con la clienta antes de despachar.`
     : '';
 
-  const statusNotes = `${baseNote}${mismatchNote}`.slice(0, 1000);
+  const statusNotes = `${baseNote}${couponNote}${mismatchNote}`.slice(0, 1000);
 
   let orderDoc: ValidatedOrderDocument = {
     id: orderId,
@@ -1138,6 +1252,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     },
     items: validatedItems,
     subtotal: calculatedSubtotal,
+    ...(validatedCoupon ? { couponCode: validatedCoupon.coupon.code, discount } : {}),
     shippingCost,
     total,
     status: 'pendiente',
@@ -1149,6 +1264,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     verificationStatus,
     ...(priceMismatch ? { priceMismatch: true } : {}),
     ...(typeof clientQuotedTotal === 'number' ? { clientQuotedTotal } : {}),
+    ...(attribution ? { attribution } : {}),
   };
 
   const integrityTag = computeOptionalIntegrityTag(orderDoc);
@@ -1177,8 +1293,33 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     }
   }
 
-  // Persist to Firestore (idempotent create)
-  const firestoreRes = await persistOrderToFirestoreRest(orderDoc);
+  // Persist to Firestore (idempotent create + atomic coupon usedCount increment with 1 retry on precondition failure)
+  let couponCommit: CouponCommitSpec | undefined = validatedCoupon
+    ? { docName: validatedCoupon.docName, updateTime: validatedCoupon.updateTime }
+    : undefined;
+  let firestoreRes = await persistOrderToFirestoreRest(orderDoc, couponCommit);
+
+  if (!firestoreRes.ok && firestoreRes.preconditionFailed && validatedCoupon) {
+    const retryCoupon = await fetchAndValidateCouponServer(
+      validatedCoupon.coupon.code,
+      calculatedSubtotal
+    );
+    if (isCouponValidationFailure(retryCoupon)) {
+      res.status(retryCoupon.status).send(
+        JSON.stringify({
+          ok: false,
+          orderId,
+          persisted: false,
+          errorKind: retryCoupon.status >= 500 ? 'transient' : 'permanent',
+          errorCode: retryCoupon.errorCode,
+          error: retryCoupon.error,
+        })
+      );
+      return;
+    }
+    couponCommit = { docName: retryCoupon.docName, updateTime: retryCoupon.updateTime };
+    firestoreRes = await persistOrderToFirestoreRest(orderDoc, couponCommit);
+  }
 
   // ALWAYS attempt configured Firestore-independent remote backup webhook (even on Firestore quota 429!)
   const remoteBackup = await forwardToConfiguredRemoteBackup(orderDoc, {
@@ -1202,6 +1343,8 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         ...(typeof clientQuotedTotal === 'number' ? { clientQuotedTotal } : {}),
         serverTotal: total,
         serverSubtotal: calculatedSubtotal,
+        serverShippingCost: shippingCost,
+        ...(validatedCoupon ? { couponCode: validatedCoupon.coupon.code, serverDiscount: discount } : {}),
         order: orderDoc,
       })
     );
@@ -1229,6 +1372,8 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         ...(typeof clientQuotedTotal === 'number' ? { clientQuotedTotal } : {}),
         serverTotal: total,
         serverSubtotal: calculatedSubtotal,
+        serverShippingCost: shippingCost,
+        ...(validatedCoupon ? { couponCode: validatedCoupon.coupon.code, serverDiscount: discount } : {}),
         order: orderDoc,
       })
     );
