@@ -50,7 +50,7 @@ export function resolveFreeShippingThreshold(settings?: PricingSettingsLike | nu
       : NaN;
   return Number.isFinite(freeThresholdRaw) && freeThresholdRaw >= 0
     ? Math.round(freeThresholdRaw)
-    : 80000;
+    : 90000;
 }
 
 /**

@@ -198,7 +198,7 @@ export const Footer: React.FC<FooterProps> = ({
               <div className="flex items-start gap-2">
                 <Truck className="w-4 h-4 text-[#A84B68] shrink-0 mt-0.5" />
                 <span>
-                  Entregas rápidas y directas en Barranquilla y Soledad (sin demoras de transportadora). Domicilio gratis desde {formatCOP(settings.freeShippingThreshold)}. Próximamente en todo el Atlántico y Colombia.
+                  Entregas rápidas y directas en Barranquilla y Soledad (sin demoras de transportadora). Domicilio gratis desde {formatCOP(settings.freeShippingThreshold)}. Envíos a toda Colombia.
                 </span>
               </div>
               <div className="flex items-start gap-2">

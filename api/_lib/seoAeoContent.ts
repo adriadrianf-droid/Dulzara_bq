@@ -41,7 +41,7 @@ export const SITE_LOGO_URL = `${SITE_CANONICAL_ORIGIN}/favicon-512x512.png`;
 export const DEFAULT_STORE_WHATSAPP = '573122568522';
 export const DEFAULT_STORE_INSTAGRAM = 'dulzara_bq';
 export const DEFAULT_STORE_EMAIL = 'dulzara.bq@gmail.com';
-export const DEFAULT_FREE_SHIPPING_THRESHOLD_COP = 80000;
+export const DEFAULT_FREE_SHIPPING_THRESHOLD_COP = 90000;
 
 /**
  * Resolves the active free-shipping threshold from configured store settings,
@@ -1555,10 +1555,7 @@ export function buildProductOrGroupSchema(ctx: {
   const offerReturnPolicy = {
     '@type': 'MerchantReturnPolicy',
     applicableCountry: 'CO',
-    returnPolicyCategory: 'https://schema.org/MerchantReturnFiniteReturnWindow',
-    merchantReturnDays: 5,
-    returnMethod: 'https://schema.org/ReturnByMail',
-    returnFees: 'https://schema.org/FreeReturn',
+    returnPolicyCategory: 'https://schema.org/MerchantReturnNotPermitted',
     merchantReturnLink: `${origin}/maquillaje-original-invima-colombia#politica-de-cambios`,
   };
 

@@ -353,7 +353,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             )}
             <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#F7ECEF] text-[#592B40] border border-[#DEC0CA]/55">
               <ShieldCheck className="w-3.5 h-3.5 text-[#A84B68]" />
-              <span>100% Original · Pago al recibir o transferencia</span>
+              <span>100% Original · Pago por transferencia, confirmado por WhatsApp</span>
             </span>
           </div>
         </div>

@@ -28,9 +28,9 @@ describe('shared pricing engine (COP)', () => {
       expect(computeShippingCost(DULZARA_SETTINGS, 'Soledad', 150000)).toBe(0);
     });
 
-    it('falls back to standardShippingCost or defaults (80000 / 10000) when settings are partial or null', () => {
+    it('falls back to standardShippingCost or defaults (90000 / 10000) when settings are partial or null', () => {
       expect(computeShippingCost(null, 'Barranquilla', 79999)).toBe(10000);
-      expect(computeShippingCost(null, 'Barranquilla', 80000)).toBe(0);
+      expect(computeShippingCost(null, 'Barranquilla', 90000)).toBe(0);
       expect(computeShippingCost({ freeShippingThreshold: 120000, standardShippingCost: 12000 }, 'Soledad', 50000)).toBe(12000);
       expect(computeShippingCost({ freeShippingThreshold: 120000, standardShippingCost: 12000 }, 'Puerto Colombia', 50000)).toBe(12000);
     });
