@@ -561,4 +561,79 @@ describe('Firestore security rules (Dulzara)', () => {
       expect((await fsDelete('coupons/DULZA10', 'admin_email')).status).toBe(200);
     });
   });
+
+  describe('landings', () => {
+    const validLanding = (slug = 'combo-viral', overrides: Record<string, unknown> = {}) => ({
+      slug,
+      title: 'Combo Gloss Viral TikTok',
+      subtitle: 'Lleva 2 favoritos con descuento especial en Barranquilla y Soledad.',
+      heroImageUrl: 'https://res.cloudinary.com/demo/image/upload/combo.webp',
+      productIds: ['prod-1'],
+      couponCode: 'DULZA10',
+      ctaText: 'Agregar todo y pedir',
+      badgeText: 'Edición TikTok',
+      active: true,
+      createdAt: NOW,
+      updatedAt: NOW,
+      ...overrides,
+    });
+
+    it('allows public get but denies public list and non-admin writes', async () => {
+      await fsCreate('landings', 'combo-viral', validLanding('combo-viral'), 'owner');
+      expect((await fsGet('landings/combo-viral', 'anon')).status).toBe(200);
+      expect((await fsList('landings', 'anon')).status).toBe(403);
+      expect((await fsList('landings', 'customer')).status).toBe(403);
+      expect((await fsList('landings', 'admin_email')).status).toBe(200);
+      expect((await fsCreate('landings', 'hack-promo', validLanding('hack-promo'), 'customer')).status).toBe(403);
+      expect((await fsDelete('landings/combo-viral', 'customer')).status).toBe(403);
+    });
+
+    it('enforces landing schema validation for admins', async () => {
+      expect((await fsCreate('landings', 'kit-glow', validLanding('kit-glow'), 'admin_email')).status).toBe(200);
+      // Reject http:// or data: heroImageUrl
+      expect(
+        (
+          await fsCreate(
+            'landings',
+            'bad-http',
+            validLanding('bad-http', { heroImageUrl: 'http://example.com/a.jpg' }),
+            'admin_email'
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await fsCreate(
+            'landings',
+            'bad-data',
+            validLanding('bad-data', { heroImageUrl: 'data:image/png;base64,abc' }),
+            'admin_email'
+          )
+        ).status
+      ).toBe(403);
+      // Reject empty productIds
+      expect(
+        (await fsCreate('landings', 'bad-prods', validLanding('bad-prods', { productIds: [] }), 'admin_email')).status
+      ).toBe(403);
+      // Reject invalid couponCode
+      expect(
+        (await fsCreate('landings', 'bad-cp', validLanding('bad-cp', { couponCode: 'no valido' }), 'admin_email')).status
+      ).toBe(403);
+      // Protect createdAt on update
+      expect(
+        (
+          await fsReplace(
+            'landings/kit-glow',
+            validLanding('kit-glow', { createdAt: '2020-01-01T00:00:00.000Z' }),
+            'admin_email'
+          )
+        ).status
+      ).toBe(403);
+      // Valid update and delete
+      expect(
+        (await fsReplace('landings/kit-glow', validLanding('kit-glow', { active: false }), 'admin_doc')).status
+      ).toBe(200);
+      expect((await fsDelete('landings/kit-glow', 'admin_doc')).status).toBe(200);
+    });
+  });
 });

@@ -130,7 +130,8 @@ export type StoreView =
   | 'brands'
   | 'brand-detail'
   | 'product-detail'
-  | 'semantic-hub';
+  | 'semantic-hub'
+  | 'landing';
 
 export interface ParsedStoreRoute {
   view: StoreView;
@@ -143,6 +144,7 @@ export interface ParsedStoreRoute {
   brand: Brand | null;
   brandSlug: string | null;
   hubSlug: SemanticHubSlug | null;
+  landingSlug: string | null;
   searchParam: string | null;
   shouldRedirectTo: string | null;
 }
@@ -292,6 +294,7 @@ function emptyRoute(overrides: Partial<ParsedStoreRoute>): ParsedStoreRoute {
     brand: null,
     brandSlug: null,
     hubSlug: null,
+    landingSlug: null,
     searchParam: null,
     shouldRedirectTo: null,
     ...overrides,
@@ -317,6 +320,16 @@ export function parseStorePath(
     } catch {
       // Ignored
     }
+  }
+
+  // Promo landing pages (/promo/:slug)
+  if (parts.length >= 2 && parts[0] === 'promo') {
+    const rawSlug = decodeURIComponent(parts[1]);
+    const cleanSlug = toSlug(rawSlug);
+    return emptyRoute({
+      view: 'landing',
+      landingSlug: cleanSlug || rawSlug.toLowerCase(),
+    });
   }
 
   // Semantic Hubs (4 hubs including /maquillaje-original-invima-colombia)
@@ -623,6 +636,11 @@ export function updatePageSEO(params: {
     title = 'Panel Administrativo | Dulzara';
     description = 'Panel privado de gestión de tienda Dulzara.';
     canonicalPath = '/';
+    robots = 'noindex, nofollow';
+  } else if (view === 'landing') {
+    title = 'Oferta Especial | Dulzara';
+    description = HOME_SEO.description;
+    canonicalPath = typeof window !== 'undefined' ? window.location.pathname : '/catalogo';
     robots = 'noindex, nofollow';
   } else if (view === 'semantic-hub' && activeHubSlug && SEMANTIC_HUBS[activeHubSlug]) {
     const hub = SEMANTIC_HUBS[activeHubSlug];

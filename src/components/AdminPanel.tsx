@@ -96,6 +96,9 @@ const AdminReportsTab = lazy(() =>
 const AdminCouponsTab = lazy(() =>
   import('./AdminCouponsTab').then((m) => ({ default: m.AdminCouponsTab }))
 );
+const AdminLandingsTab = lazy(() =>
+  import('./AdminLandingsTab').then((m) => ({ default: m.AdminLandingsTab }))
+);
 
 const MAKEUP_QUICK_PALETTE: { name: string; hex: string }[] = [
   { name: 'Claro Marfil', hex: '#F3DFC8' },
@@ -1705,6 +1708,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         categorias: 'Categorías actualizadas desde Firebase (0 lecturas de facturas).',
         marcas: 'Marcas actualizadas desde Firebase (0 lecturas de facturas).',
         cupones: 'Cupones sincronizados.',
+        landings: 'Landings sincronizadas.',
         configuracion: 'Configuración comercial actualizada desde Firebase (0 lecturas de facturas).',
       };
       showFeedback(labels[activeTab]);
@@ -2015,6 +2019,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             >
               <Ticket className="w-4 h-4 text-[#A84B68]" />
               <span>Cupones</span>
+            </button>
+            <button
+              onClick={() => setActiveTab('landings')}
+              className={`px-3.5 sm:px-4 py-2 text-xs font-medium rounded-lg transition-all flex items-center gap-2 cursor-pointer ${
+                activeTab === 'landings'
+                  ? 'bg-[#FFFDFB] text-[#592B40] shadow-xs font-semibold'
+                  : 'text-[#7A4E63] hover:text-[#592B40]'
+              }`}
+            >
+              <Sparkles className="w-4 h-4 text-[#A84B68]" />
+              <span>Landings</span>
             </button>
             <button
               onClick={() => setActiveTab('configuracion')}
@@ -3056,6 +3071,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             }
           >
             <AdminCouponsTab onShowFeedback={(msg, variant) => showFeedback(msg, variant)} />
+          </Suspense>
+        )}
+
+        {/* TAB: LANDING PAGES /PROMO */}
+        {activeTab === 'landings' && (
+          <Suspense
+            fallback={
+              <div className="py-12 text-center text-xs text-[#7A4E63]">Cargando landings...</div>
+            }
+          >
+            <AdminLandingsTab
+              products={products}
+              onShowFeedback={(msg, variant) => showFeedback(msg, variant)}
+            />
           </Suspense>
         )}
 

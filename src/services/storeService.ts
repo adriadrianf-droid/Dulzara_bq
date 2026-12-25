@@ -55,6 +55,7 @@ export type AdminTabKey =
   | 'categorias'
   | 'marcas'
   | 'cupones'
+  | 'landings'
   | 'configuracion';
 
 export type OrdersLoadStatus = 'idle' | 'loading' | 'loaded' | 'stale_error' | 'error';

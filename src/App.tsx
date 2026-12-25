@@ -78,8 +78,13 @@ import {
   type SemanticHubSlug,
 } from './utils/seoAeoContent';
 import { trackWhatsappAdviceClick } from './utils/analyticsEvents';
-import { captureAttributionFromUrl, getStoredAttribution } from './utils/attribution';
+import {
+  captureAttributionFromUrl,
+  getStoredAttribution,
+  recordLandingAttribution,
+} from './utils/attribution';
 import type { CheckoutOrderResult } from './components/CheckoutModal';
+import type { LandingOneTapPayload } from './components/LandingPageView';
 
 // Lazy load modals, standalone route views & admin modules to keep initial mobile JS bundle lean
 const ProductDetailModal = lazy(() =>
@@ -110,6 +115,9 @@ const ProductPageView = lazy(() =>
 );
 const SemanticHubView = lazy(() =>
   import('./components/SemanticHubView').then((m) => ({ default: m.SemanticHubView }))
+);
+const LandingPageView = lazy(() =>
+  import('./components/LandingPageView').then((m) => ({ default: m.LandingPageView }))
 );
 const AdminLoginModal = lazy(() =>
   import('./components/AdminLoginModal').then((m) => ({ default: m.AdminLoginModal }))
@@ -279,6 +287,9 @@ export default function App() {
   );
   const [activeHubSlug, setActiveHubSlug] = useState<SemanticHubSlug | null>(
     () => initialRouteMatch.hubSlug
+  );
+  const [activeLandingSlug, setActiveLandingSlug] = useState<string | null>(
+    () => initialRouteMatch.landingSlug
   );
   const [selectedBrandFilter, setSelectedBrandFilter] = useState<string | null>(null);
   const [minPrice, setMinPrice] = useState<string>('');
@@ -860,6 +871,7 @@ export default function App() {
       setActiveCategory(route.category);
       setActiveSubcategory(route.subcategory);
       setActiveHubSlug(route.hubSlug);
+      setActiveLandingSlug(route.landingSlug);
       clearDiscountsFilter();
       setQuickViewProduct(null);
       setSearchQuery(route.searchParam || '');
@@ -1157,6 +1169,21 @@ export default function App() {
   const handleRemoveCoupon = () => {
     setAppliedCoupon(null);
     showToast('Cupón retirado');
+  };
+
+  const handleLandingOneTapOrder = async (payload: LandingOneTapPayload) => {
+    recordLandingAttribution(payload.landingSlug);
+    for (const entry of payload.items) {
+      handleAddToCart(entry.product, entry.quantity, entry.selectedShade);
+    }
+    const nextSubtotal = cartItemsRef.current.reduce(
+      (sum, it) => sum + it.product.price * it.quantity,
+      0
+    );
+    if (payload.couponCode) {
+      await handleApplyCoupon(payload.couponCode, 'Barranquilla', nextSubtotal);
+    }
+    setIsCheckoutOpen(true);
   };
 
   // Capture first-touch attribution (UTM / ttclid / fbclid / landingSlug) & auto-apply ?cupon=CODE
@@ -2089,6 +2116,17 @@ export default function App() {
               onNavigateHome={handleNavigateHome}
             />
           </Suspense>
+        ) : activeView === 'landing' && activeLandingSlug ? (
+          <Suspense fallback={<PageLoaderFallback />}>
+            <LandingPageView
+              slug={activeLandingSlug}
+              products={customerProducts}
+              settings={settings}
+              appliedCoupon={appliedCoupon}
+              onOneTapOrder={handleLandingOneTapOrder}
+              onNavigateCatalog={() => handleNavigateCatalog('')}
+            />
+          </Suspense>
         ) : activeView === 'semantic-hub' && activeHubSlug ? (
           <Suspense fallback={<PageLoaderFallback />}>
             <SemanticHubView
@@ -2266,6 +2304,7 @@ export default function App() {
 
       {/* Mobile Floating Quick-Bag Bar */}
       {cartCount > 0 &&
+        activeView !== 'landing' &&
         !isCartOpen &&
         !isCheckoutOpen &&
         !quickViewProduct &&

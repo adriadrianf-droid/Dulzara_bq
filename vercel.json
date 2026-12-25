@@ -73,6 +73,15 @@
       ]
     },
     {
+      "source": "/promo/(.*)",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex"
+        }
+      ]
+    },
+    {
       "source": "/(.*)",
       "headers": [
         {
@@ -281,6 +290,10 @@
     },
     {
       "source": "/maquillaje-original-invima-colombia",
+      "destination": "/app.html"
+    },
+    {
+      "source": "/promo/:slug",
       "destination": "/app.html"
     },
     {
