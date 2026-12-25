@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildServiceAccountJwt,
+  getServerAuthMode,
   getServiceAccountAuthHeader,
   isServiceAccountConfigured,
   resetServiceAccountCacheForTesting,
@@ -22,41 +23,54 @@ const SAMPLE_SA = {
 };
 
 describe('serviceAccount helper', () => {
-  const originalEnv = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  const originalSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  const originalBotEmail = process.env.FIREBASE_SERVER_BOT_EMAIL;
+  const originalBotPass = process.env.FIREBASE_SERVER_BOT_PASSWORD;
+  const originalWebApiKey = process.env.FIREBASE_WEB_API_KEY;
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
     delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    delete process.env.FIREBASE_SERVER_BOT_EMAIL;
+    delete process.env.FIREBASE_SERVER_BOT_PASSWORD;
+    delete process.env.FIREBASE_WEB_API_KEY;
     resetServiceAccountCacheForTesting();
   });
 
   afterEach(() => {
-    if (originalEnv === undefined) {
-      delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-    } else {
-      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = originalEnv;
-    }
+    if (originalSa === undefined) delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    else process.env.FIREBASE_SERVICE_ACCOUNT_JSON = originalSa;
+    if (originalBotEmail === undefined) delete process.env.FIREBASE_SERVER_BOT_EMAIL;
+    else process.env.FIREBASE_SERVER_BOT_EMAIL = originalBotEmail;
+    if (originalBotPass === undefined) delete process.env.FIREBASE_SERVER_BOT_PASSWORD;
+    else process.env.FIREBASE_SERVER_BOT_PASSWORD = originalBotPass;
+    if (originalWebApiKey === undefined) delete process.env.FIREBASE_WEB_API_KEY;
+    else process.env.FIREBASE_WEB_API_KEY = originalWebApiKey;
     globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
   });
 
-  it('returns false and empty header when env var is missing', async () => {
+  it('returns false and empty header when no server credentials are configured', async () => {
     expect(isServiceAccountConfigured()).toBe(false);
+    expect(getServerAuthMode()).toBe('none');
     expect(await getServiceAccountAuthHeader()).toEqual({});
   });
 
   it('accepts both raw JSON and base64-encoded service account JSON', () => {
     process.env.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify(SAMPLE_SA);
     expect(isServiceAccountConfigured()).toBe(true);
+    expect(getServerAuthMode()).toBe('service_account');
 
     process.env.FIREBASE_SERVICE_ACCOUNT_JSON = Buffer.from(
       JSON.stringify(SAMPLE_SA),
       'utf8'
     ).toString('base64');
     expect(isServiceAccountConfigured()).toBe(true);
+    expect(getServerAuthMode()).toBe('service_account');
 
     process.env.FIREBASE_SERVICE_ACCOUNT_JSON = 'not-valid-json';
     expect(isServiceAccountConfigured()).toBe(false);
+    expect(getServerAuthMode()).toBe('none');
   });
 
   it('signs a valid RS256 JWT verifiable with the corresponding public key', () => {
@@ -106,5 +120,42 @@ describe('serviceAccount helper', () => {
     expect(String(init.body)).toContain(
       'grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer'
     );
+  });
+
+  it('supports least-privilege Firebase Auth bot credentials with trimming and token caching', async () => {
+    process.env.FIREBASE_SERVER_BOT_EMAIL = ' bot-pedidos@dulzara.app ';
+    process.env.FIREBASE_SERVER_BOT_PASSWORD = 'super-strong-password-123\n';
+    process.env.FIREBASE_WEB_API_KEY = 'test-web-api-key';
+
+    expect(isServiceAccountConfigured()).toBe(true);
+    expect(getServerAuthMode()).toBe('firebase_bot');
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ idToken: 'firebase-id-tok-456', expiresIn: '3600' }),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const first = await getServiceAccountAuthHeader();
+    const second = await getServiceAccountAuthHeader();
+
+    expect(first).toEqual({ Authorization: 'Bearer firebase-id-tok-456' });
+    expect(second).toEqual({ Authorization: 'Bearer firebase-id-tok-456' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      'https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=test-web-api-key'
+    );
+    expect(JSON.parse(String(init.body))).toEqual({
+      email: 'bot-pedidos@dulzara.app',
+      password: 'super-strong-password-123',
+      returnSecureToken: true,
+    });
+
+    // Service Account JSON takes precedence if both modes are configured
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify(SAMPLE_SA);
+    expect(getServerAuthMode()).toBe('service_account');
   });
 });

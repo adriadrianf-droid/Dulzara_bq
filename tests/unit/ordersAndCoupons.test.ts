@@ -103,10 +103,14 @@ function makeCouponFirestoreDoc(
 describe('orders & coupons serverless flows', () => {
   const originalFetch = globalThis.fetch;
   const originalSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  const originalBotEmail = process.env.FIREBASE_SERVER_BOT_EMAIL;
+  const originalBotPass = process.env.FIREBASE_SERVER_BOT_PASSWORD;
   const originalSecret = process.env.ORDER_INTEGRITY_SECRET;
 
   beforeEach(() => {
     delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    delete process.env.FIREBASE_SERVER_BOT_EMAIL;
+    delete process.env.FIREBASE_SERVER_BOT_PASSWORD;
     delete process.env.ORDER_INTEGRITY_SECRET;
     resetServiceAccountCacheForTesting();
     resetCouponValidateStateForTesting();
@@ -117,6 +121,10 @@ describe('orders & coupons serverless flows', () => {
     globalThis.fetch = originalFetch;
     if (originalSa === undefined) delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
     else process.env.FIREBASE_SERVICE_ACCOUNT_JSON = originalSa;
+    if (originalBotEmail === undefined) delete process.env.FIREBASE_SERVER_BOT_EMAIL;
+    else process.env.FIREBASE_SERVER_BOT_EMAIL = originalBotEmail;
+    if (originalBotPass === undefined) delete process.env.FIREBASE_SERVER_BOT_PASSWORD;
+    else process.env.FIREBASE_SERVER_BOT_PASSWORD = originalBotPass;
     if (originalSecret === undefined) delete process.env.ORDER_INTEGRITY_SECRET;
     else process.env.ORDER_INTEGRITY_SECRET = originalSecret;
     vi.restoreAllMocks();
@@ -140,13 +148,20 @@ describe('orders & coupons serverless flows', () => {
     const res1 = createMockRes();
     await ordersHandler({ method: 'GET', url: '/api/orders?health=1', headers: {} }, res1);
     expect(res1.result.statusCode).toBe(200);
-    expect(res1.result.json).toEqual({ serviceAccount: false });
+    expect(res1.result.json).toEqual({ serviceAccount: false, authMode: 'none' });
+
+    process.env.FIREBASE_SERVER_BOT_EMAIL = 'bot-pedidos@dulzara.app';
+    process.env.FIREBASE_SERVER_BOT_PASSWORD = 'strong-password-123';
+    const resBot = createMockRes();
+    await ordersHandler({ method: 'GET', url: '/api/orders?health=1', headers: {} }, resBot);
+    expect(resBot.result.statusCode).toBe(200);
+    expect(resBot.result.json).toEqual({ serviceAccount: true, authMode: 'firebase_bot' });
 
     process.env.FIREBASE_SERVICE_ACCOUNT_JSON = SAMPLE_SA_JSON;
     const res2 = createMockRes();
     await ordersHandler({ method: 'GET', url: '/api/orders?health=1', headers: {} }, res2);
     expect(res2.result.statusCode).toBe(200);
-    expect(res2.result.json).toEqual({ serviceAccount: true });
+    expect(res2.result.json).toEqual({ serviceAccount: true, authMode: 'service_account' });
   });
 
   it('validates percent, fixed, free_shipping, expired, not-started, exhausted, and below-min coupons', async () => {

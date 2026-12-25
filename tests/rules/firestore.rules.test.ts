@@ -31,10 +31,13 @@ function makeJwt(claims: {
   return `${header}.${payload}.`;
 }
 
+const SERVER_BOT_UID = 'dvux7O9CqgYhMWCeC277Ztowvfu1';
+
 type AuthKind =
   | 'owner'
   | 'anon'
   | 'customer'
+  | 'server_bot'
   | 'admin_email'
   | 'admin_unverified'
   | 'admin_doc';
@@ -44,6 +47,15 @@ function authHeaders(kind: AuthKind): Record<string, string> {
   if (kind === 'owner') return { Authorization: 'Bearer owner' };
   if (kind === 'customer') {
     return { Authorization: `Bearer ${makeJwt({ uid: 'cust-1', email: OTHER_EMAIL, email_verified: true })}` };
+  }
+  if (kind === 'server_bot') {
+    return {
+      Authorization: `Bearer ${makeJwt({
+        uid: SERVER_BOT_UID,
+        email: 'bot-pedidos@dulzara.app',
+        email_verified: false,
+      })}`,
+    };
   }
   if (kind === 'admin_email') {
     return {
@@ -634,6 +646,149 @@ describe('Firestore security rules (Dulzara)', () => {
         (await fsReplace('landings/kit-glow', validLanding('kit-glow', { active: false }), 'admin_doc')).status
       ).toBe(200);
       expect((await fsDelete('landings/kit-glow', 'admin_doc')).status).toBe(200);
+    });
+  });
+
+  describe('server_bot least-privilege access', () => {
+    it('allows atomic order creation and coupon usedCount +1 increment, and denies everything else', async () => {
+      await fsCreate(
+        'coupons',
+        'DULZA10',
+        {
+          code: 'DULZA10',
+          type: 'percent',
+          value: 10,
+          minSubtotal: 0,
+          maxUses: 1,
+          usedCount: 0,
+          active: true,
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+        'owner'
+      );
+
+      // Bot can GET a single coupon, but CANNOT list coupons
+      expect((await fsGet('coupons/DULZA10', 'server_bot')).status).toBe(200);
+      expect((await fsList('coupons', 'server_bot')).status).toBe(403);
+
+      // Bot can execute the exact atomic :commit used by api/orders.ts (create order + increment usedCount by 1)
+      const orderFields = toFields({
+        id: 'ORD-BOT-1',
+        customer: {
+          fullName: 'Camila Bot Test',
+          phone: '3001234567',
+          department: 'Atlántico',
+          city: 'Barranquilla',
+          address: 'Cra 50 # 70-20',
+          neighborhood: 'El Prado',
+        },
+        items: [
+          {
+            productId: 'prod-1',
+            name: 'Polvo Suelto',
+            price: 50000,
+            quantity: 1,
+            imageUrl: 'https://res.cloudinary.com/demo/image/upload/p.webp',
+          },
+        ],
+        subtotal: 50000,
+        couponCode: 'DULZA10',
+        discount: 5000,
+        shippingCost: 10000,
+        total: 55000,
+        status: 'pendiente',
+        stockDeducted: false,
+        whatsappSent: false,
+        createdAt: NOW,
+        updatedAt: NOW,
+      }).fields;
+
+      const commitRes = await fetch(`${BASE_URL}:commit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders('server_bot') },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: `projects/${PROJECT_ID}/databases/(default)/documents/orders/ORD-BOT-1`,
+                fields: orderFields,
+              },
+              currentDocument: { exists: false },
+              updateTransforms: [
+                { fieldPath: 'serverUpdatedAt', setToServerValue: 'REQUEST_TIME' },
+              ],
+            },
+            {
+              update: {
+                name: `projects/${PROJECT_ID}/databases/(default)/documents/coupons/DULZA10`,
+                fields: {},
+              },
+              updateMask: { fieldPaths: [] },
+              currentDocument: { exists: true },
+              updateTransforms: [
+                { fieldPath: 'usedCount', increment: { integerValue: '1' } },
+              ],
+            },
+          ],
+        }),
+      });
+      expect(commitRes.status).toBe(200);
+
+      // Exceeding maxUses (1 -> 2) is denied by firestore.rules
+      const overMaxRes = await fetch(`${BASE_URL}:commit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders('server_bot') },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: `projects/${PROJECT_ID}/databases/(default)/documents/coupons/DULZA10`,
+                fields: {},
+              },
+              updateMask: { fieldPaths: [] },
+              currentDocument: { exists: true },
+              updateTransforms: [
+                { fieldPath: 'usedCount', increment: { integerValue: '1' } },
+              ],
+            },
+          ],
+        }),
+      });
+      expect(overMaxRes.status).toBe(403);
+
+      // Bot CANNOT read/list/update/delete orders
+      expect((await fsGet('orders/ORD-BOT-1', 'server_bot')).status).toBe(403);
+      expect((await fsList('orders', 'server_bot')).status).toBe(403);
+      expect((await fsDelete('orders/ORD-BOT-1', 'server_bot')).status).toBe(403);
+
+      // Bot CANNOT tamper coupon terms, create, or delete coupons
+      expect(
+        (
+          await fsReplace(
+            'coupons/DULZA10',
+            {
+              code: 'DULZA10',
+              type: 'percent',
+              value: 90,
+              minSubtotal: 0,
+              maxUses: 999,
+              usedCount: 0,
+              active: true,
+              createdAt: NOW,
+              updatedAt: NOW,
+            },
+            'server_bot'
+          )
+        ).status
+      ).toBe(403);
+      expect((await fsDelete('coupons/DULZA10', 'server_bot')).status).toBe(403);
+
+      // Bot CANNOT write products, settings, landings, or admins
+      expect((await fsDelete('products/prod-1', 'server_bot')).status).toBe(403);
+      expect((await fsDelete('settings/store', 'server_bot')).status).toBe(403);
+      expect((await fsList('landings', 'server_bot')).status).toBe(403);
+      expect((await fsList('admins', 'server_bot')).status).toBe(403);
     });
   });
 });

@@ -219,7 +219,7 @@
     },
     "/orders/{orderId}": {
       "schema": "Order",
-      "description": "Colección de pedidos creados exclusivamente desde el servidor (api/orders.ts con cuenta de servicio IAM) y gestionados por administradores."
+      "description": "Colección de pedidos creados exclusivamente desde el servidor (api/orders.ts con cuenta de servicio IAM o bot dedicado de Firebase Auth de mínimo privilegio) y gestionados por administradores."
     },
     "/order_deletions/{orderId}": {
       "schema": "OrderDeletion",
@@ -235,7 +235,7 @@
     },
     "/coupons/{couponCode}": {
       "schema": "Coupon",
-      "description": "Colección privada exclusiva de administradores para cupones temporales; los clientes validan únicamente vía POST /api/coupon-validate."
+      "description": "Colección privada exclusiva de administradores para cupones temporales; el bot de servidor solo puede consultar por código exacto e incrementar usedCount (+1) en cupones activos."
     },
     "/landings/{slug}": {
       "schema": "PromoLanding",

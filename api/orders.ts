@@ -19,6 +19,7 @@ import {
 } from './_lib/coupons.js';
 import { computeOrderPricing } from './_lib/pricing.js';
 import {
+  getServerAuthMode,
   getServiceAccountAuthHeader,
   isServiceAccountConfigured,
 } from './_lib/serviceAccount.js';
@@ -632,6 +633,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
       res.status(200).send(
         JSON.stringify({
           serviceAccount: isServiceAccountConfigured(),
+          authMode: getServerAuthMode(),
         })
       );
       return;

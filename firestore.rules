@@ -43,6 +43,12 @@ service cloud.firestore {
       );
     }
 
+    // Bot dedicado de mínimo privilegio (Firebase Auth) para /api/orders y /api/coupon-validate en Vercel.
+    // Solo puede crear pedidos válidos y leer/incrementar usedCount (+1) en cupones activos.
+    function isOrderServerBot() {
+      return isSignedIn() && request.auth.uid == 'dvux7O9CqgYhMWCeC277Ztowvfu1';
+    }
+
     function isValidBrand(data) {
       return data.keys().hasAll(['id', 'name', 'slug', 'logoUrl', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['id', 'name', 'slug', 'logoUrl', 'description', 'createdAt', 'updatedAt']) &&
@@ -321,11 +327,11 @@ service cloud.firestore {
     }
 
     // 3. Pedidos de Clientes
-    // Creación EXCLUSIVA por servidor (/api/orders con cuenta de servicio IAM) o administradores autenticados;
-    // lectura, actualización y eliminación EXCLUSIVAMENTE administradores.
+    // Creación EXCLUSIVA por servidor (/api/orders con cuenta de servicio IAM o bot backend de mínimo privilegio)
+    // o administradores autenticados; lectura, actualización y eliminación EXCLUSIVAMENTE administradores.
     match /orders/{orderId} {
       allow get, list: if isAdmin();
-      allow create: if isAdmin() && isValidId(orderId) && isValidNewOrder(incoming(), orderId);
+      allow create: if (isAdmin() || isOrderServerBot()) && isValidId(orderId) && isValidNewOrder(incoming(), orderId);
       allow update: if isAdmin() && isValidId(orderId) && isValidAdminOrderUpdate(incoming(), orderId);
       allow delete: if isAdmin() && isValidId(orderId);
     }
@@ -384,6 +390,16 @@ service cloud.firestore {
         data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
     }
 
+    // El bot backend solo puede incrementar usedCount exactamente en +1 sobre cupones activos dentro de maxUses
+    function isValidBotCouponIncrement(prev, next) {
+      return prev.active == true &&
+        next.diff(prev).affectedKeys().hasOnly(['usedCount']) &&
+        prev.usedCount is int &&
+        next.usedCount is int &&
+        next.usedCount == prev.usedCount + 1 &&
+        (!('maxUses' in prev) || next.usedCount <= prev.maxUses);
+    }
+
     // 5. Parámetros de la Tienda (WhatsApp, tarifas, tiempos estimados de entrega, Instagram, Ciudad, versión de catálogo)
     match /settings/{settingId} {
       allow get, list: if true;
@@ -391,13 +407,17 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(settingId);
     }
 
-    // 6. Cupones Temporales (PRIVADO — gestión exclusiva de administradores; validación servidor vía cuenta de servicio)
+    // 6. Cupones Temporales (PRIVADO — gestión exclusiva de administradores; validación/incremento atómico por servidor)
     match /coupons/{couponCode} {
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() || isOrderServerBot();
+      allow list: if isAdmin();
       allow create: if isAdmin() && isValidCouponCode(couponCode) && isValidCoupon(incoming(), couponCode);
-      allow update: if isAdmin() && isValidCouponCode(couponCode) &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        isValidCoupon(incoming(), couponCode);
+      allow update: if isValidCouponCode(couponCode) && (
+        (isAdmin() &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+          isValidCoupon(incoming(), couponCode)) ||
+        (isOrderServerBot() && isValidBotCouponIncrement(existing(), incoming()))
+      );
       allow delete: if isAdmin() && isValidCouponCode(couponCode);
     }
 
