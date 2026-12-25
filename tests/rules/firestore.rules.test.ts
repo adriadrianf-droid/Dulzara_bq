@@ -1,0 +1,453 @@
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+const PROJECT_ID = 'demo-dulzara';
+const EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';
+const BASE_URL = `http://${EMULATOR_HOST}/v1/projects/${PROJECT_ID}/databases/(default)/documents`;
+
+const WHITELISTED_EMAIL = 'dulzara.bq@gmail.com';
+const OTHER_EMAIL = 'clienta@example.com';
+
+function b64url(obj: Record<string, unknown>): string {
+  return Buffer.from(JSON.stringify(obj), 'utf8').toString('base64url');
+}
+
+function makeJwt(claims: {
+  uid: string;
+  email?: string;
+  email_verified?: boolean;
+}): string {
+  const now = Math.floor(Date.now() / 1000);
+  const header = b64url({ alg: 'none', typ: 'JWT' });
+  const payload = b64url({
+    iss: `https://securetoken.google.com/${PROJECT_ID}`,
+    aud: PROJECT_ID,
+    sub: claims.uid,
+    user_id: claims.uid,
+    iat: now,
+    exp: now + 3600,
+    ...(claims.email !== undefined ? { email: claims.email } : {}),
+    ...(claims.email_verified !== undefined ? { email_verified: claims.email_verified } : {}),
+  });
+  return `${header}.${payload}.`;
+}
+
+type AuthKind =
+  | 'owner'
+  | 'anon'
+  | 'customer'
+  | 'admin_email'
+  | 'admin_unverified'
+  | 'admin_doc';
+
+function authHeaders(kind: AuthKind): Record<string, string> {
+  if (kind === 'anon') return {};
+  if (kind === 'owner') return { Authorization: 'Bearer owner' };
+  if (kind === 'customer') {
+    return { Authorization: `Bearer ${makeJwt({ uid: 'cust-1', email: OTHER_EMAIL, email_verified: true })}` };
+  }
+  if (kind === 'admin_email') {
+    return {
+      Authorization: `Bearer ${makeJwt({
+        uid: 'super-1',
+        email: WHITELISTED_EMAIL,
+        email_verified: true,
+      })}`,
+    };
+  }
+  if (kind === 'admin_unverified') {
+    return {
+      Authorization: `Bearer ${makeJwt({
+        uid: 'fake-super-1',
+        email: WHITELISTED_EMAIL,
+        email_verified: false,
+      })}`,
+    };
+  }
+  return {
+    Authorization: `Bearer ${makeJwt({ uid: 'doc-admin-1', email: 'team@dulzara.test', email_verified: true })}`,
+  };
+}
+
+type FsVal =
+  | { stringValue: string }
+  | { integerValue: string }
+  | { doubleValue: number }
+  | { booleanValue: boolean }
+  | { nullValue: null }
+  | { arrayValue: { values: FsVal[] } }
+  | { mapValue: { fields: Record<string, FsVal> } };
+
+function encode(val: unknown): FsVal {
+  if (val === null) return { nullValue: null };
+  if (typeof val === 'string') return { stringValue: val };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (Array.isArray(val)) return { arrayValue: { values: val.map(encode) } };
+  const fields: Record<string, FsVal> = {};
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    if (v !== undefined) fields[k] = encode(v);
+  }
+  return { mapValue: { fields } };
+}
+
+function toFields(data: Record<string, unknown>): { fields: Record<string, FsVal> } {
+  const fields: Record<string, FsVal> = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (v !== undefined) fields[k] = encode(v);
+  }
+  return { fields };
+}
+
+async function clearDb() {
+  const res = await fetch(`http://${EMULATOR_HOST}/emulator/v1/projects/${PROJECT_ID}/databases/(default)/documents`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error(`Failed to clear emulator DB: HTTP ${res.status}`);
+}
+
+async function fsGet(path: string, auth: AuthKind) {
+  return fetch(`${BASE_URL}/${path}`, { method: 'GET', headers: authHeaders(auth) });
+}
+
+async function fsList(collection: string, auth: AuthKind) {
+  return fetch(`${BASE_URL}/${collection}`, { method: 'GET', headers: authHeaders(auth) });
+}
+
+async function fsCreate(collection: string, docId: string, data: Record<string, unknown>, auth: AuthKind) {
+  return fetch(`${BASE_URL}/${collection}?documentId=${encodeURIComponent(docId)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders(auth) },
+    body: JSON.stringify(toFields(data)),
+  });
+}
+
+async function fsPatch(path: string, data: Record<string, unknown>, auth: AuthKind) {
+  const mask = Object.keys(data)
+    .map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`)
+    .join('&');
+  return fetch(`${BASE_URL}/${path}?${mask}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...authHeaders(auth) },
+    body: JSON.stringify(toFields(data)),
+  });
+}
+
+async function fsReplace(path: string, data: Record<string, unknown>, auth: AuthKind) {
+  return fetch(`${BASE_URL}/${path}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...authHeaders(auth) },
+    body: JSON.stringify(toFields(data)),
+  });
+}
+
+async function fsDelete(path: string, auth: AuthKind) {
+  return fetch(`${BASE_URL}/${path}`, { method: 'DELETE', headers: authHeaders(auth) });
+}
+
+function validProduct(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'prod-1',
+    name: 'Gloss Dulzara Berry',
+    price: 32000,
+    stock: 10,
+    ...overrides,
+  };
+}
+
+function validOrder(id = 'order-001', overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    customer: {
+      fullName: 'Camila Pérez',
+      phone: '3001234567',
+      department: 'Atlántico',
+      city: 'Barranquilla',
+      address: 'Cra 50 # 70-10',
+      neighborhood: 'El Prado',
+    },
+    items: [
+      {
+        productId: 'prod-1',
+        name: 'Gloss Dulzara Berry',
+        price: 32000,
+        quantity: 2,
+        imageUrl: 'https://res.cloudinary.com/demo/image/upload/gloss.webp',
+      },
+    ],
+    subtotal: 64000,
+    shippingCost: 10000,
+    total: 74000,
+    status: 'pendiente',
+    stockDeducted: false,
+    whatsappSent: false,
+    createdAt: '2026-12-25T12:00:00.000Z',
+    updatedAt: '2026-12-25T12:00:00.000Z',
+    ...overrides,
+  };
+}
+
+const NOW = '2026-12-25T12:00:00.000Z';
+
+describe('Firestore security rules (Dulzara)', () => {
+  beforeAll(async () => {
+    const ping = await fetch(`http://${EMULATOR_HOST}/`).catch(() => null);
+    if (!ping) {
+      throw new Error(`Firestore emulator is not reachable at ${EMULATOR_HOST}`);
+    }
+  });
+
+  beforeEach(async () => {
+    await clearDb();
+    // Seed base records as owner (bypasses rules)
+    await fsCreate('admins', 'doc-admin-1', { email: 'team@dulzara.test', role: 'admin', createdAt: NOW, updatedAt: NOW }, 'owner');
+    await fsCreate('products', 'prod-1', validProduct(), 'owner');
+    await fsCreate(
+      'product_inventory',
+      'prod-1',
+      { productId: 'prod-1', source: 'nuestro_stock', supplierCost: 15000, updatedAt: NOW },
+      'owner'
+    );
+    await fsCreate(
+      'categories',
+      'cat-rostro',
+      { id: 'cat-rostro', name: 'Rostro', slug: 'rostro', order: 1, subcategories: [], createdAt: NOW, updatedAt: NOW },
+      'owner'
+    );
+    await fsCreate(
+      'brands',
+      'brand-atenea',
+      {
+        id: 'brand-atenea',
+        name: 'Atenea',
+        slug: 'atenea',
+        logoUrl: 'https://res.cloudinary.com/demo/atenea.webp',
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      'owner'
+    );
+    await fsCreate('orders', 'order-seed', validOrder('order-seed'), 'owner');
+    await fsCreate('settings', 'store', { brandName: 'Dulzara', freeShippingThreshold: 90000 }, 'owner');
+  });
+
+  it('denies read/write on unknown collections by default', async () => {
+    expect((await fsGet('unknown_col/doc1', 'anon')).status).toBe(403);
+    expect((await fsGet('unknown_col/doc1', 'customer')).status).toBe(403);
+    expect((await fsGet('unknown_col/doc1', 'admin_email')).status).toBe(403);
+    expect((await fsCreate('unknown_col', 'doc1', { a: 1 }, 'admin_email')).status).toBe(403);
+  });
+
+  describe('products', () => {
+    it('allows public get and list', async () => {
+      expect((await fsGet('products/prod-1', 'anon')).status).toBe(200);
+      expect((await fsList('products', 'anon')).status).toBe(200);
+    });
+
+    it('restricts writes to verified admins and /admins/{uid}', async () => {
+      expect((await fsCreate('products', 'prod-2', validProduct({ id: 'prod-2' }), 'anon')).status).toBe(403);
+      expect((await fsCreate('products', 'prod-2', validProduct({ id: 'prod-2' }), 'customer')).status).toBe(403);
+      expect((await fsCreate('products', 'prod-2', validProduct({ id: 'prod-2' }), 'admin_unverified')).status).toBe(403);
+      expect((await fsCreate('products', 'prod-2', validProduct({ id: 'prod-2' }), 'admin_email')).status).toBe(200);
+      expect((await fsCreate('products', 'prod-3', validProduct({ id: 'prod-3' }), 'admin_doc')).status).toBe(200);
+      expect((await fsDelete('products/prod-3', 'customer')).status).toBe(403);
+      expect((await fsDelete('products/prod-3', 'admin_doc')).status).toBe(200);
+    });
+
+    it('rejects private inventory fields on public products', async () => {
+      for (const field of ['source', 'supplierStatus', 'supplierCost', 'supplierName', 'physicalStockBackup']) {
+        const res = await fsCreate(
+          'products',
+          `prod-bad-${field}`,
+          validProduct({ [field]: 'secret' }),
+          'admin_email'
+        );
+        expect(res.status, `field ${field} must be rejected`).toBe(403);
+      }
+    });
+  });
+
+  describe('product_inventory', () => {
+    it('denies anonymous, customer, and unverified admin', async () => {
+      expect((await fsGet('product_inventory/prod-1', 'anon')).status).toBe(403);
+      expect((await fsList('product_inventory', 'customer')).status).toBe(403);
+      expect((await fsGet('product_inventory/prod-1', 'admin_unverified')).status).toBe(403);
+    });
+
+    it('allows verified admin and /admins/{uid} CRUD', async () => {
+      expect((await fsGet('product_inventory/prod-1', 'admin_email')).status).toBe(200);
+      expect((await fsGet('product_inventory/prod-1', 'admin_doc')).status).toBe(200);
+      expect(
+        (
+          await fsCreate(
+            'product_inventory',
+            'prod-2',
+            { productId: 'prod-2', source: 'la_cosmetics', supplierStatus: 'disponible', updatedAt: NOW },
+            'admin_email'
+          )
+        ).status
+      ).toBe(200);
+    });
+  });
+
+  describe('categories & brands', () => {
+    it('allows public reads and admin writes while protecting createdAt', async () => {
+      expect((await fsGet('categories/cat-rostro', 'anon')).status).toBe(200);
+      expect((await fsGet('brands/brand-atenea', 'anon')).status).toBe(200);
+
+      expect(
+        (
+          await fsReplace(
+            'categories/cat-rostro',
+            {
+              id: 'cat-rostro',
+              name: 'Rostro',
+              slug: 'rostro',
+              order: 1,
+              subcategories: [],
+              createdAt: '2020-01-01T00:00:00.000Z',
+              updatedAt: NOW,
+            },
+            'admin_email'
+          )
+        ).status
+      ).toBe(403);
+
+      expect(
+        (
+          await fsReplace(
+            'brands/brand-atenea',
+            {
+              id: 'brand-atenea',
+              name: 'Atenea Pro',
+              slug: 'atenea',
+              logoUrl: 'https://res.cloudinary.com/demo/atenea.webp',
+              createdAt: NOW,
+              updatedAt: '2026-12-26T00:00:00.000Z',
+            },
+            'admin_doc'
+          )
+        ).status
+      ).toBe(200);
+
+      expect((await fsDelete('brands/brand-atenea', 'customer')).status).toBe(403);
+    });
+  });
+
+  describe('orders', () => {
+    it('denies non-admin reads, list, updates, and deletes', async () => {
+      expect((await fsGet('orders/order-seed', 'anon')).status).toBe(403);
+      expect((await fsGet('orders/order-seed', 'customer')).status).toBe(403);
+      expect((await fsList('orders', 'customer')).status).toBe(403);
+      expect((await fsGet('orders/order-seed', 'admin_unverified')).status).toBe(403);
+      expect((await fsPatch('orders/order-seed', { status: 'confirmado' }, 'customer')).status).toBe(403);
+      expect((await fsDelete('orders/order-seed', 'customer')).status).toBe(403);
+    });
+
+    it('allows admin reads and status updates but forbids altering total/subtotal', async () => {
+      expect((await fsGet('orders/order-seed', 'admin_email')).status).toBe(200);
+      expect((await fsGet('orders/order-seed', 'admin_doc')).status).toBe(200);
+      expect((await fsPatch('orders/order-seed', { status: 'confirmado', updatedAt: NOW }, 'admin_email')).status).toBe(200);
+      expect((await fsPatch('orders/order-seed', { total: 1000 }, 'admin_email')).status).toBe(403);
+      expect((await fsPatch('orders/order-seed', { subtotal: 1000 }, 'admin_email')).status).toBe(403);
+    });
+
+    it('rejects data: base64 images inside orders even for allowed creators', async () => {
+      const badOrder = validOrder('order-b64', {
+        items: [
+          {
+            productId: 'prod-1',
+            name: 'Gloss',
+            price: 32000,
+            quantity: 1,
+            imageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+          },
+        ],
+        subtotal: 32000,
+        shippingCost: 10000,
+        total: 42000,
+      });
+      expect((await fsCreate('orders', 'order-b64', badOrder, 'anon')).status).toBe(403);
+      expect((await fsCreate('orders', 'order-b64', badOrder, 'admin_email')).status).toBe(403);
+    });
+
+    // Baseline documentation of current security hole (Step 1). Will be flipped in Step 2.
+    it('HOLE (current rules): allows anonymous forged order with 3 items, fake subtotal, 0 shipping, and server_verified', async () => {
+      const forged = validOrder('order-forged', {
+        items: [
+          { productId: 'p1', name: 'A', price: 1, quantity: 1, imageUrl: 'https://example.com/a.jpg' },
+          { productId: 'p2', name: 'B', price: 1, quantity: 1, imageUrl: 'https://example.com/b.jpg' },
+          { productId: 'p3', name: 'C', price: 1, quantity: 1, imageUrl: 'https://example.com/c.jpg' },
+        ],
+        subtotal: 99999,
+        shippingCost: 0,
+        total: 99999,
+        verificationStatus: 'server_verified',
+      });
+      expect((await fsCreate('orders', 'order-forged', forged, 'anon')).status).toBe(200);
+    });
+  });
+
+  describe('order_deletions', () => {
+    it('is strictly admin-only', async () => {
+      const doc = { orderId: 'order-seed', deletedAt: NOW };
+      expect((await fsCreate('order_deletions', 'order-seed', doc, 'anon')).status).toBe(403);
+      expect((await fsCreate('order_deletions', 'order-seed', doc, 'customer')).status).toBe(403);
+      expect((await fsCreate('order_deletions', 'order-seed', doc, 'admin_email')).status).toBe(200);
+      expect((await fsGet('order_deletions/order-seed', 'customer')).status).toBe(403);
+      expect((await fsGet('order_deletions/order-seed', 'admin_doc')).status).toBe(200);
+    });
+  });
+
+  describe('admins', () => {
+    it('prevents non-admins from listing or creating admin docs, and forbids deletes', async () => {
+      expect((await fsList('admins', 'customer')).status).toBe(403);
+      expect((await fsGet('admins/doc-admin-1', 'customer')).status).toBe(403);
+      expect((await fsGet('admins/doc-admin-1', 'admin_doc')).status).toBe(200);
+      expect(
+        (
+          await fsCreate(
+            'admins',
+            'cust-1',
+            { email: OTHER_EMAIL, role: 'superadmin', createdAt: NOW, updatedAt: NOW },
+            'customer'
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await fsCreate(
+            'admins',
+            'other-uid',
+            { email: WHITELISTED_EMAIL, role: 'superadmin', createdAt: NOW, updatedAt: NOW },
+            'admin_email'
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await fsCreate(
+            'admins',
+            'super-1',
+            { email: WHITELISTED_EMAIL, role: 'superadmin', createdAt: NOW, updatedAt: NOW },
+            'admin_email'
+          )
+        ).status
+      ).toBe(200);
+      expect((await fsDelete('admins/doc-admin-1', 'admin_email')).status).toBe(403);
+    });
+  });
+
+  describe('settings', () => {
+    it('allows public read and admin-only allowlisted writes', async () => {
+      expect((await fsGet('settings/store', 'anon')).status).toBe(200);
+      expect((await fsReplace('settings/store', { brandName: 'Hacked' }, 'customer')).status).toBe(403);
+      expect((await fsReplace('settings/store', { brandName: 'Dulzara', evilField: 1 }, 'admin_email')).status).toBe(403);
+      expect(
+        (await fsReplace('settings/store', { brandName: 'Dulzara', freeShippingThreshold: 90000 }, 'admin_email'))
+          .status
+      ).toBe(200);
+    });
+  });
+});
