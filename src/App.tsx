@@ -1709,7 +1709,7 @@ export default function App() {
                     ✦
                   </span>
                 </span>
-                {isStandaloneCatalogOrCategory ? (
+                {isStandaloneCatalogOrCategory || Boolean(searchQuery) || isDiscountsActive ? (
                   <h1 className="text-2xl sm:text-3xl lg:text-4xl font-serif-brand font-semibold text-[#592B40] leading-tight mt-0.5">
                     {isDiscountsActive
                       ? 'Descuentos Especiales'

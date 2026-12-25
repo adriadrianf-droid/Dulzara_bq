@@ -1512,6 +1512,56 @@ export function buildProductOrGroupSchema(ctx: {
         }
       : undefined;
 
+  const freeThresholdRaw = Number(ctx.settings?.freeShippingThreshold);
+  const freeThreshold =
+    Number.isFinite(freeThresholdRaw) && freeThresholdRaw >= 0
+      ? Math.round(freeThresholdRaw)
+      : 90000;
+  const bqCostRaw = Number(
+    ctx.settings?.barranquillaShippingCost ?? ctx.settings?.standardShippingCost
+  );
+  const bqShippingCost =
+    Number.isFinite(bqCostRaw) && bqCostRaw >= 0 ? Math.round(bqCostRaw) : 10000;
+  const offerShippingValue = price >= freeThreshold ? 0 : bqShippingCost;
+
+  const offerShippingDetails = {
+    '@type': 'OfferShippingDetails',
+    shippingRate: {
+      '@type': 'MonetaryAmount',
+      value: offerShippingValue,
+      currency: 'COP',
+    },
+    shippingDestination: {
+      '@type': 'DefinedRegion',
+      addressCountry: 'CO',
+    },
+    deliveryTime: {
+      '@type': 'ShippingDeliveryTime',
+      handlingTime: {
+        '@type': 'QuantitativeValue',
+        minValue: 0,
+        maxValue: 1,
+        unitCode: 'DAY',
+      },
+      transitTime: {
+        '@type': 'QuantitativeValue',
+        minValue: 0,
+        maxValue: 2,
+        unitCode: 'DAY',
+      },
+    },
+  };
+
+  const offerReturnPolicy = {
+    '@type': 'MerchantReturnPolicy',
+    applicableCountry: 'CO',
+    returnPolicyCategory: 'https://schema.org/MerchantReturnFiniteReturnWindow',
+    merchantReturnDays: 5,
+    returnMethod: 'https://schema.org/ReturnByMail',
+    returnFees: 'https://schema.org/FreeReturn',
+    merchantReturnLink: `${origin}/maquillaje-original-invima-colombia#politica-de-cambios`,
+  };
+
   const description = (product.description || product.shortDescription || product.name).trim();
   const validShades = Array.isArray(product.shades)
     ? product.shades.filter((s) => Boolean(s && String(s.name || '').trim()))
@@ -1571,6 +1621,8 @@ export function buildProductOrGroupSchema(ctx: {
           availability: shadeAvailabilityUrl,
           itemCondition: 'https://schema.org/NewCondition',
           seller: { '@id': `${origin}/#organization` },
+          shippingDetails: offerShippingDetails,
+          hasMerchantReturnPolicy: offerReturnPolicy,
         },
       };
     });
@@ -1608,6 +1660,8 @@ export function buildProductOrGroupSchema(ctx: {
       availability: availabilityUrl,
       itemCondition: 'https://schema.org/NewCondition',
       seller: { '@id': `${origin}/#organization` },
+      shippingDetails: offerShippingDetails,
+      hasMerchantReturnPolicy: offerReturnPolicy,
     },
   };
 }
