@@ -874,7 +874,7 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
             </div>
 
             {/* Playful Dulzara stock-limit whisper (warm, flattering, never harsh) */}
-            {stockLimitFeedback && (
+            {stockLimitFeedback ? (
               <div
                 key={`limit-note-${addedBurstKey}`}
                 role="status"
@@ -889,7 +889,21 @@ export const ProductPageView: React.FC<ProductPageViewProps> = ({
                 </span>
                 <span>{stockLimitFeedback.message}</span>
               </div>
-            )}
+            ) : !isOutOfStock &&
+              availableStock > 0 &&
+              availableStock < 999 &&
+              (availableStock === 1 || quantity >= availableStock) ? (
+              <p className="text-[11.5px] text-[#A84B68] font-medium flex items-center gap-1.5">
+                <span aria-hidden="true" className="font-serif text-xs">
+                  ✦
+                </span>
+                <span>
+                  {availableStock === 1
+                    ? 'Última unidad disponible'
+                    : `Máximo ${availableStock} unidades disponibles`}
+                </span>
+              </p>
+            ) : null}
 
             {/* Quiet Secondary Row: WhatsApp Shade Help + Share Actions (below the Buy CTA) */}
             <div className="pt-2.5 border-t border-[#DEC0CA]/35 flex flex-wrap items-center justify-between gap-2 text-xs">

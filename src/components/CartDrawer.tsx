@@ -257,29 +257,36 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         )}
                       </div>
 
-                      <div className="flex items-center justify-between pt-2">
+                      <div className="flex items-center justify-between pt-2 gap-2">
                         {/* Quantity Stepper */}
-                        <div className="flex items-center border border-[#DEC0CA]/60 rounded-lg bg-[#FFFDFB] overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => onUpdateQuantity(itemKey, item.quantity - 1)}
-                            className="px-2 py-1 min-h-[26px] inline-flex items-center justify-center text-xs leading-none text-[#592B40] hover:bg-[#F7ECEF] transition-colors cursor-pointer"
-                            aria-label="Disminuir cantidad"
-                          >
-                            -
-                          </button>
-                          <span className="px-2.5 py-1 min-h-[26px] inline-flex items-center justify-center text-xs font-semibold leading-none text-[#592B40] tabular-nums min-w-6 text-center">
-                            {item.quantity}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => onUpdateQuantity(itemKey, item.quantity + 1)}
-                            disabled={item.quantity >= maxStock}
-                            className="px-2 py-1 min-h-[26px] inline-flex items-center justify-center text-xs leading-none text-[#592B40] hover:bg-[#F7ECEF] disabled:opacity-30 transition-colors cursor-pointer"
-                            aria-label="Aumentar cantidad"
-                          >
-                            +
-                          </button>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex items-center border border-[#DEC0CA]/60 rounded-lg bg-[#FFFDFB] overflow-hidden shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onUpdateQuantity(itemKey, item.quantity - 1)}
+                              className="px-2 py-1 min-h-[26px] inline-flex items-center justify-center text-xs leading-none text-[#592B40] hover:bg-[#F7ECEF] transition-colors cursor-pointer"
+                              aria-label="Disminuir cantidad"
+                            >
+                              -
+                            </button>
+                            <span className="px-2.5 py-1 min-h-[26px] inline-flex items-center justify-center text-xs font-semibold leading-none text-[#592B40] tabular-nums min-w-6 text-center">
+                              {item.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onUpdateQuantity(itemKey, item.quantity + 1)}
+                              disabled={item.quantity >= maxStock}
+                              className="px-2 py-1 min-h-[26px] inline-flex items-center justify-center text-xs leading-none text-[#592B40] hover:bg-[#F7ECEF] disabled:opacity-30 transition-colors cursor-pointer"
+                              aria-label="Aumentar cantidad"
+                            >
+                              +
+                            </button>
+                          </div>
+                          {maxStock > 0 && maxStock < 999 && item.quantity >= maxStock && (
+                            <span className="text-[10px] font-medium text-[#A84B68] leading-tight">
+                              {maxStock === 1 ? 'Última unidad' : 'Máx. disp.'}
+                            </span>
+                          )}
                         </div>
 
                         <div className="text-right">

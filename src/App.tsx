@@ -1841,7 +1841,31 @@ export default function App() {
           </div>
 
           {/* Catalog Grid with Progressive Pagination */}
-          {sortedProducts.length === 0 ? (
+          {products.length === 0 && !hasLoadedBrands ? (
+            <div
+              aria-busy="true"
+              aria-label="Cargando catálogo de Dulzara"
+              className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-3.5 md:gap-4 pb-2"
+            >
+              {Array.from({ length: 10 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/45 overflow-hidden animate-pulse"
+                >
+                  <div className="aspect-square bg-[#F7ECEF]" />
+                  <div className="p-3 space-y-2">
+                    <div className="h-2.5 w-16 rounded-full bg-[#F7ECEF]" />
+                    <div className="h-3.5 w-5/6 rounded-full bg-[#F7ECEF]" />
+                    <div className="h-3 w-2/3 rounded-full bg-[#FBF5F7]" />
+                    <div className="pt-2 flex items-center justify-between">
+                      <div className="h-4 w-16 rounded-full bg-[#F7ECEF]" />
+                      <div className="w-9 h-9 rounded-full bg-[#F7ECEF]" />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : sortedProducts.length === 0 ? (
             <div className="py-12 sm:py-14 text-center space-y-4 bg-[#FFFDFB] rounded-3xl border border-[#DEC0CA]/50 p-6 sm:p-8 shadow-xs">
               {isDiscountsActive && totalActiveDiscountsCount === 0 ? (
                 <div className="space-y-3.5 max-w-md mx-auto">

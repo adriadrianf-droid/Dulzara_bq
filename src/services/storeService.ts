@@ -228,10 +228,10 @@ export const DEFAULT_HERO_SETTINGS = {
 export const DEFAULT_SETTINGS: StoreSettings = {
   brandName: 'DULZARA',
   whatsappNumber: '573122568522',
-  freeShippingThreshold: 80000,
+  freeShippingThreshold: 90000,
   standardShippingCost: 10000,
   barranquillaShippingCost: 10000,
-  soledadShippingCost: 10000,
+  soledadShippingCost: 15000,
   instagramHandle: '@dulzara_bq',
   contactEmail: 'dulzara.bq@gmail.com',
   cityOrigin: 'Barranquilla Atlántico, Colombia',

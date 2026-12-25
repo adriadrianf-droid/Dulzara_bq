@@ -617,7 +617,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           void handleApplyCouponClick();
                         }
                       }}
-                      placeholder="Ingresa tu código (ej: DULZA10)"
+                      placeholder="Ej: DULZA10"
                       aria-label="Código de cupón en checkout"
                       className="min-w-0 flex-1 px-3 py-2 text-xs sm:text-sm rounded-xl border border-[#DEC0CA]/60 bg-[#FFFDFB] text-[#592B40] placeholder:text-[#7A4E63]/70 focus:border-[#A84B68] focus:outline-none uppercase"
                     />
