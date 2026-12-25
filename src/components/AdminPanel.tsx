@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, lazy, Suspense } from 'react';
 import {
   Package,
   ShoppingBag,
@@ -40,6 +40,8 @@ import {
   CloudUpload,
   EyeOff,
   ShieldCheck,
+  BarChart3,
+  Ticket,
 } from 'lucide-react';
 import {
   Product,
@@ -87,6 +89,13 @@ import {
   isBase64DataUrl,
   isCloudinaryConfigured,
 } from '../utils/imageStorage';
+
+const AdminReportsTab = lazy(() =>
+  import('./AdminReportsTab').then((m) => ({ default: m.AdminReportsTab }))
+);
+const AdminCouponsTab = lazy(() =>
+  import('./AdminCouponsTab').then((m) => ({ default: m.AdminCouponsTab }))
+);
 
 const MAKEUP_QUICK_PALETTE: { name: string; hex: string }[] = [
   { name: 'Claro Marfil', hex: '#F3DFC8' },
@@ -1672,7 +1681,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleManualCloudSync = async () => {
     if (isSyncingCloud || isLoadingOrdersOnly || isFullResyncingOrders) return;
-    if (activeTab === 'pedidos') {
+    if (activeTab === 'pedidos' || activeTab === 'reportes') {
       await handleLoadOrdersOnly();
       return;
     }
@@ -1691,10 +1700,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       } else if (onSyncFromCloud) {
         await onSyncFromCloud();
       }
-      const labels: Record<Exclude<AdminTabKey, 'pedidos'>, string> = {
+      const labels: Record<Exclude<AdminTabKey, 'pedidos' | 'reportes'>, string> = {
         productos: 'Productos e inventario actualizados desde Firebase (0 lecturas de facturas).',
         categorias: 'Categorías actualizadas desde Firebase (0 lecturas de facturas).',
         marcas: 'Marcas actualizadas desde Firebase (0 lecturas de facturas).',
+        cupones: 'Cupones sincronizados.',
         configuracion: 'Configuración comercial actualizada desde Firebase (0 lecturas de facturas).',
       };
       showFeedback(labels[activeTab]);
@@ -1952,6 +1962,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </span>
             </button>
             <button
+              onClick={() => setActiveTab('reportes')}
+              className={`px-3.5 sm:px-4 py-2 text-xs font-medium rounded-lg transition-all flex items-center gap-2 cursor-pointer ${
+                activeTab === 'reportes'
+                  ? 'bg-[#FFFDFB] text-[#592B40] shadow-xs font-semibold'
+                  : 'text-[#7A4E63] hover:text-[#592B40]'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4 text-[#A84B68]" />
+              <span>Reportes</span>
+            </button>
+            <button
               onClick={() => setActiveTab('productos')}
               className={`px-3.5 sm:px-4 py-2 text-xs font-medium rounded-lg transition-all flex items-center gap-2 cursor-pointer ${
                 activeTab === 'productos'
@@ -1983,6 +2004,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             >
               <Tag className="w-4 h-4 text-[#A84B68]" />
               <span>Marcas ({brands.length})</span>
+            </button>
+            <button
+              onClick={() => setActiveTab('cupones')}
+              className={`px-3.5 sm:px-4 py-2 text-xs font-medium rounded-lg transition-all flex items-center gap-2 cursor-pointer ${
+                activeTab === 'cupones'
+                  ? 'bg-[#FFFDFB] text-[#592B40] shadow-xs font-semibold'
+                  : 'text-[#7A4E63] hover:text-[#592B40]'
+              }`}
+            >
+              <Ticket className="w-4 h-4 text-[#A84B68]" />
+              <span>Cupones</span>
             </button>
             <button
               onClick={() => setActiveTab('configuracion')}
@@ -2998,6 +3030,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             onShowFeedback={showFeedback}
             externalCreateTrigger={brandCreateTrigger}
           />
+        )}
+
+        {/* TAB: REPORTES DE VENTAS */}
+        {activeTab === 'reportes' && (
+          <Suspense
+            fallback={
+              <div className="py-12 text-center text-xs text-[#7A4E63]">Cargando reportes...</div>
+            }
+          >
+            <AdminReportsTab
+              orders={orders}
+              hasLoadedOrders={hasLoadedOrders}
+              onLoadOrders={handleLoadOrdersOnly}
+              onShowFeedback={(msg) => showFeedback(msg)}
+            />
+          </Suspense>
+        )}
+
+        {/* TAB: CUPONES TEMPORALES */}
+        {activeTab === 'cupones' && (
+          <Suspense
+            fallback={
+              <div className="py-12 text-center text-xs text-[#7A4E63]">Cargando cupones...</div>
+            }
+          >
+            <AdminCouponsTab onShowFeedback={(msg, variant) => showFeedback(msg, variant)} />
+          </Suspense>
         )}
 
         {/* TAB 4: CONFIGURACIÓN & FIREBASE INTEGRATION */}

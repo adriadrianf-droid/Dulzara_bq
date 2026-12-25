@@ -78,6 +78,7 @@ import {
   type SemanticHubSlug,
 } from './utils/seoAeoContent';
 import { trackWhatsappAdviceClick } from './utils/analyticsEvents';
+import { captureAttributionFromUrl, getStoredAttribution } from './utils/attribution';
 import type { CheckoutOrderResult } from './components/CheckoutModal';
 
 // Lazy load modals, standalone route views & admin modules to keep initial mobile JS bundle lean
@@ -1158,9 +1159,10 @@ export default function App() {
     showToast('Cupón retirado');
   };
 
-  // Auto-apply ?cupon=CODE from URL on initial load
+  // Capture first-touch attribution (UTM / ttclid / fbclid / landingSlug) & auto-apply ?cupon=CODE
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    captureAttributionFromUrl(window.location.search, window.location.pathname);
     const params = new URLSearchParams(window.location.search);
     const urlCoupon = params.get('cupon') || params.get('coupon');
     if (!urlCoupon || !urlCoupon.trim()) return;
@@ -2365,6 +2367,7 @@ export default function App() {
             appliedCoupon={appliedCoupon}
             onApplyCoupon={(code, city) => handleApplyCoupon(code, city)}
             onRemoveCoupon={handleRemoveCoupon}
+            attribution={getStoredAttribution()}
             onOrderSuccess={handleOrderSuccess}
             onOrderSyncResult={handleOrderSyncResult}
           />

@@ -50,9 +50,11 @@ export interface ProductInventoryInput {
 
 export type AdminTabKey =
   | 'pedidos'
+  | 'reportes'
   | 'productos'
   | 'categorias'
   | 'marcas'
+  | 'cupones'
   | 'configuracion';
 
 export type OrdersLoadStatus = 'idle' | 'loading' | 'loaded' | 'stale_error' | 'error';
