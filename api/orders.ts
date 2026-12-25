@@ -11,9 +11,15 @@ import {
   isOrderIntegritySecretConfigured,
   signOrderIntegrity,
 } from './_lib/orderIntegrity.js';
+import {
+  getServiceAccountAuthHeader,
+  isServiceAccountConfigured,
+} from './_lib/serviceAccount.js';
 
 interface ApiRequestLike {
   method?: string;
+  url?: string;
+  query?: Record<string, string | string[] | undefined>;
   headers?: Record<string, string | string[] | undefined>;
   body?: unknown;
   socket?: { remoteAddress?: string };
@@ -286,6 +292,7 @@ async function sendFirestoreCreate(
   status: number;
   errorKind?: OrderApiErrorKind;
   errorCode?: string;
+  writeMode?: 'service_account' | 'public_rest';
 }> {
   const fields: Record<string, FirestoreValue> = {};
   for (const [k, v] of Object.entries(payload)) {
@@ -293,6 +300,22 @@ async function sendFirestoreCreate(
       fields[k] = encodeFirestoreValue(v);
     }
   }
+
+  let authHeader: Record<string, string> = {};
+  try {
+    authHeader = await getServiceAccountAuthHeader();
+  } catch {
+    return {
+      ok: false,
+      status: 503,
+      errorKind: 'transient',
+      errorCode: 'service-account-auth-error',
+      writeMode: 'service_account',
+    };
+  }
+  const writeMode: 'service_account' | 'public_rest' = authHeader.Authorization
+    ? 'service_account'
+    : 'public_rest';
 
   const useServerTimestampCommit = Boolean(options?.withServerTimestamp);
   const controller = new AbortController();
@@ -325,17 +348,17 @@ async function sendFirestoreCreate(
 
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeader },
       body: JSON.stringify(bodyObj),
       signal: controller.signal,
     });
     clearTimeout(timer);
 
     if (res.ok) {
-      return { ok: true, status: 200 };
+      return { ok: true, status: 200, writeMode };
     }
     if (res.status === 409) {
-      return { ok: true, deduplicated: true, status: 409 };
+      return { ok: true, deduplicated: true, status: 409, writeMode };
     }
     if (res.status === 429) {
       return {
@@ -397,6 +420,7 @@ async function persistOrderToFirestoreRest(
   status: number;
   errorKind?: OrderApiErrorKind;
   errorCode?: string;
+  writeMode?: 'service_account' | 'public_rest';
 }> {
   const first = await sendFirestoreCreate(
     order.id,
@@ -405,11 +429,9 @@ async function persistOrderToFirestoreRest(
   );
   if (first.ok) return first;
 
-  // Backwards-compatibility bridge: if older deployed firestore.rules reject the newly added
-  // optional audit keys (verificationStatus, priceMismatch, clientQuotedTotal, integrityTag, serverUpdatedAt)
-  // with HTTP 403, retry once using the compact legacy schema (all audit details are already
-  // preserved inside statusNotes). Zero extra writes once updated rules are deployed.
-  if (first.status === 403) {
+  // Backwards-compatibility bridge: only for public_rest mode if older deployed firestore.rules
+  // reject the newly added optional audit keys with HTTP 403.
+  if (first.status === 403 && first.writeMode !== 'service_account') {
     const legacy = await sendFirestoreCreate(
       order.id,
       buildLegacyCompatibleOrderPayload(order),
@@ -505,7 +527,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   res.setHeader('Cache-Control', 'no-store, max-age=0');
 
@@ -515,6 +537,30 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
   }
 
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
+
+  if (req.method === 'GET') {
+    const healthParam = Array.isArray(req.query?.health)
+      ? req.query?.health[0]
+      : req.query?.health;
+    let isHealthCheck = healthParam === '1' || healthParam === 'true';
+    if (!isHealthCheck && req.url) {
+      try {
+        const parsed = new URL(req.url, 'https://dulzara.vercel.app');
+        const hp = parsed.searchParams.get('health');
+        isHealthCheck = hp === '1' || hp === 'true';
+      } catch {
+        isHealthCheck = false;
+      }
+    }
+    if (isHealthCheck) {
+      res.status(200).send(
+        JSON.stringify({
+          serviceAccount: isServiceAccountConfigured(),
+        })
+      );
+      return;
+    }
+  }
 
   if (req.method !== 'POST') {
     res.status(405).send(
@@ -1150,6 +1196,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         persisted: true,
         deduplicated: Boolean(firestoreRes.deduplicated),
         remoteBackupSent: remoteBackup.sent,
+        writeMode: firestoreRes.writeMode || 'public_rest',
         verificationStatus,
         priceMismatch,
         ...(typeof clientQuotedTotal === 'number' ? { clientQuotedTotal } : {}),
@@ -1173,6 +1220,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         persisted: false,
         deduplicated: false,
         remoteBackupSent: true,
+        writeMode: firestoreRes.writeMode || 'public_rest',
         errorKind: firestoreRes.errorKind || 'transient',
         firestoreErrorKind: firestoreRes.errorKind || 'transient',
         errorCode: firestoreRes.errorCode || 'firestore-fallback',
@@ -1203,6 +1251,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
       deduplicated: false,
       remoteBackupSent: false,
       remoteBackupConfigured: remoteBackup.configured,
+      writeMode: firestoreRes.writeMode || 'public_rest',
       errorKind: normalizedErrorKind,
       firestoreErrorKind: normalizedErrorKind,
       errorCode: firestoreRes.errorCode || (normalizedErrorKind === 'quota' ? 'resource-exhausted' : 'service-unavailable'),

@@ -211,6 +211,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [orderSearchQuery, setOrderSearchQuery] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [orderIntegrityMap, setOrderIntegrityMap] = useState<Record<string, OrderServerIntegrityCheck>>({});
+  const [serviceAccountHealthy, setServiceAccountHealthy] = useState<boolean | null>(null);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    fetch('/api/orders?health=1', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data && typeof data.serviceAccount === 'boolean') {
+          setServiceAccountHealthy(data.serviceAccount);
+        }
+      })
+      .catch(() => {
+        // Silent in local dev where serverless API may not be running
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const [tamperedOverrideTarget, setTamperedOverrideTarget] = useState<{
     orderId: string;
     targetStatus: OrderStatus;
@@ -2045,6 +2064,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         {/* TAB 1: PEDIDOS */}
         {activeTab === 'pedidos' && (
           <div className="space-y-4">
+            {serviceAccountHealthy === false && (
+              <div
+                role="alert"
+                className="p-3 rounded-2xl bg-[#FFF6E5] border border-[#C88A2E]/35 text-[#6B4408] text-xs flex items-start gap-2.5"
+              >
+                <AlertTriangle className="w-4 h-4 text-[#C88A2E] shrink-0 mt-0.5" />
+                <span>
+                  Pedidos sin cuenta de servicio — configura{' '}
+                  <code className="font-mono font-semibold">FIREBASE_SERVICE_ACCOUNT_JSON</code>{' '}
+                  en Vercel antes de publicar las nuevas reglas de Firestore.
+                </span>
+              </div>
+            )}
             
             {/* Filter and search bar */}
             <div className="flex flex-col md:flex-row gap-3 justify-between items-stretch md:items-center bg-[#FFFDFB] p-3.5 rounded-2xl border border-[#DEC0CA]/50">

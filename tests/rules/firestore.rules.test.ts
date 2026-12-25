@@ -372,8 +372,7 @@ describe('Firestore security rules (Dulzara)', () => {
       expect((await fsCreate('orders', 'order-b64', badOrder, 'admin_email')).status).toBe(403);
     });
 
-    // Baseline documentation of current security hole (Step 1). Will be flipped in Step 2.
-    it('HOLE (current rules): allows anonymous forged order with 3 items, fake subtotal, 0 shipping, and server_verified', async () => {
+    it('blocks anonymous and non-admin order creation, allows valid admin order creation', async () => {
       const forged = validOrder('order-forged', {
         items: [
           { productId: 'p1', name: 'A', price: 1, quantity: 1, imageUrl: 'https://example.com/a.jpg' },
@@ -385,7 +384,36 @@ describe('Firestore security rules (Dulzara)', () => {
         total: 99999,
         verificationStatus: 'server_verified',
       });
-      expect((await fsCreate('orders', 'order-forged', forged, 'anon')).status).toBe(200);
+      expect((await fsCreate('orders', 'order-forged', forged, 'anon')).status).toBe(403);
+      expect((await fsCreate('orders', 'order-forged', forged, 'customer')).status).toBe(403);
+      expect((await fsCreate('orders', 'order-forged', forged, 'admin_unverified')).status).toBe(403);
+
+      const adminOrder = validOrder('order-admin-ok', {
+        couponCode: 'DULZA10',
+        discount: 6400,
+        shippingCost: 10000,
+        total: 67600,
+        attribution: {
+          utmSource: 'tiktok',
+          utmMedium: 'social',
+          utmCampaign: 'gloss-viral',
+          hasTtclid: true,
+          hasFbclid: false,
+          landingSlug: 'combo-gloss',
+        },
+      });
+      expect((await fsCreate('orders', 'order-admin-ok', adminOrder, 'admin_email')).status).toBe(200);
+      // Immutable coupon/discount/attribution fields cannot be altered on admin update
+      expect((await fsPatch('orders/order-admin-ok', { discount: 0 }, 'admin_email')).status).toBe(403);
+      expect((await fsPatch('orders/order-admin-ok', { couponCode: 'OTRO10' }, 'admin_email')).status).toBe(403);
+      // Mismatched total with discount must be rejected
+      const badMath = validOrder('order-bad-math', {
+        couponCode: 'DULZA10',
+        discount: 6400,
+        shippingCost: 10000,
+        total: 74000,
+      });
+      expect((await fsCreate('orders', 'order-bad-math', badMath, 'admin_email')).status).toBe(403);
     });
   });
 

@@ -158,6 +158,21 @@ service cloud.firestore {
         );
     }
 
+    function isValidOrderAttribution(attr) {
+      return attr is map &&
+        attr.keys().hasOnly([
+          'utmSource', 'utmMedium', 'utmCampaign', 'utmContent',
+          'hasTtclid', 'hasFbclid', 'landingSlug'
+        ]) &&
+        (!('utmSource' in attr) || (attr.utmSource is string && attr.utmSource.size() <= 100)) &&
+        (!('utmMedium' in attr) || (attr.utmMedium is string && attr.utmMedium.size() <= 100)) &&
+        (!('utmCampaign' in attr) || (attr.utmCampaign is string && attr.utmCampaign.size() <= 100)) &&
+        (!('utmContent' in attr) || (attr.utmContent is string && attr.utmContent.size() <= 100)) &&
+        (!('hasTtclid' in attr) || attr.hasTtclid is bool) &&
+        (!('hasFbclid' in attr) || attr.hasFbclid is bool) &&
+        (!('landingSlug' in attr) || (attr.landingSlug is string && attr.landingSlug.size() <= 100));
+    }
+
     function isValidNewOrder(data, orderId) {
       return data.keys().hasAll([
           'id', 'customer', 'items', 'subtotal', 'shippingCost',
@@ -166,13 +181,22 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'customer', 'items', 'subtotal', 'shippingCost',
           'total', 'status', 'stockDeducted', 'statusNotes', 'whatsappSent', 'createdAt', 'updatedAt', 'serverUpdatedAt',
-          'verificationStatus', 'priceMismatch', 'clientQuotedTotal', 'integrityTag'
+          'verificationStatus', 'priceMismatch', 'clientQuotedTotal', 'integrityTag',
+          'couponCode', 'discount', 'attribution'
         ]) &&
         data.id == orderId &&
         isValidOrderCustomer(data.customer) &&
         data.subtotal is number && data.subtotal > 0 && data.subtotal <= 1000000000 &&
         data.shippingCost is number && data.shippingCost >= 0 && data.shippingCost <= 10000000 &&
-        data.total is number && data.total == data.subtotal + data.shippingCost && data.total > 0 && data.total <= 1000000000 &&
+        (!('discount' in data) || (data.discount is number && data.discount >= 0 && data.discount <= data.subtotal)) &&
+        (!('couponCode' in data) || (data.couponCode is string && data.couponCode.matches('^[A-Z0-9-]{3,32}$'))) &&
+        (!('attribution' in data) || isValidOrderAttribution(data.attribution)) &&
+        data.total is number &&
+        (
+          (!('discount' in data) && data.total == data.subtotal + data.shippingCost) ||
+          (('discount' in data) && data.total == data.subtotal - data.discount + data.shippingCost)
+        ) &&
+        data.total >= 0 && data.total <= 1000000000 &&
         data.status == 'pendiente' &&
         data.stockDeducted == false &&
         data.whatsappSent == false &&
@@ -297,11 +321,11 @@ service cloud.firestore {
     }
 
     // 3. Pedidos de Clientes
-    // Creación validada por /api/orders (catálogo del servidor) y blindada por esquema en reglas;
-    // lectura, actualización y eliminación EXCLUSIVAMENTE administradores (se eliminó update público de whatsappSent).
+    // Creación EXCLUSIVA por servidor (/api/orders con cuenta de servicio IAM) o administradores autenticados;
+    // lectura, actualización y eliminación EXCLUSIVAMENTE administradores.
     match /orders/{orderId} {
       allow get, list: if isAdmin();
-      allow create: if isValidId(orderId) && isValidNewOrder(incoming(), orderId);
+      allow create: if isAdmin() && isValidId(orderId) && isValidNewOrder(incoming(), orderId);
       allow update: if isAdmin() && isValidId(orderId) && isValidAdminOrderUpdate(incoming(), orderId);
       allow delete: if isAdmin() && isValidId(orderId);
     }
