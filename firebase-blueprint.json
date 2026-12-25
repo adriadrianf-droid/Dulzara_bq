@@ -160,7 +160,7 @@
     },
     "Coupon": {
       "title": "Coupon",
-      "description": "Cupones temporales de descuento o envío gratis gestionados por administradores y validados exclusivamente en servidor (api/coupon-validate.ts y api/orders.ts).",
+      "description": "Colección legada (inactiva en la UI pública y /admin para no competir contra Club Dulzara); conservada en firestore.rules solo por retrocompatibilidad con datos previos.",
       "type": "object",
       "properties": {
         "code": { "type": "string", "maxLength": 32 },
@@ -180,7 +180,7 @@
     },
     "PromoLanding": {
       "title": "PromoLanding",
-      "description": "Landing pages de alta conversión (/promo/:slug) para combos y promociones virales en TikTok e Instagram Reels.",
+      "description": "Páginas de ofertas y combos (/promo/:slug) con compra en 1 toque para WhatsApp, link en bio o cualquier campaña.",
       "type": "object",
       "properties": {
         "slug": { "type": "string", "maxLength": 80 },
@@ -219,7 +219,7 @@
     },
     "/orders/{orderId}": {
       "schema": "Order",
-      "description": "Colección de pedidos creados exclusivamente desde el servidor (api/orders.ts con cuenta de servicio IAM o bot dedicado de Firebase Auth de mínimo privilegio) y gestionados por administradores."
+      "description": "Colección de pedidos creados exclusivamente desde el servidor (api/orders.ts con cuenta de servicio IAM o bot dedicado de Firebase Auth de mínimo privilegio) y gestionados por administradores. El campo opcional couponCode almacena códigos de Club Dulzara o referencia para validar al confirmar en WhatsApp sin quemarlos en checkout."
     },
     "/order_deletions/{orderId}": {
       "schema": "OrderDeletion",
@@ -235,11 +235,11 @@
     },
     "/coupons/{couponCode}": {
       "schema": "Coupon",
-      "description": "Colección privada exclusiva de administradores para cupones temporales; el bot de servidor solo puede consultar por código exacto e incrementar usedCount (+1) en cupones activos."
+      "description": "Colección legada privada exclusiva de administradores (conservada solo por retrocompatibilidad en firestore.rules; ya no se usa en checkout)."
     },
     "/landings/{slug}": {
       "schema": "PromoLanding",
-      "description": "Landing pages virales (/promo/:slug) con lectura individual pública (REST GET sin SDK) y listado/edición exclusivos de administradores."
+      "description": "Páginas de ofertas y combos (/promo/:slug) con lectura individual pública (REST GET sin SDK) y listado/edición exclusivos de administradores."
     }
   }
 }

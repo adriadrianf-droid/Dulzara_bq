@@ -100,9 +100,9 @@ export const Footer: React.FC<FooterProps> = ({
                 <span className="leading-none">Atención por WhatsApp</span>
               </a>
               <a
-                href={`https://instagram.com/${cleanInsta}`}
+                href={`https://www.instagram.com/${cleanInsta}/`}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-full bg-[#FBF5F7] border border-[#DEC0CA]/75 text-[#592B40] hover:bg-[#F7ECEF] hover:border-[#A84B68]/50 text-xs font-medium transition-colors"
               >
                 <Instagram className="w-3.5 h-3.5 text-[#A84B68] shrink-0" />

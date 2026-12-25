@@ -8,17 +8,18 @@ import {
   ShoppingBag,
   Loader2,
   AlertCircle,
+  MessageCircle,
 } from 'lucide-react';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { computeOrderPricing } from '../../api/_lib/pricing';
 import type {
-  AppliedCoupon,
   Product,
   PromoLanding,
   SelectedShade,
   StoreSettings,
 } from '../types/store';
-import { formatCOP, getVariantLabel } from '../utils/formatters';
+import { createWhatsAppUrl, formatCOP, getVariantLabel } from '../utils/formatters';
+import { CLUB_DULZARA_URL } from '../utils/seoAeoContent';
 import { isCatalogProductAvailable, isCatalogShadeAvailable } from '../utils/availability';
 import { recordLandingAttribution } from '../utils/attribution';
 import { BeautyImage } from './BeautyImage';
@@ -62,7 +63,6 @@ interface LandingPageViewProps {
   slug: string;
   products: Product[];
   settings: StoreSettings;
-  appliedCoupon?: AppliedCoupon | null;
   onOneTapOrder: (payload: LandingOneTapPayload) => Promise<void> | void;
   onNavigateCatalog: () => void;
 }
@@ -71,7 +71,6 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
   slug,
   products,
   settings,
-  appliedCoupon,
   onOneTapOrder,
   onNavigateCatalog,
 }) => {
@@ -244,21 +243,18 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
 
   const catalogSavings = Math.max(0, originalSubtotal - comboSubtotal);
 
-  const previewCoupon =
-    appliedCoupon && landing?.couponCode && appliedCoupon.code === landing.couponCode
-      ? appliedCoupon
-      : null;
-
   const pricing = useMemo(
     () =>
       computeOrderPricing({
         subtotal: comboSubtotal,
         city: 'Barranquilla',
         settings,
-        coupon: previewCoupon,
+        coupon: null,
       }),
-    [comboSubtotal, settings, previewCoupon]
+    [comboSubtotal, settings]
   );
+
+  const estimatedDulzipuntos = Math.floor(pricing.merchandiseNet / 1000);
 
   const handleOneTapClick = async () => {
     if (!landing || comboProducts.length === 0 || isOrdering) return;
@@ -348,7 +344,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             {landing.couponCode && (
               <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#E8F3EC] text-[#215B44] border border-[#215B44]/25">
                 <Tag className="w-3.5 h-3.5" />
-                <span>Cupón {landing.couponCode} incluido</span>
+                <span>Código {landing.couponCode} incluido</span>
               </span>
             )}
             <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#F7ECEF] text-[#592B40] border border-[#DEC0CA]/55">
@@ -373,12 +369,27 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
           )}
         </div>
 
+        {landing.productIds.length > comboProducts.length && (
+          <div className="px-3.5 py-2.5 rounded-2xl bg-amber-50 border border-amber-200/80 text-[11.5px] text-amber-900 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <span>
+              Algunos artículos de esta oferta están temporalmente agotados; el total refleja únicamente los disponibles ahora.
+            </span>
+          </div>
+        )}
+
         <div className="space-y-2.5">
           {comboProducts.map((product) => {
             const shades = (product.shades || []).filter((s) =>
               isCatalogShadeAvailable(product, s)
             );
             const chosenShade = selectedShades[product.id];
+            const matchedShadeObj = chosenShade
+              ? (product.shades || []).find((s) => s.id === chosenShade.id)
+              : undefined;
+            const thumbSrc = matchedShadeObj?.imageUrl?.trim()
+              ? matchedShadeObj.imageUrl
+              : product.imageUrl;
             return (
               <div
                 key={product.id}
@@ -386,7 +397,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               >
                 <div className="w-20 h-20 rounded-xl overflow-hidden bg-[#FBF5F7] border border-[#DEC0CA]/35 shrink-0">
                   <BeautyImage
-                    src={product.imageUrl}
+                    src={thumbSrc}
                     alt={product.name}
                     category={product.category}
                     sizePreset="thumb"
@@ -474,17 +485,11 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             {formatCOP(comboSubtotal)}
           </span>
         </div>
-        {pricing.couponApplied && pricing.discount > 0 && (
-          <div className="flex justify-between text-[#215B44] font-semibold">
-            <span>Descuento cupón ({landing.couponCode})</span>
-            <span className="tabular-nums">-{formatCOP(pricing.discount)}</span>
-          </div>
-        )}
-        {landing.couponCode && !pricing.couponApplied && (
-          <div className="flex items-center gap-1.5 text-[11px] text-[#215B44]">
-            <Tag className="w-3.5 h-3.5 shrink-0" />
+        {landing.couponCode && (
+          <div className="flex items-start gap-1.5 text-[11px] text-[#215B44]">
+            <Tag className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>
-              El cupón <strong>{landing.couponCode}</strong> se aplicará automáticamente al confirmar.
+              El código <strong className="font-mono">{landing.couponCode}</strong> se adjuntará automáticamente a tu pedido de WhatsApp para validarlo al confirmar.
             </span>
           </div>
         )}
@@ -504,6 +509,40 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             </span>
           )}
         </div>
+        {estimatedDulzipuntos > 0 && (
+          <div className="flex items-center gap-1.5 text-[11px] text-[#592B40] pt-1 border-t border-[#DEC0CA]/40">
+            <Sparkles className="w-3.5 h-3.5 text-[#A84B68] shrink-0" aria-hidden="true" />
+            <span>
+              Sumarías aprox.{' '}
+              <strong className="text-[#A84B68] tabular-nums">{estimatedDulzipuntos} Dulzipuntos</strong>{' '}
+              en{' '}
+              <a
+                href={CLUB_DULZARA_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-[#A84B68] underline underline-offset-2 hover:text-[#8F3B56]"
+              >
+                Club Dulzara ♡
+              </a>
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Subtle WhatsApp question link */}
+      <div className="text-center">
+        <a
+          href={createWhatsAppUrl(
+            settings.whatsappNumber,
+            `¡Hola, Dulzara! Tengo una duda sobre la oferta "${landing.title}".`
+          )}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#215B44] hover:underline"
+        >
+          <MessageCircle className="w-3.5 h-3.5" />
+          <span>¿Dudas sobre esta oferta? Escríbenos por WhatsApp</span>
+        </a>
       </div>
 
       {/* Desktop CTA + Mobile Sticky Bottom CTA */}

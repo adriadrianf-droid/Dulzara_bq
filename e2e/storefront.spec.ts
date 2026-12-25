@@ -100,27 +100,15 @@ test.describe('Dulzara E2E Storefront (Mobile & Desktop)', () => {
       `${expectedPointsBefore} Dulzipuntos`
     );
 
-    // Apply mocked coupon DULZA10 (10%) inside CartDrawer
-    await cartDialog.getByRole('button', { name: /¿Tienes cupón\?/i }).click();
-    await cartDialog.getByLabel('Código de cupón').fill('DULZA10');
-    await cartDialog.getByRole('button', { name: 'Aplicar' }).click();
+    // Attach optional Club Dulzara code inside CartDrawer (discreet, zero burn, zero premature discount)
+    await cartDialog.getByTestId('club-code-toggle').click();
+    await cartDialog.getByLabel('Código de Club Dulzara').fill('CANJE-TEST01');
+    await cartDialog.getByRole('button', { name: 'Guardar' }).click();
 
-    await expect(cartDialog.getByTestId('cart-discount-row')).toBeVisible();
+    await expect(cartDialog.getByTestId('club-code-badge')).toContainText('CANJE-TEST01');
     const netTextAfter = await cartDialog.getByTestId('cart-net-total').innerText();
     const netAfter = Number(netTextAfter.replace(/[^0-9]/g, ''));
-    const expectedDiscount = Math.floor((netBefore * 10) / 100);
-    expect(netAfter).toBe(netBefore - expectedDiscount);
-
-    // Verify Dulzipuntos updated to net after coupon
-    const expectedPointsAfter = Math.floor(netAfter / 1000);
-    await expect(cartDialog.getByTestId('cart-dulzipuntos-banner')).toContainText(
-      `${expectedPointsAfter} Dulzipuntos`
-    );
-
-    // If netAfter dropped below threshold, free shipping bar should dynamically update to "Te faltan"
-    if (netAfter < threshold) {
-      await expect(shippingBar).toContainText('Te faltan');
-    }
+    expect(netAfter).toBe(netBefore);
 
     // Proceed to CheckoutModal
     await cartDialog.getByRole('button', { name: /Proceder a la entrega/i }).click();
@@ -138,7 +126,10 @@ test.describe('Dulzara E2E Storefront (Mobile & Desktop)', () => {
       name: /FINALIZAR PEDIDO POR WHATSAPP/i,
     });
     await expect(submitBtn).toBeVisible();
-    await expect(checkoutDialog.getByTestId('checkout-discount-row')).toBeVisible();
+    await expect(checkoutDialog.getByTestId('club-code-badge')).toContainText('CANJE-TEST01');
+    await expect(checkoutDialog.getByTestId('checkout-dulzipuntos-banner')).toContainText(
+      `${expectedPointsBefore} Dulzipuntos`
+    );
 
     // Fill checkout form and submit (intercepted by mocked /api/orders, zero real writes)
     await checkoutDialog.getByPlaceholder('Ej: Sofia Restrepo').fill('Camila Prueba');
@@ -150,22 +141,25 @@ test.describe('Dulzara E2E Storefront (Mobile & Desktop)', () => {
 
     const confirmDialog = page.getByRole('dialog', { name: 'Confirmación de pedido' });
     await expect(confirmDialog).toBeVisible({ timeout: 10000 });
-    await expect(confirmDialog).toContainText('Cupón (DULZA10)');
+    await expect(confirmDialog).toContainText('CANJE-TEST01');
+    await expect(confirmDialog.getByTestId('confirmation-dulzipuntos-banner')).toContainText(
+      `${expectedPointsBefore} Dulzipuntos`
+    );
 
-    // Confirm mocked /api/orders was called with couponCode
+    // Confirm mocked /api/orders was called with couponCode (pass-through Club code)
     await expect.poll(() => safety.orderRequests.length).toBeGreaterThanOrEqual(1);
-    expect(safety.orderRequests[0].couponCode).toBe('DULZA10');
+    expect(safety.orderRequests[0].couponCode).toBe('CANJE-TEST01');
   });
 
   test('/promo/combo-viral loads without vendor-firebase chunk and completes 1-tap combo to checkout', async ({
     page,
     safety,
   }) => {
-    await page.goto('/promo/combo-viral?utm_source=tiktok&utm_medium=social&utm_campaign=combo-viral', {
+    await page.goto('/promo/combo-viral?utm_source=whatsapp&utm_medium=whatsapp&utm_campaign=combo-viral', {
       waitUntil: 'networkidle',
     });
 
-    await expect(page.getByRole('heading', { level: 1, name: 'Combo Glow Viral TikTok' })).toBeVisible({
+    await expect(page.getByRole('heading', { level: 1, name: 'Combo Glow Dulzara' })).toBeVisible({
       timeout: 10000,
     });
     expect(await page.locator('h1').count()).toBe(1);
@@ -189,11 +183,11 @@ test.describe('Dulzara E2E Storefront (Mobile & Desktop)', () => {
     }));
     expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.innerWidth + 1);
 
-    // Single tap adds combo items, applies DULZA10, and opens CheckoutModal directly
+    // Single tap adds combo items, attaches CANJE-TEST01, and opens CheckoutModal directly
     await page.getByTestId('landing-one-tap-cta').click();
     const checkoutDialog = page.getByRole('dialog', { name: 'Finalizar pedido' });
     await expect(checkoutDialog).toBeVisible({ timeout: 10000 });
-    await expect(checkoutDialog.getByTestId('checkout-discount-row')).toBeVisible();
+    await expect(checkoutDialog.getByTestId('club-code-badge')).toContainText('CANJE-TEST01');
   });
 
   test('AdminLoginModal opens cleanly and fits viewport', async ({ page, safety: _safety }) => {

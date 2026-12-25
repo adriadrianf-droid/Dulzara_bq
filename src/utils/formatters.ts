@@ -71,20 +71,16 @@ export function buildWhatsAppMessage(
     .join('\n');
 
   const hasDiscount = typeof couponMeta?.discount === 'number' && couponMeta.discount > 0;
-  const couponLine = couponMeta?.couponCode
-    ? hasDiscount
+  const couponLine = hasDiscount
+    ? couponMeta?.couponCode
       ? `\n• *Cupón (${couponMeta.couponCode}):* -${formatCOP(couponMeta.discount!)}`
-      : `\n• *Cupón (${couponMeta.couponCode}):* Envío gratis`
-    : hasDiscount
-    ? `\n• *Descuento:* -${formatCOP(couponMeta!.discount!)}`
+      : `\n• *Descuento:* -${formatCOP(couponMeta!.discount!)}`
+    : couponMeta?.couponCode
+    ? `\n• *Código Club Dulzara:* ${couponMeta.couponCode} _(validar al confirmar)_`
     : '';
 
   const shippingText =
-    shippingCost === 0
-      ? couponMeta?.couponCode && !hasDiscount
-        ? '¡GRATIS! (Cupón aplicado)'
-        : '¡GRATIS! (Superó monto mínimo)'
-      : formatCOP(shippingCost);
+    shippingCost === 0 ? '¡GRATIS! (Superó monto mínimo)' : formatCOP(shippingCost);
 
   const notesText = customer.notes && customer.notes.trim()
     ? `\n*Observaciones:* ${customer.notes.trim()}`
@@ -142,19 +138,15 @@ export function buildCompactWhatsAppMessage(
 ): string {
   const totalUnits = items.reduce((sum, item) => sum + Math.max(0, Number(item.quantity) || 0), 0);
   const hasDiscount = typeof couponMeta?.discount === 'number' && couponMeta.discount > 0;
-  const couponLine = couponMeta?.couponCode
-    ? hasDiscount
+  const couponLine = hasDiscount
+    ? couponMeta?.couponCode
       ? `\n• *Cupón (${couponMeta.couponCode}):* -${formatCOP(couponMeta.discount!)}`
-      : `\n• *Cupón (${couponMeta.couponCode}):* Envío gratis`
-    : hasDiscount
-    ? `\n• *Descuento:* -${formatCOP(couponMeta!.discount!)}`
+      : `\n• *Descuento:* -${formatCOP(couponMeta!.discount!)}`
+    : couponMeta?.couponCode
+    ? `\n• *Código Club Dulzara:* ${couponMeta.couponCode} _(validar al confirmar)_`
     : '';
   const shippingText =
-    shippingCost === 0
-      ? couponMeta?.couponCode && !hasDiscount
-        ? '¡GRATIS! (Cupón aplicado)'
-        : '¡GRATIS! (Superó monto mínimo)'
-      : formatCOP(shippingCost);
+    shippingCost === 0 ? '¡GRATIS! (Superó monto mínimo)' : formatCOP(shippingCost);
   const notesText =
     customer.notes && customer.notes.trim()
       ? `\n*Observaciones:* ${customer.notes.trim().slice(0, 180)}`

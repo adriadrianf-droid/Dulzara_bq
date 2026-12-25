@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { test as base, expect } from '@playwright/test';
-import { computeOrderPricing } from '../api/_lib/pricing';
 
 const backupCatalog = JSON.parse(
   fs.readFileSync(path.resolve(process.cwd(), 'public/catalog-backup.json'), 'utf8')
@@ -95,69 +94,6 @@ export const test = base.extend<{ safety: E2ESafetyTracker }>({
       });
     });
 
-    // Mock /api/coupon-validate safely
-    await page.route('**/api/coupon-validate**', async (route) => {
-      const body = (route.request().postDataJSON?.() || {}) as {
-        code?: string;
-        subtotal?: number;
-        city?: string;
-      };
-      tracker.couponRequests.push(body);
-      const code = String(body.code || '').trim().toUpperCase();
-      const subtotal = Number(body.subtotal || 0);
-      const city = String(body.city || 'Barranquilla');
-
-      if (code === 'DULZA10') {
-        const coupon = {
-          kind: 'coupon' as const,
-          code: 'DULZA10',
-          type: 'percent' as const,
-          value: 10,
-          minSubtotal: 0,
-        };
-        const pricing = computeOrderPricing({
-          subtotal,
-          city,
-          settings: backupCatalog.settings,
-          coupon,
-        });
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ ok: true, coupon, pricing }),
-        });
-        return;
-      }
-
-      if (code === 'ENVIOGRATIS') {
-        const coupon = {
-          kind: 'coupon' as const,
-          code: 'ENVIOGRATIS',
-          type: 'free_shipping' as const,
-          value: 0,
-          minSubtotal: 0,
-        };
-        const pricing = computeOrderPricing({
-          subtotal,
-          city,
-          settings: backupCatalog.settings,
-          coupon,
-        });
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ ok: true, coupon, pricing }),
-        });
-        return;
-      }
-
-      await route.fulfill({
-        status: 404,
-        contentType: 'application/json',
-        body: JSON.stringify({ ok: false, errorCode: 'coupon-not-found', error: 'Cupón no válido' }),
-      });
-    });
-
     // Mock /api/orders safely — NEVER persist real orders
     await page.route('**/api/orders**', async (route) => {
       if (route.request().method() === 'GET') {
@@ -210,9 +146,9 @@ export const test = base.extend<{ safety: E2ESafetyTracker }>({
             name: 'projects/turing-valor-007pf/databases/default/documents/landings/combo-viral',
             fields: {
               slug: { stringValue: 'combo-viral' },
-              title: { stringValue: 'Combo Glow Viral TikTok' },
+              title: { stringValue: 'Combo Glow Dulzara' },
               subtitle: {
-                stringValue: 'Los 2 favoritos virales de Dulzara con cupón DULZA10 incluido.',
+                stringValue: 'Los 2 favoritos de Dulzara listos para entrega rápida.',
               },
               heroImageUrl: {
                 stringValue: 'https://dulzara.vercel.app/assets/aistudio/dulzara_hero_current.webp',
@@ -222,9 +158,9 @@ export const test = base.extend<{ safety: E2ESafetyTracker }>({
                   values: comboIds.map((id) => ({ stringValue: id })),
                 },
               },
-              couponCode: { stringValue: 'DULZA10' },
+              couponCode: { stringValue: 'CANJE-TEST01' },
               ctaText: { stringValue: 'Agregar todo y pedir' },
-              badgeText: { stringValue: 'Viral en TikTok' },
+              badgeText: { stringValue: 'Oferta especial' },
               active: { booleanValue: true },
               createdAt: { stringValue: '2026-12-25T10:00:00.000Z' },
               updatedAt: { stringValue: '2026-12-25T10:00:00.000Z' },

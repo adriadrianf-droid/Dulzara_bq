@@ -7,11 +7,11 @@ Instrucciones permanentes compartidas para **Google Antigravity** y **Google AI 
 - **Club Dulzara (fidelización):** repo separado `adriadrianf-droid/dulzara-rewards-production` → Vercel (`https://dulzipoints.vercel.app`; `1 Dulzipunto` = `Math.floor(merchandiseNet / 1000)`).
 - **Stack:** React 19, Vite 8 (`dist/index.html` → `dist/app.html` en build para rewrites SSR), Tailwind CSS 4, TypeScript, funciones Vercel en `api/`, Firebase / Cloud Firestore.
 - **Firestore de producción:** proyecto `turing-valor-007pf` (Nivel inicial de AI Studio), base de datos nombrada **`ai-studio-dulzaratiendadem-a5afeb1e-af60-4534-9811-a82e4d0c9908`**.
-- **Autenticación backend en Vercel:** `api/_lib/serviceAccount.ts` soporta `FIREBASE_SERVICE_ACCOUNT_JSON` (IAM OAuth2) y el bot dedicado de mínimo privilegio de Firebase Auth (`FIREBASE_SERVER_BOT_EMAIL` + `FIREBASE_SERVER_BOT_PASSWORD`, UID inmutable `dvux7O9CqgYhMWCeC277Ztowvfu1` autorizado en `firestore.rules` solo para crear pedidos válidos y leer/incrementar `usedCount` +1 en cupones activos).
+- **Autenticación backend en Vercel:** `api/_lib/serviceAccount.ts` soporta `FIREBASE_SERVICE_ACCOUNT_JSON` (IAM OAuth2) y el bot dedicado de mínimo privilegio de Firebase Auth (`FIREBASE_SERVER_BOT_EMAIL` + `FIREBASE_SERVER_BOT_PASSWORD`, UID inmutable `dvux7O9CqgYhMWCeC277Ztowvfu1` autorizado en `firestore.rules` para crear pedidos válidos).
 - **Identidad visual:** `#A84B68`, `#592B40`, `#7A4E63`, `#FFFDFB`, `#FBF5F7`, `#F7ECEF`, `#DEC0CA`, tipografías `Playfair Display` (`font-serif-brand`) + `Plus Jakarta Sans`.
 
 ## 2. Las 4 Reglas de Oro (No Negociables)
-1. **Integridad Económica y Seguridad (`firestore.rules`):** nunca debilitar permisos de `/admin`; ningún cliente puede manipular precios, descuentos, Dulzipuntos ni envío gratis. La autoridad de precios y cupones vive en servidor (`api/_lib/pricing.ts`, `api/_lib/coupons.ts`, `api/orders.ts`).
+1. **Integridad Económica y Seguridad (`firestore.rules`):** nunca debilitar permisos de `/admin`; ningún cliente puede manipular precios, descuentos, Dulzipuntos ni envío gratis. La autoridad de precios y totales vive en servidor (`api/_lib/pricing.ts`, `api/orders.ts`). Los códigos de Club Dulzara (`CANJE-`, `BESTIE-`, `DUL-`) son opcionales y nunca se queman en el checkout web: viajan en el pedido (`couponCode`) y en el resumen de WhatsApp para validarse al confirmar el pago.
 2. **Validación Obligatoria en Emulador:** cualquier colección, campo sensible o regla nueva en `firestore.rules` requiere tests en `tests/rules/firestore.rules.test.ts` pasando `bun run test:rules` (Java 21+, `firebase-tools@15`).
 3. **Diseño Mobile-First Real:** verificar primero 360px/390px (cero overflow horizontal, cero botones cortados, cero modales desbordados) y luego escritorio.
 4. **Identidad Visual Consistente:** respetar colores, tipografía y componentes existentes de Dulzara.
@@ -20,7 +20,7 @@ Instrucciones permanentes compartidas para **Google Antigravity** y **Google AI 
 - **NUNCA editar manualmente** `public/catalog-backup.json` ni `src/data/catalogSnapshot.ts` (los actualiza `.github/workflows/sync-catalog-backup.yml`).
 - **Publicación de `firestore.rules` (proyecto AI Studio Nivel inicial):** `turing-valor-007pf` es un proyecto Nivel inicial de AI Studio; la consola web de Firebase tiene el editor de `firestore.rules` en solo lectura y oculta Cuentas de servicio. Cada vez que haya que publicar `firestore.rules`, el flujo correcto es **hacer pull de `main` en Google AI Studio y pedirle a AI Studio que publique el archivo sin modificarlo**.
 - **Sincronizar `firebase-blueprint.json`:** siempre que se agregue, modifique o elimine una colección, campo o regla en `firestore.rules`, actualizar `firebase-blueprint.json` en el mismo cambio para mantener sincronizado a Google AI Studio.
-- **Límite Vercel Hobby:** máximo **12** funciones serverless en `api/*.ts` (actualmente 8; helpers en `api/_lib/` no cuentan).
+- **Límite Vercel Hobby:** máximo **12** funciones serverless en `api/*.ts` (actualmente 7; helpers en `api/_lib/` no cuentan).
 - **Cero SDK de Firebase en `/promo/:slug`:** mantener `vendor-firebase` en `vite.config.ts` restringido exclusivamente a `node_modules/firebase/` y `node_modules/@firebase/`.
 - **Seguridad en pruebas:** nunca crear pedidos reales ni abrir WhatsApp real durante tests E2E o auditorías en navegador.
 - **Comandos:** usar `bun x` (no `bunx`). Verificación estándar: `bun run verify` y `bun run test:e2e`.

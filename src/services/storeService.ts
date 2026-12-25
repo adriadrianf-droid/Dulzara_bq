@@ -16,10 +16,9 @@ import {
   SupplierAvailabilityStatus,
   ProductInventoryRecord,
   CatalogAvailability,
-  AppliedCoupon,
   OrderAttribution,
 } from '../types/store';
-import { computeOrderPricing, type OrderPricingResult } from '../../api/_lib/pricing';
+import { computeOrderPricing } from '../../api/_lib/pricing';
 import {
   isCatalogProductAvailable,
   isCatalogShadeAvailable,
@@ -54,7 +53,6 @@ export type AdminTabKey =
   | 'productos'
   | 'categorias'
   | 'marcas'
-  | 'cupones'
   | 'landings'
   | 'configuracion';
 
@@ -89,57 +87,6 @@ export interface SubmitOrderBackgroundResult {
   couponCode?: string;
   clientQuotedTotal?: number;
   order?: Order;
-}
-
-export interface CouponValidationClientResult {
-  ok: boolean;
-  coupon?: AppliedCoupon;
-  pricing?: OrderPricingResult;
-  error?: string;
-  errorCode?: string;
-}
-
-export async function validateCouponCode(
-  code: string,
-  subtotal: number,
-  city = 'Barranquilla'
-): Promise<CouponValidationClientResult> {
-  const normalized = String(code || '').trim().toUpperCase();
-  if (!normalized) {
-    return { ok: false, error: 'Ingresa un código de cupón.' };
-  }
-  try {
-    const res = await fetch('/api/coupon-validate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ code: normalized, subtotal: Math.round(subtotal), city }),
-    });
-    const data = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      coupon?: AppliedCoupon;
-      pricing?: OrderPricingResult;
-      error?: string;
-      errorCode?: string;
-    } | null;
-    if (res.ok && data?.ok && data.coupon) {
-      return {
-        ok: true,
-        coupon: { ...data.coupon, kind: 'coupon' },
-        pricing: data.pricing,
-      };
-    }
-    return {
-      ok: false,
-      error: data?.error || 'Cupón no válido',
-      errorCode: data?.errorCode,
-    };
-  } catch {
-    return {
-      ok: false,
-      error: 'No pudimos validar tu cupón en este momento.',
-      errorCode: 'network-error',
-    };
-  }
 }
 
 export type OrderIntegrityTrustStatus =
@@ -550,13 +497,19 @@ export function sanitizeForFirestore<T>(value: T): T {
 /**
  * Compact integrity-only projection of an Order sent to `/api/verify-orders`
  * (omits large image URLs and non-signed metadata to minimize payload size and Vercel transfer).
+ * Mirrors `buildCanonicalOrderSigningPayload` in `api/_lib/orderIntegrity.ts` including optional
+ * `couponCode` and `discount` so orders with Club Dulzara or legacy coupon codes verify cleanly.
  */
-function compactOrderForIntegrityPayload(order: Order): Record<string, unknown> {
+export function compactOrderForIntegrityPayload(order: Order): Record<string, unknown> {
   const customer = order.customer || ({} as Order['customer']);
   const items = Array.isArray(order.items) ? order.items : [];
+  const rawCouponCode = String(order.couponCode || '').trim();
+  const rawDiscount = Number.isFinite(Number(order.discount)) ? Math.round(Number(order.discount)) : 0;
+  const includeCouponFields = Boolean(rawCouponCode) || rawDiscount > 0;
   return {
     id: String(order.id || '').trim(),
     subtotal: Number.isFinite(Number(order.subtotal)) ? Math.round(Number(order.subtotal)) : 0,
+    ...(includeCouponFields ? { couponCode: rawCouponCode, discount: rawDiscount } : {}),
     shippingCost: Number.isFinite(Number(order.shippingCost))
       ? Math.round(Number(order.shippingCost))
       : 0,
@@ -4995,10 +4948,10 @@ export class StoreService {
       Math.min(exactSubtotal, Math.round(Number(rawOrder.discount) || 0))
     );
     const rawCouponCode =
-      typeof rawOrder.couponCode === 'string' && /^[A-Z0-9-]{3,32}$/.test(rawOrder.couponCode.trim().toUpperCase())
-        ? rawOrder.couponCode.trim().toUpperCase()
+      typeof rawOrder.couponCode === 'string' &&
+      /^[A-Z0-9-]{3,32}$/.test(rawOrder.couponCode.trim().toUpperCase().replace(/\s+/g, ''))
+        ? rawOrder.couponCode.trim().toUpperCase().replace(/\s+/g, '')
         : undefined;
-    const hasCouponOrDiscount = Boolean(rawCouponCode) || rawDiscount > 0;
     const total = exactSubtotal - rawDiscount + shippingCost;
     if (!Number.isFinite(total) || total < 0 || total > 1000000000) {
       return null;
@@ -5023,7 +4976,8 @@ export class StoreService {
       customer: sanitizedCustomer,
       items: cleanItems,
       subtotal: exactSubtotal,
-      ...(hasCouponOrDiscount ? { ...(rawCouponCode ? { couponCode: rawCouponCode } : {}), discount: rawDiscount } : {}),
+      ...(rawCouponCode ? { couponCode: rawCouponCode } : {}),
+      ...(rawDiscount > 0 ? { discount: rawDiscount } : {}),
       shippingCost,
       total,
       status: 'pendiente',
@@ -5044,7 +4998,7 @@ export class StoreService {
   prepareOrderInstant(
     customer: CustomerInfo,
     rawCartItems: RawCheckoutItem[],
-    options?: { coupon?: AppliedCoupon | null; attribution?: OrderAttribution | null }
+    options?: { clubCode?: string | null; attribution?: OrderAttribution | null }
   ): Order {
     if (!Array.isArray(rawCartItems) || rawCartItems.length === 0) {
       throw new Error('El carrito no puede estar vacío.');
@@ -5157,12 +5111,13 @@ export class StoreService {
       throw new Error('No se pudo calcular un subtotal válido para el pedido.');
     }
 
-    const activeCoupon = options?.coupon || null;
+    const rawClubCode = String(options?.clubCode || '').trim().toUpperCase().replace(/\s+/g, '');
+    const cleanClubCode = /^[A-Z0-9-]{3,32}$/.test(rawClubCode) ? rawClubCode : undefined;
     const pricing = computeOrderPricing({
       subtotal: calculatedSubtotal,
       city: sanitizedCustomer.city,
       settings: liveSettings,
-      coupon: activeCoupon,
+      coupon: null,
     });
     const shippingCost = pricing.shippingCost;
     const finalTotal = pricing.total;
@@ -5197,9 +5152,7 @@ export class StoreService {
       customer: sanitizedCustomer,
       items: verifiedItems,
       subtotal: calculatedSubtotal,
-      ...(pricing.couponApplied && activeCoupon
-        ? { couponCode: activeCoupon.code, discount: pricing.discount }
-        : {}),
+      ...(cleanClubCode ? { couponCode: cleanClubCode } : {}),
       shippingCost,
       total: finalTotal,
       status: 'pendiente',

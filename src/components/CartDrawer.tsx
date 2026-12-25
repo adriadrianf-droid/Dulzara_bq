@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { X, Trash2, ArrowRight, ShoppingBag, Truck, Sparkles, Tag, Loader2 } from 'lucide-react';
-import { AppliedCoupon, CartItem, StoreSettings } from '../types/store';
+import { X, Trash2, ArrowRight, ShoppingBag, Truck, Sparkles, Tag } from 'lucide-react';
+import { CartItem, StoreSettings } from '../types/store';
 import { formatCOP, getCartItemKey, getVariantLabel } from '../utils/formatters';
+import { parseClubDulzaraCode } from '../utils/clubCode';
 import { getMaxOrderQuantity } from '../utils/availability';
 import { CLUB_DULZARA_URL } from '../utils/seoAeoContent';
 import { trackClubDulzaraClick } from '../utils/analyticsEvents';
@@ -18,9 +19,9 @@ interface CartDrawerProps {
   onProceedToCheckout: () => void;
   freeShippingThreshold: number;
   settings?: StoreSettings;
-  appliedCoupon?: AppliedCoupon | null;
-  onApplyCoupon?: (code: string) => Promise<{ ok: boolean; error?: string }>;
-  onRemoveCoupon?: () => void;
+  clubCode?: string | null;
+  onSetClubCode?: (code: string) => { ok: boolean; error?: string };
+  onClearClubCode?: () => void;
 }
 
 export const CartDrawer: React.FC<CartDrawerProps> = ({
@@ -32,14 +33,13 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   onProceedToCheckout,
   freeShippingThreshold,
   settings,
-  appliedCoupon,
-  onApplyCoupon,
-  onRemoveCoupon,
+  clubCode,
+  onSetClubCode,
+  onClearClubCode,
 }) => {
-  const [showCouponForm, setShowCouponForm] = useState(false);
-  const [couponInput, setCouponInput] = useState('');
-  const [couponLoading, setCouponLoading] = useState(false);
-  const [couponError, setCouponError] = useState<string | null>(null);
+  const [showClubCodeForm, setShowClubCodeForm] = useState(false);
+  const [clubCodeInput, setClubCodeInput] = useState('');
+  const [clubCodeError, setClubCodeError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -59,12 +59,13 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     0
   );
   const totalUnits = items.reduce((acc, it) => acc + it.quantity, 0);
+  const parsedClubCode = clubCode ? parseClubDulzaraCode(clubCode) : null;
 
   const pricing = computeOrderPricing({
     subtotal,
     city: 'Barranquilla',
     settings: settings ?? { freeShippingThreshold },
-    coupon: appliedCoupon || null,
+    coupon: null,
   });
 
   const safeFreeShippingThreshold = pricing.freeShippingThreshold;
@@ -76,23 +77,21 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     ? Math.min(100, Math.round((pricing.merchandiseNet / safeFreeShippingThreshold) * 100))
     : 100;
 
-  const handleApplyCouponSubmit = async (e: React.FormEvent) => {
+  const handleSaveClubCodeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onApplyCoupon || couponLoading) return;
-    const trimmed = couponInput.trim().toUpperCase();
+    if (!onSetClubCode) return;
+    const trimmed = clubCodeInput.trim().toUpperCase();
     if (!trimmed) {
-      setCouponError('Ingresa un código de cupón.');
+      setClubCodeError('Ingresa tu código de Club Dulzara.');
       return;
     }
-    setCouponLoading(true);
-    setCouponError(null);
-    const result = await onApplyCoupon(trimmed);
-    setCouponLoading(false);
+    const result = onSetClubCode(trimmed);
     if (result.ok) {
-      setCouponInput('');
-      setShowCouponForm(false);
+      setClubCodeInput('');
+      setShowClubCodeForm(false);
+      setClubCodeError(null);
     } else {
-      setCouponError(result.error || 'Cupón no válido');
+      setClubCodeError(result.error || 'Formato de código inválido.');
     }
   };
 
@@ -146,9 +145,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 <Truck className="w-3.5 h-3.5 text-[#A84B68] shrink-0" />
                 {pricing.qualifiesFreeShipping ? (
                   <span className="text-[#215B44] font-semibold">
-                    {pricing.freeShippingByCoupon
-                      ? '¡Envío gratis desbloqueado con tu cupón! ✨'
-                      : '¡Listo! Tienes envío gratis en Barranquilla y Soledad ✨'}
+                    ¡Listo! Tienes envío gratis en Barranquilla y Soledad ✨
                   </span>
                 ) : (
                   <span>
@@ -179,7 +176,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   Tu bolsa está vacía
                 </h3>
                 <p className="text-xs text-[#7A4E63] max-w-xs">
-                  Descubre nuestras fórmulas botánicas y productos de maquillaje pensados para ti.
+                  Descubre nuestro maquillaje original y skincare pensado para ti.
                 </p>
                 <button
                   type="button"
@@ -310,80 +307,86 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           {/* Footer Checkout action */}
           {items.length > 0 && (
             <div className="p-4 sm:p-5 border-t border-[#DEC0CA]/45 bg-[#FBF5F7] space-y-3 shrink-0">
-              {/* Compact coupon control */}
-              {onApplyCoupon && (
+              {/* Discreet Club Dulzara code control (collapsed by default, never burns code) */}
+              {onSetClubCode && (
                 <div className="space-y-1.5">
-                  {appliedCoupon ? (
-                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#E8F3EC] border border-[#215B44]/25 text-xs">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <Tag className="w-3.5 h-3.5 text-[#215B44] shrink-0" />
-                        <span className="font-semibold text-[#215B44] truncate">
-                          Cupón {appliedCoupon.code}
-                        </span>
-                        {pricing.couponMinSubtotalRemaining > 0 && (
-                          <span className="text-[10.5px] text-[#7A4E63] truncate">
-                            (faltan {formatCOP(pricing.couponMinSubtotalRemaining)})
+                  {parsedClubCode ? (
+                    <div
+                      data-testid="club-code-badge"
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#E8F3EC] border border-[#215B44]/25 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <Tag className="w-3.5 h-3.5 text-[#215B44] shrink-0" />
+                          <span className="font-semibold text-[#215B44] truncate">
+                            {parsedClubCode.label}: <span className="font-mono">{parsedClubCode.code}</span>
                           </span>
-                        )}
+                        </div>
+                        <span className="text-[10.5px] text-[#215B44]/85 block mt-0.5">
+                          Se validará en WhatsApp antes del pago (no se quema ahora)
+                        </span>
                       </div>
-                      {onRemoveCoupon && (
+                      {onClearClubCode && (
                         <button
                           type="button"
-                          onClick={onRemoveCoupon}
-                          aria-label="Quitar cupón"
+                          onClick={onClearClubCode}
+                          aria-label="Quitar código"
                           className="text-[11px] font-semibold text-[#7A4E63] hover:text-[#A6203F] shrink-0 cursor-pointer"
                         >
                           Quitar
                         </button>
                       )}
                     </div>
-                  ) : !showCouponForm ? (
+                  ) : !showClubCodeForm ? (
                     <button
                       type="button"
+                      data-testid="club-code-toggle"
                       onClick={() => {
-                        setShowCouponForm(true);
-                        setCouponError(null);
+                        setShowClubCodeForm(true);
+                        setClubCodeError(null);
                       }}
                       className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#A84B68] hover:text-[#8F3B56] transition-colors cursor-pointer"
                     >
                       <Tag className="w-3.5 h-3.5" />
-                      <span>¿Tienes cupón?</span>
+                      <span>¿Tienes un código de Club Dulzara?</span>
                     </button>
                   ) : (
-                    <form onSubmit={handleApplyCouponSubmit} className="space-y-1.5">
+                    <form onSubmit={handleSaveClubCodeSubmit} className="space-y-1.5">
                       <div className="flex items-center gap-1.5">
                         <input
                           type="text"
-                          value={couponInput}
+                          value={clubCodeInput}
                           onChange={(e) => {
-                            setCouponInput(e.target.value.toUpperCase());
-                            if (couponError) setCouponError(null);
+                            setClubCodeInput(e.target.value.toUpperCase());
+                            if (clubCodeError) setClubCodeError(null);
                           }}
-                          placeholder="Ej: DULZA10"
-                          aria-label="Código de cupón"
-                          className="min-w-0 flex-1 px-3 py-1.5 text-xs rounded-xl border border-[#DEC0CA]/70 bg-[#FFFDFB] text-[#592B40] placeholder:text-[#7A4E63]/70 focus:border-[#A84B68] focus:outline-none uppercase"
+                          placeholder="Ej: CANJE-XXXX o BESTIE-XXXX"
+                          aria-label="Código de Club Dulzara"
+                          className="min-w-0 flex-1 px-3 py-1.5 text-xs rounded-xl border border-[#DEC0CA]/70 bg-[#FFFDFB] text-[#592B40] placeholder:text-[#7A4E63]/70 focus:border-[#A84B68] focus:outline-none uppercase font-mono"
                         />
                         <button
                           type="submit"
-                          disabled={couponLoading}
-                          className="px-3 py-1.5 rounded-xl bg-[#A84B68] text-white text-xs font-semibold hover:bg-[#8F3B56] disabled:opacity-60 shrink-0 cursor-pointer inline-flex items-center gap-1"
+                          className="px-3 py-1.5 rounded-xl bg-[#A84B68] text-white text-xs font-semibold hover:bg-[#8F3B56] shrink-0 cursor-pointer"
                         >
-                          {couponLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Aplicar'}
+                          Guardar
                         </button>
                         <button
                           type="button"
                           onClick={() => {
-                            setShowCouponForm(false);
-                            setCouponError(null);
+                            setShowClubCodeForm(false);
+                            setClubCodeError(null);
                           }}
-                          aria-label="Cancelar cupón"
+                          aria-label="Cancelar código"
                           className="p-1.5 text-[#7A4E63] hover:text-[#592B40] cursor-pointer"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      {couponError && (
-                        <p className="text-[11px] text-[#A6203F] font-medium">{couponError}</p>
+                      <p className="text-[10.5px] text-[#7A4E63]">
+                        No se quema al enviarlo; Dulzara lo valida al confirmar tu pedido por WhatsApp.
+                      </p>
+                      {clubCodeError && (
+                        <p className="text-[11px] text-[#A6203F] font-medium">{clubCodeError}</p>
                       )}
                     </form>
                   )}
@@ -395,12 +398,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   <span>Subtotal estimado</span>
                   <span className="font-semibold text-[#592B40] tabular-nums">{formatCOP(subtotal)}</span>
                 </div>
-                {pricing.couponApplied && pricing.discount > 0 && (
-                  <div className="flex justify-between text-[#215B44]" data-testid="cart-discount-row">
-                    <span>Descuento ({appliedCoupon?.code})</span>
-                    <span className="font-semibold tabular-nums">-{formatCOP(pricing.discount)}</span>
-                  </div>
-                )}
                 <div className="flex justify-between text-[#7A4E63]">
                   <span>Domicilio (Barranquilla / Soledad)</span>
                   <span className="tabular-nums">

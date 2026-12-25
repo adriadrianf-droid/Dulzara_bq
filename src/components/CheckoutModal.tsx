@@ -1,18 +1,20 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { X, MessageCircle, AlertCircle, ShieldCheck, Loader2, MapPin, Tag, Truck } from 'lucide-react';
-import { AppliedCoupon, CartItem, CustomerInfo, Order, OrderAttribution, StoreSettings } from '../types/store';
+import { X, MessageCircle, AlertCircle, ShieldCheck, Loader2, MapPin, Tag, Truck, Sparkles } from 'lucide-react';
+import { CartItem, CustomerInfo, Order, OrderAttribution, StoreSettings } from '../types/store';
 import {
   formatCOP,
   createSafeWhatsAppOrderLink,
   getVariantLabel,
   getCartItemKey,
 } from '../utils/formatters';
+import { parseClubDulzaraCode } from '../utils/clubCode';
+import { CLUB_DULZARA_URL } from '../utils/seoAeoContent';
 import {
   storeService,
   type SubmitOrderBackgroundResult,
 } from '../services/storeService';
 import { computeOrderPricing } from '../../api/_lib/pricing';
-import { trackWhatsappOrderClick } from '../utils/analyticsEvents';
+import { trackClubDulzaraClick, trackWhatsappOrderClick } from '../utils/analyticsEvents';
 import { SwatchCircle } from './SwatchCircle';
 
 const COVERAGE_CITIES: {
@@ -90,9 +92,9 @@ interface CheckoutModalProps {
   onClose: () => void;
   items: CartItem[];
   settings: StoreSettings;
-  appliedCoupon?: AppliedCoupon | null;
-  onApplyCoupon?: (code: string, city?: string) => Promise<{ ok: boolean; error?: string }>;
-  onRemoveCoupon?: () => void;
+  clubCode?: string | null;
+  onSetClubCode?: (code: string) => { ok: boolean; error?: string };
+  onClearClubCode?: () => void;
   attribution?: OrderAttribution | null;
   onOrderSuccess: (result: CheckoutOrderResult) => void;
   onOrderSyncResult?: (orderId: string, result: SubmitOrderBackgroundResult) => void;
@@ -103,9 +105,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onClose,
   items,
   settings,
-  appliedCoupon,
-  onApplyCoupon,
-  onRemoveCoupon,
+  clubCode,
+  onSetClubCode,
+  onClearClubCode,
   attribution,
   onOrderSuccess,
   onOrderSyncResult,
@@ -120,9 +122,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     notes: '',
   });
   const [honeypot, setHoneypot] = useState('');
-  const [couponInput, setCouponInput] = useState('');
-  const [couponLoading, setCouponLoading] = useState(false);
-  const [couponError, setCouponError] = useState<string | null>(null);
+  const [showClubCodeForm, setShowClubCodeForm] = useState(false);
+  const [clubCodeInput, setClubCodeInput] = useState('');
+  const [clubCodeError, setClubCodeError] = useState<string | null>(null);
 
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [validationAlert, setValidationAlert] = useState<string | null>(null);
@@ -163,30 +165,31 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     (sum, item) => sum + item.product.price * item.quantity,
     0
   );
+  const parsedClubCode = clubCode ? parseClubDulzaraCode(clubCode) : null;
   const pricing = computeOrderPricing({
     subtotal,
     city: formData.city,
     settings,
-    coupon: appliedCoupon || null,
+    coupon: null,
   });
   const shippingCost = pricing.shippingCost;
   const estimatedTotal = pricing.total;
+  const estimatedDulzipuntos = Math.floor(pricing.merchandiseNet / 1000);
 
-  const handleApplyCouponClick = async () => {
-    if (!onApplyCoupon || couponLoading) return;
-    const code = couponInput.trim().toUpperCase();
+  const handleSaveClubCodeClick = () => {
+    if (!onSetClubCode) return;
+    const code = clubCodeInput.trim().toUpperCase();
     if (!code) {
-      setCouponError('Ingresa un código de cupón.');
+      setClubCodeError('Ingresa tu código de Club Dulzara.');
       return;
     }
-    setCouponLoading(true);
-    setCouponError(null);
-    const result = await onApplyCoupon(code, formData.city);
-    setCouponLoading(false);
+    const result = onSetClubCode(code);
     if (result.ok) {
-      setCouponInput('');
+      setClubCodeInput('');
+      setShowClubCodeForm(false);
+      setClubCodeError(null);
     } else {
-      setCouponError(result.error || 'Cupón no válido');
+      setClubCodeError(result.error || 'Formato de código inválido.');
     }
   };
 
@@ -251,7 +254,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       }));
 
       const order = storeService.prepareOrderInstant(formData, rawOrderPayload, {
-        coupon: pricing.couponApplied ? appliedCoupon : null,
+        clubCode: parsedClubCode?.code || null,
         attribution: attribution || null,
       });
 
@@ -564,78 +567,102 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
             </div>
 
-            {/* Coupon Input Section */}
-            {onApplyCoupon && (
-              <div className="p-3.5 rounded-2xl bg-[#FFFDFB] border border-[#DEC0CA]/55 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[#592B40] flex items-center gap-1.5">
-                    <Tag className="w-3.5 h-3.5 text-[#A84B68]" />
-                    Cupón de descuento
-                  </span>
-                  {appliedCoupon && onRemoveCoupon && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onRemoveCoupon();
-                        setCouponError(null);
-                      }}
-                      className="text-[11px] font-semibold text-[#A6203F] hover:underline cursor-pointer"
-                    >
-                      Quitar cupón
-                    </button>
-                  )}
-                </div>
-
-                {appliedCoupon ? (
-                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#E8F3EC] border border-[#215B44]/25 text-xs">
-                    <span className="font-semibold text-[#215B44] truncate">
-                      {appliedCoupon.code} aplicado
-                      {pricing.couponApplied
-                        ? pricing.discount > 0
-                          ? ` (-${formatCOP(pricing.discount)})`
-                          : ' (Envío gratis)'
-                        : ''}
-                    </span>
-                    {pricing.couponMinSubtotalRemaining > 0 && (
-                      <span className="text-[11px] text-[#7A4E63] shrink-0">
-                        Faltan {formatCOP(pricing.couponMinSubtotalRemaining)}
+            {/* Discreet Club Dulzara Code Section (collapsed by default, zero burn) */}
+            {onSetClubCode && (
+              <div className="space-y-2">
+                {parsedClubCode ? (
+                  <div
+                    data-testid="club-code-badge"
+                    className="p-3 rounded-2xl bg-[#E8F3EC] border border-[#215B44]/25 flex items-start justify-between gap-2 text-xs"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <span className="font-semibold text-[#215B44] flex items-center gap-1.5">
+                        <Tag className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">
+                          {parsedClubCode.label}: <span className="font-mono">{parsedClubCode.code}</span>
+                        </span>
                       </span>
+                      <p className="text-[11px] text-[#215B44]/85">{parsedClubCode.helperText}</p>
+                    </div>
+                    {onClearClubCode && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClearClubCode();
+                          setClubCodeError(null);
+                        }}
+                        className="text-[11px] font-semibold text-[#A6203F] hover:underline shrink-0 cursor-pointer"
+                      >
+                        Quitar
+                      </button>
                     )}
                   </div>
+                ) : !showClubCodeForm ? (
+                  <button
+                    type="button"
+                    data-testid="checkout-club-code-toggle"
+                    onClick={() => {
+                      setShowClubCodeForm(true);
+                      setClubCodeError(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#A84B68] hover:text-[#8F3B56] transition-colors cursor-pointer"
+                  >
+                    <Tag className="w-3.5 h-3.5" />
+                    <span>¿Tienes un código de Club Dulzara (CANJE-, BESTIE-, DUL-)? (Opcional)</span>
+                  </button>
                 ) : (
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={couponInput}
-                      onChange={(e) => {
-                        setCouponInput(e.target.value.toUpperCase());
-                        if (couponError) setCouponError(null);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void handleApplyCouponClick();
-                        }
-                      }}
-                      placeholder="Ej: DULZA10"
-                      aria-label="Código de cupón en checkout"
-                      className="min-w-0 flex-1 px-3 py-2 text-xs sm:text-sm rounded-xl border border-[#DEC0CA]/60 bg-[#FFFDFB] text-[#592B40] placeholder:text-[#7A4E63]/70 focus:border-[#A84B68] focus:outline-none uppercase"
-                    />
-                    <button
-                      type="button"
-                      disabled={couponLoading}
-                      onClick={() => void handleApplyCouponClick()}
-                      className="px-4 py-2 rounded-xl bg-[#A84B68] text-white text-xs font-semibold hover:bg-[#8F3B56] disabled:opacity-60 shrink-0 cursor-pointer inline-flex items-center gap-1.5"
-                    >
-                      {couponLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Aplicar'}
-                    </button>
+                  <div className="p-3.5 rounded-2xl bg-[#FFFDFB] border border-[#DEC0CA]/55 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#592B40] flex items-center gap-1.5">
+                        <Tag className="w-3.5 h-3.5 text-[#A84B68]" />
+                        Código Club Dulzara (opcional)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowClubCodeForm(false);
+                          setClubCodeError(null);
+                        }}
+                        className="text-[11px] font-medium text-[#7A4E63] hover:text-[#592B40] cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={clubCodeInput}
+                        onChange={(e) => {
+                          setClubCodeInput(e.target.value.toUpperCase());
+                          if (clubCodeError) setClubCodeError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSaveClubCodeClick();
+                          }
+                        }}
+                        placeholder="Ej: CANJE-XXXX, BESTIE-XXXX o DUL-XXXX"
+                        aria-label="Código de Club Dulzara en checkout"
+                        className="min-w-0 flex-1 px-3 py-2 text-xs sm:text-sm rounded-xl border border-[#DEC0CA]/60 bg-[#FFFDFB] text-[#592B40] placeholder:text-[#7A4E63]/70 focus:border-[#A84B68] focus:outline-none uppercase font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSaveClubCodeClick}
+                        className="px-4 py-2 rounded-xl bg-[#A84B68] text-white text-xs font-semibold hover:bg-[#8F3B56] shrink-0 cursor-pointer"
+                      >
+                        Guardar
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-[#7A4E63]">
+                      No se quema ahora: se adjunta en tu mensaje de WhatsApp para validarlo al confirmar el pago.
+                    </p>
+                    {clubCodeError && (
+                      <p className="text-[11px] text-[#A6203F] font-medium" role="alert">
+                        {clubCodeError}
+                      </p>
+                    )}
                   </div>
-                )}
-
-                {couponError && (
-                  <p className="text-[11px] text-[#A6203F] font-medium" role="alert">
-                    {couponError}
-                  </p>
                 )}
               </div>
             )}
@@ -679,12 +706,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <span>{items.reduce((s, it) => s + it.quantity, 0)} productos en tu orden</span>
                 <span className="font-semibold text-[#592B40] tabular-nums">{formatCOP(subtotal)}</span>
               </div>
-              {pricing.couponApplied && pricing.discount > 0 && (
-                <div className="flex justify-between text-[#215B44]" data-testid="checkout-discount-row">
-                  <span>Descuento ({appliedCoupon?.code})</span>
-                  <span className="font-semibold tabular-nums">-{formatCOP(pricing.discount)}</span>
-                </div>
-              )}
               <div className="flex justify-between text-[#7A4E63]">
                 <span>Domicilio en {formData.city}, Atlántico</span>
                 <span className="tabular-nums" data-testid="checkout-shipping-value">
@@ -707,6 +728,33 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <span>Total Estimado</span>
                 <span className="text-[#A84B68] tabular-nums" data-testid="checkout-total-value">{formatCOP(estimatedTotal)}</span>
               </div>
+              {estimatedDulzipuntos > 0 && (
+                <div
+                  data-testid="checkout-dulzipuntos-banner"
+                  className="pt-2 border-t border-[#DEC0CA]/40 flex items-center gap-1.5 text-[11px] text-[#592B40]"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#A84B68] shrink-0" aria-hidden="true" />
+                  <span>
+                    Con este pedido sumarías aprox.{' '}
+                    <strong className="tabular-nums text-[#A84B68]">{estimatedDulzipuntos} Dulzipuntos</strong>{' '}
+                    al confirmar tu compra en{' '}
+                    <a
+                      href={CLUB_DULZARA_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() =>
+                        trackClubDulzaraClick({
+                          cart_value_cop: pricing.merchandiseNet,
+                          source_location: 'checkout_modal',
+                        })
+                      }
+                      className="font-semibold text-[#A84B68] underline underline-offset-2 hover:text-[#8F3B56]"
+                    >
+                      Club Dulzara ♡
+                    </a>
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-2 text-xs text-[#7A4E63]">

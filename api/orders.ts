@@ -11,12 +11,6 @@ import {
   isOrderIntegritySecretConfigured,
   signOrderIntegrity,
 } from './_lib/orderIntegrity.js';
-import {
-  fetchAndValidateCouponServer,
-  isCouponValidationFailure,
-  normalizeCouponCode,
-  type ServerValidatedCouponResult,
-} from './_lib/coupons.js';
 import { computeOrderPricing } from './_lib/pricing.js';
 import {
   getServerAuthMode,
@@ -65,6 +59,7 @@ interface IncomingOrderBody {
   honeypot?: string;
   _hp?: string;
   couponCode?: string;
+  clubCode?: string;
   attribution?: Record<string, unknown>;
   customer?: {
     fullName?: string;
@@ -313,19 +308,13 @@ function buildLegacyCompatibleOrderPayload(order: ValidatedOrderDocument): Recor
   return core;
 }
 
-interface CouponCommitSpec {
-  docName: string;
-  updateTime?: string;
-}
-
 async function sendFirestoreCreate(
   orderId: string,
   payload: Record<string, unknown>,
-  options?: { withServerTimestamp?: boolean; couponCommit?: CouponCommitSpec }
+  options?: { withServerTimestamp?: boolean }
 ): Promise<{
   ok: boolean;
   deduplicated?: boolean;
-  preconditionFailed?: boolean;
   status: number;
   errorKind?: OrderApiErrorKind;
   errorCode?: string;
@@ -355,13 +344,11 @@ async function sendFirestoreCreate(
     : 'public_rest';
 
   const useServerTimestampCommit = Boolean(options?.withServerTimestamp);
-  const couponCommit = options?.couponCommit;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
     // Use atomic Firestore REST :commit with currentDocument.exists=false + REQUEST_TIME transform
-    // so new orders receive an authoritative Firestore serverUpdatedAt timestamp (clock-skew immune)
-    // and coupon usage increments atomically in the exact same commit.
+    // so new orders receive an authoritative Firestore serverUpdatedAt timestamp (clock-skew immune).
     const url = useServerTimestampCommit
       ? `${FIRESTORE_BASE}:commit`
       : `${FIRESTORE_BASE}/orders?documentId=${encodeURIComponent(orderId)}`;
@@ -381,25 +368,6 @@ async function sendFirestoreCreate(
         ],
       },
     ];
-
-    if (useServerTimestampCommit && couponCommit) {
-      writes.push({
-        update: {
-          name: couponCommit.docName,
-          fields: {},
-        },
-        updateMask: { fieldPaths: [] },
-        currentDocument: couponCommit.updateTime
-          ? { updateTime: couponCommit.updateTime }
-          : { exists: true },
-        updateTransforms: [
-          {
-            fieldPath: 'usedCount',
-            increment: { integerValue: '1' },
-          },
-        ],
-      });
-    }
 
     const bodyObj = useServerTimestampCommit ? { writes } : { fields };
 
@@ -431,22 +399,6 @@ async function sendFirestoreCreate(
       bodyText = '';
     }
     const lowerBody = bodyText.toLowerCase();
-
-    if (
-      couponCommit &&
-      (res.status === 412 ||
-        lowerBody.includes('failed_precondition') ||
-        lowerBody.includes('precondition'))
-    ) {
-      return {
-        ok: false,
-        preconditionFailed: true,
-        status: res.status,
-        errorKind: 'transient',
-        errorCode: 'coupon-precondition-failed',
-        writeMode,
-      };
-    }
 
     if (res.status === 409 || lowerBody.includes('already_exists') || lowerBody.includes('already exists')) {
       return { ok: true, deduplicated: true, status: 409, writeMode };
@@ -488,12 +440,10 @@ async function sendFirestoreCreate(
 }
 
 async function persistOrderToFirestoreRest(
-  order: ValidatedOrderDocument,
-  couponCommit?: CouponCommitSpec
+  order: ValidatedOrderDocument
 ): Promise<{
   ok: boolean;
   deduplicated?: boolean;
-  preconditionFailed?: boolean;
   status: number;
   errorKind?: OrderApiErrorKind;
   errorCode?: string;
@@ -502,13 +452,13 @@ async function persistOrderToFirestoreRest(
   const first = await sendFirestoreCreate(
     order.id,
     order as unknown as Record<string, unknown>,
-    { withServerTimestamp: true, couponCommit }
+    { withServerTimestamp: true }
   );
-  if (first.ok || first.preconditionFailed) return first;
+  if (first.ok) return first;
 
-  // Backwards-compatibility bridge: only for public_rest mode without coupons if older deployed
+  // Backwards-compatibility bridge: only for public_rest mode if older deployed
   // firestore.rules reject newly added optional audit keys with HTTP 403.
-  if (first.status === 403 && first.writeMode !== 'service_account' && !couponCommit) {
+  if (first.status === 403 && first.writeMode !== 'service_account') {
     const legacy = await sendFirestoreCreate(
       order.id,
       buildLegacyCompatibleOrderPayload(order),
@@ -1141,37 +1091,36 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     return;
   }
 
-  const rawCouponCode =
+  const rawIncomingCode =
     typeof body.couponCode === 'string' && body.couponCode.trim().length > 0
-      ? normalizeCouponCode(body.couponCode)
+      ? body.couponCode
+      : typeof body.clubCode === 'string' && body.clubCode.trim().length > 0
+      ? body.clubCode
       : '';
+  const sanitizedClubCode = rawIncomingCode
+    ? rawIncomingCode.trim().toUpperCase().replace(/\s+/g, '')
+    : '';
 
-  let validatedCoupon: ServerValidatedCouponResult | null = null;
-  if (rawCouponCode) {
-    const couponCheck = await fetchAndValidateCouponServer(rawCouponCode, calculatedSubtotal);
-    if (isCouponValidationFailure(couponCheck)) {
-      res.status(couponCheck.status).send(
-        JSON.stringify({
-          ok: false,
-          orderId,
-          persisted: false,
-          errorKind: couponCheck.status >= 500 ? 'transient' : 'permanent',
-          errorCode: couponCheck.errorCode,
-          error: couponCheck.error,
-        })
-      );
-      return;
-    }
-    validatedCoupon = couponCheck;
+  if (sanitizedClubCode && !/^[A-Z0-9-]{3,32}$/.test(sanitizedClubCode)) {
+    res.status(400).send(
+      JSON.stringify({
+        ok: false,
+        orderId,
+        persisted: false,
+        errorKind: 'permanent',
+        errorCode: 'invalid-club-code',
+        error: 'Formato de código inválido (usa 3 a 32 letras, números o guiones).',
+      })
+    );
+    return;
   }
 
   const pricing = computeOrderPricing({
     subtotal: calculatedSubtotal,
     city,
     settings: catalog.settings,
-    coupon: validatedCoupon?.coupon || null,
+    coupon: null,
   });
-  const discount = pricing.discount;
   const shippingCost = pricing.shippingCost;
   const total = pricing.total;
 
@@ -1229,8 +1178,8 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
       ? '[verificacion:backup_verified] Pedido validado y firmado con respaldo vigente de catálogo. Pendiente de confirmación por WhatsApp.'
       : '[verificacion:server_verified] Pedido validado y firmado por servidor Dulzara. Pendiente de confirmación por WhatsApp.';
 
-  const couponNote = validatedCoupon
-    ? ` [cupón:${validatedCoupon.coupon.code}${discount > 0 ? ` -${formatCopCompact(discount)}` : ' envío gratis'}]`
+  const couponNote = sanitizedClubCode
+    ? ` [código:${sanitizedClubCode} — validar al confirmar en WhatsApp/Club Dulzara]`
     : '';
 
   const mismatchNote = priceMismatch
@@ -1254,7 +1203,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     },
     items: validatedItems,
     subtotal: calculatedSubtotal,
-    ...(validatedCoupon ? { couponCode: validatedCoupon.coupon.code, discount } : {}),
+    ...(sanitizedClubCode ? { couponCode: sanitizedClubCode } : {}),
     shippingCost,
     total,
     status: 'pendiente',
@@ -1295,33 +1244,8 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     }
   }
 
-  // Persist to Firestore (idempotent create + atomic coupon usedCount increment with 1 retry on precondition failure)
-  let couponCommit: CouponCommitSpec | undefined = validatedCoupon
-    ? { docName: validatedCoupon.docName, updateTime: validatedCoupon.updateTime }
-    : undefined;
-  let firestoreRes = await persistOrderToFirestoreRest(orderDoc, couponCommit);
-
-  if (!firestoreRes.ok && firestoreRes.preconditionFailed && validatedCoupon) {
-    const retryCoupon = await fetchAndValidateCouponServer(
-      validatedCoupon.coupon.code,
-      calculatedSubtotal
-    );
-    if (isCouponValidationFailure(retryCoupon)) {
-      res.status(retryCoupon.status).send(
-        JSON.stringify({
-          ok: false,
-          orderId,
-          persisted: false,
-          errorKind: retryCoupon.status >= 500 ? 'transient' : 'permanent',
-          errorCode: retryCoupon.errorCode,
-          error: retryCoupon.error,
-        })
-      );
-      return;
-    }
-    couponCommit = { docName: retryCoupon.docName, updateTime: retryCoupon.updateTime };
-    firestoreRes = await persistOrderToFirestoreRest(orderDoc, couponCommit);
-  }
+  // Persist to Firestore (idempotent create; never reads or burns coupons at checkout)
+  const firestoreRes = await persistOrderToFirestoreRest(orderDoc);
 
   // ALWAYS attempt configured Firestore-independent remote backup webhook (even on Firestore quota 429!)
   const remoteBackup = await forwardToConfiguredRemoteBackup(orderDoc, {
@@ -1346,7 +1270,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         serverTotal: total,
         serverSubtotal: calculatedSubtotal,
         serverShippingCost: shippingCost,
-        ...(validatedCoupon ? { couponCode: validatedCoupon.coupon.code, serverDiscount: discount } : {}),
+        ...(sanitizedClubCode ? { couponCode: sanitizedClubCode } : {}),
         order: orderDoc,
       })
     );
@@ -1375,7 +1299,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
         serverTotal: total,
         serverSubtotal: calculatedSubtotal,
         serverShippingCost: shippingCost,
-        ...(validatedCoupon ? { couponCode: validatedCoupon.coupon.code, serverDiscount: discount } : {}),
+        ...(sanitizedClubCode ? { couponCode: sanitizedClubCode } : {}),
         order: orderDoc,
       })
     );

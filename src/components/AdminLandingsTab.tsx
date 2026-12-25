@@ -12,19 +12,57 @@ import {
   Search,
   CheckSquare,
   Square,
+  Pause,
+  Play,
+  Image as ImageIcon,
+  Truck,
 } from 'lucide-react';
 import type { Product, PromoLanding } from '../types/store';
 import { getFirestoreSdk } from '../services/lazyFirestore';
 import { formatCOP, matchesSearchQuery } from '../utils/formatters';
+import { isCatalogProductAvailable } from '../utils/availability';
 import { CANONICAL_ORIGIN, toSlug } from '../utils/seo';
 
 interface AdminLandingsTabProps {
   products: Product[];
+  freeShippingThreshold?: number;
+  refreshNonce?: number;
   onShowFeedback?: (message: string, variant?: 'success' | 'error') => void;
 }
 
 const SLUG_REGEX = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-const COUPON_REGEX = /^[A-Z0-9-]{3,32}$/;
+const CODE_REGEX = /^[A-Z0-9-]{3,32}$/;
+
+type LandingVisualStatus = {
+  label: 'Activa' | 'Programada' | 'Vencida' | 'Pausada';
+  className: string;
+};
+
+function getLandingStatus(l: PromoLanding): LandingVisualStatus {
+  if (!l.active) {
+    return {
+      label: 'Pausada',
+      className: 'bg-[#F7ECEF] text-[#7A4E63] border-[#DEC0CA]/60',
+    };
+  }
+  const now = Date.now();
+  if (l.startsAt && Number.isFinite(Date.parse(l.startsAt)) && Date.parse(l.startsAt) > now) {
+    return {
+      label: 'Programada',
+      className: 'bg-amber-50 text-amber-800 border-amber-200',
+    };
+  }
+  if (l.expiresAt && Number.isFinite(Date.parse(l.expiresAt)) && Date.parse(l.expiresAt) < now) {
+    return {
+      label: 'Vencida',
+      className: 'bg-[#FDF0F3] text-[#A6203F] border-[#A6203F]/30',
+    };
+  }
+  return {
+    label: 'Activa',
+    className: 'bg-[#E8F3EC] text-[#215B44] border-[#215B44]/30',
+  };
+}
 
 function toDatetimeLocal(iso?: string): string {
   if (!iso) return '';
@@ -36,12 +74,14 @@ function toDatetimeLocal(iso?: string): string {
 
 export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
   products,
+  freeShippingThreshold = 90000,
+  refreshNonce = 0,
   onShowFeedback,
 }) => {
   const [landings, setLandings] = useState<PromoLanding[]>([]);
-  const [availableCoupons, setAvailableCoupons] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [togglingSlug, setTogglingSlug] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -56,20 +96,22 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
   const [productSearch, setProductSearch] = useState('');
   const [couponCode, setCouponCode] = useState('');
   const [ctaText, setCtaText] = useState('Agregar todo y pedir');
-  const [badgeText, setBadgeText] = useState('Promo TikTok');
+  const [badgeText, setBadgeText] = useState('Oferta especial');
   const [active, setActive] = useState(true);
   const [startsAt, setStartsAt] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
+
+  const productsById = useMemo(
+    () => new Map(products.map((p) => [p.id, p])),
+    [products]
+  );
 
   const loadData = async () => {
     setLoading(true);
     setError(null);
     try {
       const { db, collection, getDocs } = await getFirestoreSdk();
-      const [landingsSnap, couponsSnap] = await Promise.all([
-        getDocs(collection(db, 'landings')),
-        getDocs(collection(db, 'coupons')).catch(() => null),
-      ]);
+      const landingsSnap = await getDocs(collection(db, 'landings'));
       const list: PromoLanding[] = landingsSnap.docs
         .map((d) => {
           const data = d.data() as Partial<PromoLanding>;
@@ -91,11 +133,8 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
         })
         .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
       setLandings(list);
-      if (couponsSnap) {
-        setAvailableCoupons(couponsSnap.docs.map((d) => d.id.toUpperCase()).sort());
-      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudieron cargar las landings.');
+      setError(err instanceof Error ? err.message : 'No se pudieron cargar las páginas de oferta.');
     } finally {
       setLoading(false);
     }
@@ -105,10 +144,33 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
     void loadData();
   }, []);
 
+  useEffect(() => {
+    if (refreshNonce > 0) {
+      void loadData();
+    }
+  }, [refreshNonce]);
+
   const filteredProducts = useMemo(() => {
-    if (!productSearch.trim()) return products.slice(0, 40);
-    return products.filter((p) => matchesSearchQuery(`${p.name} ${p.category}`, productSearch)).slice(0, 40);
+    const matches = !productSearch.trim()
+      ? products
+      : products.filter((p) => matchesSearchQuery(`${p.name} ${p.category}`, productSearch));
+    return matches.slice(0, 200);
   }, [products, productSearch]);
+
+  const selectedProducts = useMemo(
+    () => productIds.map((id) => productsById.get(id)).filter((p): p is Product => Boolean(p)),
+    [productIds, productsById]
+  );
+
+  const selectedComboTotal = useMemo(
+    () => selectedProducts.reduce((sum, p) => sum + p.price, 0),
+    [selectedProducts]
+  );
+
+  const firstHttpsProductImage = useMemo(() => {
+    const found = selectedProducts.find((p) => /^https:\/\/.+/.test(String(p.imageUrl || '').trim()));
+    return found ? found.imageUrl.trim() : '';
+  }, [selectedProducts]);
 
   const openCreate = () => {
     setEditingSlug(null);
@@ -121,7 +183,7 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
     setProductSearch('');
     setCouponCode('');
     setCtaText('Agregar todo y pedir');
-    setBadgeText('Promo TikTok');
+    setBadgeText('Oferta especial');
     setActive(true);
     setStartsAt('');
     setExpiresAt('');
@@ -157,6 +219,33 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
     });
   };
 
+  const handleToggleActive = async (target: PromoLanding) => {
+    if (togglingSlug) return;
+    setTogglingSlug(target.slug);
+    try {
+      const { db, doc, setDoc } = await getFirestoreSdk();
+      const updated: PromoLanding = {
+        ...target,
+        active: !target.active,
+        updatedAt: new Date().toISOString(),
+      };
+      await setDoc(doc(db, 'landings', target.slug), updated);
+      setLandings((prev) => prev.map((l) => (l.slug === target.slug ? updated : l)));
+      onShowFeedback?.(
+        updated.active
+          ? `Landing /promo/${target.slug} activada.`
+          : `Landing /promo/${target.slug} pausada.`
+      );
+    } catch (err) {
+      onShowFeedback?.(
+        err instanceof Error ? err.message : 'No se pudo cambiar el estado de la landing.',
+        'error'
+      );
+    } finally {
+      setTogglingSlug(null);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanSlug = toSlug(slug || title).slice(0, 80);
@@ -165,7 +254,7 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
       return;
     }
     if (!title.trim()) {
-      onShowFeedback?.('Ingresa un título para la landing.', 'error');
+      onShowFeedback?.('Ingresa un título para la oferta.', 'error');
       return;
     }
     const cleanImg = heroImageUrl.trim();
@@ -177,9 +266,9 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
       onShowFeedback?.('Selecciona al menos 1 producto para el combo.', 'error');
       return;
     }
-    const cleanCoupon = couponCode.trim().toUpperCase();
-    if (cleanCoupon && !COUPON_REGEX.test(cleanCoupon)) {
-      onShowFeedback?.('Código de cupón inválido (3-32 caracteres A-Z, 0-9, guiones).', 'error');
+    const cleanCode = couponCode.trim().toUpperCase();
+    if (cleanCode && !CODE_REGEX.test(cleanCode)) {
+      onShowFeedback?.('Código inválido (3-32 caracteres A-Z, 0-9, guiones).', 'error');
       return;
     }
 
@@ -190,7 +279,7 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
       ...(subtitle.trim() ? { subtitle: subtitle.trim().slice(0, 300) } : {}),
       heroImageUrl: cleanImg,
       productIds,
-      ...(cleanCoupon ? { couponCode: cleanCoupon } : {}),
+      ...(cleanCode ? { couponCode: cleanCode } : {}),
       ctaText: (ctaText.trim() || 'Agregar todo y pedir').slice(0, 40),
       ...(badgeText.trim() ? { badgeText: badgeText.trim().slice(0, 40) } : {}),
       active,
@@ -206,10 +295,10 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
       await setDoc(doc(db, 'landings', cleanSlug), payload);
       setIsModalOpen(false);
       await loadData();
-      onShowFeedback?.(`Landing /promo/${cleanSlug} guardada.`);
+      onShowFeedback?.(`Página /promo/${cleanSlug} guardada.`);
     } catch (err) {
       onShowFeedback?.(
-        err instanceof Error ? err.message : 'No se pudo guardar la landing.',
+        err instanceof Error ? err.message : 'No se pudo guardar la página.',
         'error'
       );
     } finally {
@@ -218,25 +307,35 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
   };
 
   const handleDelete = async (targetSlug: string) => {
-    if (!window.confirm(`¿Eliminar la landing /promo/${targetSlug}?`)) return;
+    if (!window.confirm(`¿Eliminar la página /promo/${targetSlug}?`)) return;
     try {
       const { db, doc, deleteDoc } = await getFirestoreSdk();
       await deleteDoc(doc(db, 'landings', targetSlug));
       setLandings((prev) => prev.filter((l) => l.slug !== targetSlug));
-      onShowFeedback?.(`Landing /promo/${targetSlug} eliminada.`);
+      onShowFeedback?.(`Página /promo/${targetSlug} eliminada.`);
     } catch (err) {
       onShowFeedback?.(
-        err instanceof Error ? err.message : 'No se pudo eliminar la landing.',
+        err instanceof Error ? err.message : 'No se pudo eliminar la página.',
         'error'
       );
     }
   };
 
-  const copyCampaignUrl = async (targetSlug: string, source: 'tiktok' | 'instagram') => {
-    const url = `${CANONICAL_ORIGIN}/promo/${targetSlug}?utm_source=${source}&utm_medium=social&utm_campaign=${encodeURIComponent(targetSlug)}`;
+  const copyLink = async (
+    targetSlug: string,
+    channel?: { source: string; medium: string; label: string }
+  ) => {
+    const base = `${CANONICAL_ORIGIN}/promo/${targetSlug}`;
+    const url = channel
+      ? `${base}?utm_source=${encodeURIComponent(channel.source)}&utm_medium=${encodeURIComponent(
+          channel.medium
+        )}&utm_campaign=${encodeURIComponent(targetSlug)}`
+      : base;
     try {
       await navigator.clipboard.writeText(url);
-      onShowFeedback?.(`Enlace de ${source === 'tiktok' ? 'TikTok' : 'Instagram'} copiado.`);
+      onShowFeedback?.(
+        channel ? `Enlace para ${channel.label} copiado.` : `Enlace /promo/${targetSlug} copiado.`
+      );
     } catch {
       onShowFeedback?.(url);
     }
@@ -247,10 +346,10 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
       <div className="bg-[#FFFDFB] border border-[#DEC0CA]/55 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-sm font-serif-brand font-semibold text-[#592B40]">
-            Landings de alta conversión (TikTok y Reels)
+            Páginas de ofertas y combos (/promo)
           </h3>
           <p className="text-xs text-[#7A4E63]">
-            Páginas ultrarrápidas <code>/promo/:slug</code> con compra en 1 toque y atribución UTM lista.
+            Crea enlaces rápidos <code>/promo/:slug</code> para combos, ofertas flash, estados de WhatsApp, link en bio o cualquier campaña (0 lecturas cuando no se usan).
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -268,7 +367,7 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
             className="btn-dulzara-primary px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>Nueva landing</span>
+            <span>Nueva oferta</span>
           </button>
         </div>
       </div>
@@ -282,105 +381,162 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
       {loading ? (
         <div className="py-12 text-center text-xs text-[#7A4E63] flex items-center justify-center gap-2">
           <Loader2 className="w-4 h-4 animate-spin text-[#A84B68]" />
-          <span>Cargando landings...</span>
+          <span>Cargando páginas de oferta...</span>
         </div>
       ) : landings.length === 0 ? (
         <div className="bg-[#FFFDFB] border border-[#DEC0CA]/55 rounded-2xl p-8 text-center space-y-2">
           <Sparkles className="w-7 h-7 text-[#A84B68] mx-auto" />
-          <p className="text-sm font-semibold text-[#592B40]">No tienes landings de promo aún</p>
-          <p className="text-xs text-[#7A4E63]">
-            Crea combos rápidos para enlazar desde tu bio o videos virales de TikTok e Instagram Reels.
+          <p className="text-sm font-semibold text-[#592B40]">No tienes páginas de oferta aún</p>
+          <p className="text-xs text-[#7A4E63] max-w-md mx-auto">
+            Crea combos y ofertas rápidas con compra en 1 toque para compartir por WhatsApp, link en bio o redes sociales.
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {landings.map((l) => (
-            <div
-              key={l.slug}
-              className="bg-[#FFFDFB] border border-[#DEC0CA]/55 rounded-2xl p-4 flex flex-col justify-between gap-3"
-            >
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-xs font-semibold text-[#A84B68]">/promo/{l.slug}</span>
-                  <span
-                    className={`text-[10.5px] font-semibold px-2.5 py-0.5 rounded-full border ${
-                      l.active
-                        ? 'bg-[#E8F3EC] text-[#215B44] border-[#215B44]/30'
-                        : 'bg-[#F7ECEF] text-[#7A4E63] border-[#DEC0CA]/60'
-                    }`}
-                  >
-                    {l.active ? 'Activa' : 'Inactiva'}
-                  </span>
+          {landings.map((l) => {
+            const statusBadge = getLandingStatus(l);
+            const comboTotal = l.productIds.reduce(
+              (sum, id) => sum + (productsById.get(id)?.price || 0),
+              0
+            );
+            const isToggling = togglingSlug === l.slug;
+            return (
+              <div
+                key={l.slug}
+                className="bg-[#FFFDFB] border border-[#DEC0CA]/55 rounded-2xl p-4 flex flex-col justify-between gap-3"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-14 h-14 rounded-xl overflow-hidden bg-[#FBF5F7] border border-[#DEC0CA]/45 shrink-0 flex items-center justify-center">
+                    {l.heroImageUrl ? (
+                      <img
+                        src={l.heroImageUrl}
+                        alt={l.title}
+                        loading="lazy"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <ImageIcon className="w-5 h-5 text-[#A84B68]/50" />
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] font-semibold text-[#A84B68] truncate">
+                        /promo/{l.slug}
+                      </span>
+                      <span
+                        className={`text-[10.5px] font-semibold px-2.5 py-0.5 rounded-full border shrink-0 ${statusBadge.className}`}
+                      >
+                        {statusBadge.label}
+                      </span>
+                    </div>
+                    <h4 className="text-sm font-serif-brand font-semibold text-[#592B40] truncate">
+                      {l.title}
+                    </h4>
+                    <p className="text-[11px] text-[#7A4E63] tabular-nums">
+                      {l.productIds.length} producto{l.productIds.length === 1 ? '' : 's'}
+                      {comboTotal > 0 ? ` · ${formatCOP(comboTotal)}` : ''}
+                      {l.couponCode ? ` · Código ${l.couponCode}` : ''}
+                    </p>
+                  </div>
                 </div>
-                <h4 className="text-sm font-serif-brand font-semibold text-[#592B40]">{l.title}</h4>
-                <p className="text-[11px] text-[#7A4E63]">
-                  {l.productIds.length} producto{l.productIds.length === 1 ? '' : 's'}
-                  {l.couponCode ? ` · Cupón ${l.couponCode}` : ''}
-                </p>
-              </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#DEC0CA]/35">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void copyCampaignUrl(l.slug, 'tiktok')}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#F7ECEF] hover:bg-[#EFE0E5] text-[11px] font-semibold text-[#592B40] inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Copy className="w-3 h-3 text-[#A84B68]" />
-                    <span>Copiar link TikTok</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void copyCampaignUrl(l.slug, 'instagram')}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#F7ECEF] hover:bg-[#EFE0E5] text-[11px] font-semibold text-[#592B40] inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Copy className="w-3 h-3 text-[#A84B68]" />
-                    <span>Link Instagram</span>
-                  </button>
-                  <a
-                    href={`/promo/${l.slug}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="p-1.5 rounded-lg text-[#7A4E63] hover:text-[#A84B68] hover:bg-[#F7ECEF]"
-                    title="Vista previa"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => openEdit(l)}
-                    className="p-1.5 rounded-lg text-[#7A4E63] hover:text-[#A84B68] hover:bg-[#F7ECEF] cursor-pointer"
-                    title="Editar"
-                  >
-                    <Edit2 className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDelete(l.slug)}
-                    className="p-1.5 rounded-lg text-[#7A4E63] hover:text-[#A6203F] hover:bg-[#FDF0F3] cursor-pointer"
-                    title="Eliminar"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                <div className="space-y-2 pt-2 border-t border-[#DEC0CA]/35">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void copyLink(l.slug)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#F7ECEF] hover:bg-[#EFE0E5] text-[11px] font-semibold text-[#592B40] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3 text-[#A84B68]" />
+                        <span>Copiar enlace</span>
+                      </button>
+                      <a
+                        href={`/promo/${l.slug}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`Abrir vista previa de /promo/${l.slug}`}
+                        className="p-1.5 rounded-lg text-[#7A4E63] hover:text-[#A84B68] hover:bg-[#F7ECEF]"
+                        title="Abrir vista previa"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={isToggling}
+                        onClick={() => void handleToggleActive(l)}
+                        aria-label={l.active ? `Pausar /promo/${l.slug}` : `Activar /promo/${l.slug}`}
+                        title={l.active ? 'Pausar oferta' : 'Activar oferta'}
+                        className="p-1.5 rounded-lg text-[#7A4E63] hover:text-[#A84B68] hover:bg-[#F7ECEF] cursor-pointer disabled:opacity-50"
+                      >
+                        {isToggling ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : l.active ? (
+                          <Pause className="w-4 h-4" />
+                        ) : (
+                          <Play className="w-4 h-4" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEdit(l)}
+                        aria-label={`Editar /promo/${l.slug}`}
+                        className="p-1.5 rounded-lg text-[#7A4E63] hover:text-[#A84B68] hover:bg-[#F7ECEF] cursor-pointer"
+                        title="Editar"
+                      >
+                        <Edit2 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDelete(l.slug)}
+                        aria-label={`Eliminar /promo/${l.slug}`}
+                        className="p-1.5 rounded-lg text-[#7A4E63] hover:text-[#A6203F] hover:bg-[#FDF0F3] cursor-pointer"
+                        title="Eliminar"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Optional UTM channel shortcuts */}
+                  <div className="flex flex-wrap items-center gap-1 text-[10.5px] text-[#7A4E63]">
+                    <span className="mr-0.5">Con UTM:</span>
+                    {[
+                      { source: 'whatsapp', medium: 'whatsapp', label: 'WhatsApp' },
+                      { source: 'bio', medium: 'bio', label: 'Bio' },
+                      { source: 'instagram', medium: 'social', label: 'Instagram' },
+                      { source: 'tiktok', medium: 'social', label: 'TikTok' },
+                    ].map((ch) => (
+                      <button
+                        key={ch.source}
+                        type="button"
+                        onClick={() => void copyLink(l.slug, ch)}
+                        className="px-2 py-0.5 rounded-md border border-[#DEC0CA]/60 bg-[#FFFDFB] hover:bg-[#F7ECEF] text-[#592B40] font-medium cursor-pointer"
+                      >
+                        {ch.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
-      {/* Modal */}
+      {/* Create / Edit Modal */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 bg-[#592B40]/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#FFFDFB] border border-[#DEC0CA]/60 rounded-3xl shadow-2xl w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden">
+          <div className="bg-[#FFFDFB] border border-[#DEC0CA]/60 rounded-3xl shadow-2xl w-full max-w-xl max-h-[90dvh] flex flex-col overflow-hidden">
             <div className="px-5 py-4 border-b border-[#DEC0CA]/40 flex items-center justify-between">
               <h4 className="text-base font-serif-brand font-semibold text-[#592B40]">
-                {editingSlug ? `Editar /promo/${editingSlug}` : 'Nueva landing promocional'}
+                {editingSlug ? `Editar /promo/${editingSlug}` : 'Nueva página de oferta / combo'}
               </h4>
               <button
                 type="button"
+                aria-label="Cerrar editor"
                 onClick={() => setIsModalOpen(false)}
                 className="p-1.5 rounded-full text-[#7A4E63] hover:bg-[#F7ECEF] cursor-pointer"
               >
@@ -401,7 +557,7 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
                       setTitle(e.target.value);
                       if (!editingSlug) setSlug(toSlug(e.target.value).slice(0, 80));
                     }}
-                    placeholder="Combo Glow Viral"
+                    placeholder="Combo Glow Dulzara"
                     className="w-full px-3 py-2 rounded-xl border border-[#DEC0CA]/65 bg-[#FFFDFB] text-[#592B40]"
                   />
                 </div>
@@ -413,7 +569,7 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
                     disabled={Boolean(editingSlug)}
                     value={slug}
                     onChange={(e) => setSlug(toSlug(e.target.value).slice(0, 80))}
-                    placeholder="combo-glow-viral"
+                    placeholder="combo-glow-dulzara"
                     className="w-full px-3 py-2 rounded-xl border border-[#DEC0CA]/65 bg-[#FFFDFB] text-[#592B40] font-mono disabled:opacity-60"
                   />
                 </div>
@@ -426,39 +582,61 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
                   maxLength={300}
                   value={subtitle}
                   onChange={(e) => setSubtitle(e.target.value)}
-                  placeholder="Los favoritos virales de TikTok con entrega hoy mismo."
+                  placeholder="Combo elegido con amor y entrega rápida en Barranquilla y Soledad."
                   className="w-full px-3 py-2 rounded-xl border border-[#DEC0CA]/65 bg-[#FFFDFB] text-[#592B40]"
                 />
               </div>
 
-              <div>
-                <label className="block font-semibold text-[#592B40] mb-1">URL imagen hero (HTTPS) *</label>
-                <input
-                  type="url"
-                  required
-                  value={heroImageUrl}
-                  onChange={(e) => setHeroImageUrl(e.target.value)}
-                  placeholder="https://res.cloudinary.com/..."
-                  className="w-full px-3 py-2 rounded-xl border border-[#DEC0CA]/65 bg-[#FFFDFB] text-[#592B40]"
-                />
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block font-semibold text-[#592B40]">
+                    Imagen principal (HTTPS) *
+                  </label>
+                  {firstHttpsProductImage && (
+                    <button
+                      type="button"
+                      onClick={() => setHeroImageUrl(firstHttpsProductImage)}
+                      className="text-[11px] font-semibold text-[#A84B68] hover:underline cursor-pointer"
+                    >
+                      Usar foto del primer producto
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <input
+                    type="url"
+                    required
+                    value={heroImageUrl}
+                    onChange={(e) => setHeroImageUrl(e.target.value)}
+                    placeholder="https://res.cloudinary.com/..."
+                    className="min-w-0 flex-1 px-3 py-2 rounded-xl border border-[#DEC0CA]/65 bg-[#FFFDFB] text-[#592B40]"
+                  />
+                  {/^https:\/\/.+/.test(heroImageUrl.trim()) && (
+                    <div className="w-12 h-12 rounded-xl overflow-hidden border border-[#DEC0CA]/60 bg-[#FBF5F7] shrink-0">
+                      <img
+                        src={heroImageUrl.trim()}
+                        alt="Vista previa hero"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-semibold text-[#592B40] mb-1">Cupón (opcional)</label>
+                  <label className="block font-semibold text-[#592B40] mb-1">
+                    Código Club o ref. (opcional)
+                  </label>
                   <input
                     type="text"
-                    list="admin-coupons-list"
                     value={couponCode}
-                    onChange={(e) => setCouponCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''))}
-                    placeholder="DULZA10"
+                    onChange={(e) =>
+                      setCouponCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''))
+                    }
+                    placeholder="Ej: PROMO-GLOW"
                     className="w-full px-3 py-2 rounded-xl border border-[#DEC0CA]/65 bg-[#FFFDFB] text-[#592B40] font-mono uppercase"
                   />
-                  <datalist id="admin-coupons-list">
-                    {availableCoupons.map((c) => (
-                      <option key={c} value={c} />
-                    ))}
-                  </datalist>
                 </div>
                 <div>
                   <label className="block font-semibold text-[#592B40] mb-1">Texto botón CTA *</label>
@@ -478,29 +656,78 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
                     maxLength={40}
                     value={badgeText}
                     onChange={(e) => setBadgeText(e.target.value)}
+                    placeholder="Oferta especial"
                     className="w-full px-3 py-2 rounded-xl border border-[#DEC0CA]/65 bg-[#FFFDFB] text-[#592B40]"
                   />
                 </div>
               </div>
+              <p className="text-[10.5px] text-[#7A4E63] -mt-1.5">
+                Si incluyes un código opcional, se adjunta automáticamente al pedido de WhatsApp para validarlo al confirmar (sin quemarlo antes).
+              </p>
 
-              {/* Searchable Product Picker */}
+              {/* Searchable Product Picker + Live Combo Summary */}
               <div className="space-y-2">
-                <label className="block font-semibold text-[#592B40]">
-                  Productos del combo ({productIds.length}/12) *
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block font-semibold text-[#592B40]">
+                    Productos del combo ({productIds.length}/12) *
+                  </label>
+                  {selectedComboTotal > 0 && (
+                    <span className="text-[11px] font-semibold text-[#A84B68] tabular-nums">
+                      Total: {formatCOP(selectedComboTotal)} · ~{Math.floor(selectedComboTotal / 1000)} Dulzipuntos
+                    </span>
+                  )}
+                </div>
+
+                {selectedProducts.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedProducts.map((p) => (
+                      <span
+                        key={p.id}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-[#F7ECEF] border border-[#DEC0CA]/65 text-[11px] font-medium text-[#592B40]"
+                      >
+                        <span className="max-w-[160px] truncate">{p.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => toggleProduct(p.id)}
+                          aria-label={`Quitar ${p.name}`}
+                          className="text-[#7A4E63] hover:text-[#A6203F] cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {selectedComboTotal > 0 && (
+                  <div className="px-3 py-1.5 rounded-xl bg-[#FBF5F7] border border-[#DEC0CA]/50 text-[11px] text-[#592B40] flex items-center gap-1.5">
+                    <Truck className="w-3.5 h-3.5 text-[#A84B68] shrink-0" />
+                    {selectedComboTotal >= freeShippingThreshold ? (
+                      <span className="text-[#215B44] font-semibold">
+                        Califica para envío gratis (supera {formatCOP(freeShippingThreshold)}).
+                      </span>
+                    ) : (
+                      <span>
+                        Faltan {formatCOP(freeShippingThreshold - selectedComboTotal)} para envío gratis.
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-[#7A4E63] absolute left-3 top-2.5" />
                   <input
                     type="text"
                     value={productSearch}
                     onChange={(e) => setProductSearch(e.target.value)}
-                    placeholder="Buscar productos para agregar..."
+                    placeholder="Buscar entre todos los productos por nombre o categoría..."
                     className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#DEC0CA]/65 bg-[#FFFDFB] text-[#592B40]"
                   />
                 </div>
-                <div className="max-h-40 overflow-y-auto border border-[#DEC0CA]/55 rounded-xl divide-y divide-[#DEC0CA]/30 bg-[#FBF5F7]/50">
+                <div className="max-h-48 overflow-y-auto border border-[#DEC0CA]/55 rounded-xl divide-y divide-[#DEC0CA]/30 bg-[#FBF5F7]/50">
                   {filteredProducts.map((p) => {
                     const selected = productIds.includes(p.id);
+                    const avail = isCatalogProductAvailable(p);
                     return (
                       <button
                         key={p.id}
@@ -514,9 +741,30 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
                           ) : (
                             <Square className="w-4 h-4 text-[#7A4E63]/60 shrink-0" />
                           )}
-                          <span className="truncate font-medium text-[#592B40]">{p.name}</span>
+                          {p.imageUrl ? (
+                            <img
+                              src={p.imageUrl}
+                              alt=""
+                              loading="lazy"
+                              className="w-7 h-7 rounded-md object-cover border border-[#DEC0CA]/40 shrink-0"
+                            />
+                          ) : null}
+                          <div className="min-w-0">
+                            <span className="truncate font-medium text-[#592B40] block">
+                              {p.name}
+                            </span>
+                            <span
+                              className={`text-[10px] ${
+                                avail ? 'text-[#215B44]' : 'text-[#A6203F]'
+                              }`}
+                            >
+                              {avail ? 'Disponible' : 'Agotado'}
+                            </span>
+                          </div>
                         </div>
-                        <span className="tabular-nums text-[#7A4E63] shrink-0">{formatCOP(p.price)}</span>
+                        <span className="tabular-nums text-[#7A4E63] shrink-0">
+                          {formatCOP(p.price)}
+                        </span>
                       </button>
                     );
                   })}
@@ -551,7 +799,7 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
                   onChange={(e) => setActive(e.target.checked)}
                   className="accent-[#A84B68]"
                 />
-                <span className="font-semibold text-[#592B40]">Landing activa</span>
+                <span className="font-semibold text-[#592B40]">Oferta activa</span>
               </label>
 
               <div className="pt-2 flex justify-end gap-2">
@@ -568,7 +816,7 @@ export const AdminLandingsTab: React.FC<AdminLandingsTabProps> = ({
                   className="btn-dulzara-primary px-5 py-2 rounded-xl font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Guardar landing</span>
+                  <span>Guardar oferta</span>
                 </button>
               </div>
             </form>

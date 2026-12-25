@@ -1,16 +1,16 @@
 # DULZARA — Tienda de Maquillaje y Skincare Original (Barranquilla & Soledad)
 
-Tienda e-commerce D2C desplegada en Vercel ([https://dulzara.vercel.app](https://dulzara.vercel.app)), diseñada mobile-first para tráfico desde TikTok e Instagram Reels, con catálogo sincronizado con Cloud Firestore, checkout directo por WhatsApp y fidelización conectada con **Club Dulzara** ([https://dulzipoints.vercel.app](https://dulzipoints.vercel.app)).
+Tienda e-commerce D2C desplegada en Vercel ([https://dulzara.vercel.app](https://dulzara.vercel.app)), diseñada mobile-first, con catálogo sincronizado con Cloud Firestore, checkout directo por WhatsApp y fidelización conectada con **Club Dulzara** ([https://dulzipoints.vercel.app](https://dulzipoints.vercel.app)).
 
 ## Arquitectura y Funcionalidades
 
 - **Tienda Pública (Mobile-First):** Catálogo, búsqueda, filtros por categoría/marca/descuento, selector rápido de tonos y vistas de producto (`/productos/:slug`).
-- **Umbral de Envío Gratis Dinámico + Cupones Temporales:** Cálculo compartido servidor/cliente (`api/_lib/pricing.ts`), cupones con fecha de expiración, límite de usos, monto mínimo, porcentaje, monto fijo o envío gratis (`POST /api/coupon-validate` y validación atómica en `POST /api/orders`).
-- **Club Dulzara (Dulzipuntos):** Estimación consistente `Math.floor(merchandiseNet / 1000)` en carrito, PDP y confirmación de pedido.
-- **Landing Pages Virales (`/promo/:slug`):** Páginas ultraligeras (`noindex`, sin descargar el SDK de Firebase en el navegador) optimizadas para combos de TikTok/Reels con compra en 1 toque y atribución UTM (`src/utils/attribution.ts`).
-- **Panel de Administración (`/admin`):** Gestión de productos, inventario, pedidos, marcas, categorías, **Cupones**, **Landings** y **Reportes de ventas** con exportación CSV segura.
+- **Umbral de Envío Gratis Dinámico + Códigos Club Dulzara sin fricción:** Cálculo compartido servidor/cliente (`api/_lib/pricing.ts`) con opción discreta y colapsada para adjuntar códigos de Club Dulzara (`CANJE-`, `BESTIE-`, `DUL-`) al pedido y mensaje de WhatsApp sin quemarlos antes de confirmar el pago.
+- **Club Dulzara (Dulzipuntos):** Estimación consistente `Math.floor(merchandiseNet / 1000)` en carrito, checkout, confirmación, ofertas y PDP.
+- **Páginas de Ofertas y Combos (`/promo/:slug`):** Páginas ultraligeras (`noindex`, sin descargar el SDK de Firebase en el navegador) con compra en 1 toque y atribución UTM silenciosa (`src/utils/attribution.ts`).
+- **Panel de Administración (`/admin`):** Gestión de productos, inventario, pedidos, marcas, categorías, **Ofertas `/promo`** y **Reportes de ventas** con exportación CSV segura.
 - **SEO, AEO y GEO:** Renderizado SSR para bots de búsqueda e IA (`Googlebot`, `Bingbot`, `GPTBot`, `OAI-SearchBot`, `ClaudeBot`, `PerplexityBot`) vía `/api/seo-page`, JSON-LD `Product`/`ProductGroup` con `OfferShippingDetails` y `MerchantReturnPolicy`, `sitemap.xml` dinámico y `/llms.txt` + `/llms-full.txt`.
-- **Seguridad (`firestore.rules`):** Creación de pedidos exclusivamente desde el servidor (`api/orders.ts` con Firebase Service Account), cupones solo lectura/escritura admin, y suite automatizada en el Emulador de Firestore.
+- **Seguridad (`firestore.rules`):** Creación de pedidos exclusivamente desde el servidor (`api/orders.ts` con cuenta de servicio IAM o bot dedicado) y suite automatizada en el Emulador de Firestore.
 
 ## Desarrollo y Pruebas Locales
 

@@ -23,14 +23,9 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   const isBadgeHidden = rawBadge?.trim() === '.';
   const badgeText = rawBadge !== undefined ? rawBadge.trim() : 'Hecho con amor para ti 💕';
   const rawButtonText = (settings?.heroButtonText || '').trim();
-  const isDefaultCatalogCopy =
-    !rawButtonText ||
-    rawButtonText.includes('favoritos') ||
-    rawButtonText === 'Explorar Catálogo' ||
-    rawButtonText === 'Explorar Catálogo ✦';
-  const buttonText = isDefaultCatalogCopy
-    ? 'Ver catálogo de productos'
-    : rawButtonText.replace(/\s*✦\s*$/, '').trim();
+  const buttonText = rawButtonText
+    ? rawButtonText.replace(/\s*✦\s*$/, '').trim() || 'Ver catálogo de productos'
+    : 'Ver catálogo de productos';
   const imageUrl =
     settings?.heroImageUrl || '/assets/aistudio/dulzara_hero_current.webp';
 

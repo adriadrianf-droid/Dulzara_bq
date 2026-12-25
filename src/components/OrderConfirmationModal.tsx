@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { MessageCircle, Copy, Check, ArrowRight, Package, X, Share2, RotateCcw, AlertTriangle } from 'lucide-react';
+import { MessageCircle, Copy, Check, ArrowRight, Package, X, Share2, RotateCcw, AlertTriangle, Sparkles } from 'lucide-react';
 import { Order } from '../types/store';
 import {
   formatCOP,
@@ -7,6 +7,7 @@ import {
   getVariantLabel,
   getCartItemKey,
 } from '../utils/formatters';
+import { CLUB_DULZARA_URL } from '../utils/seoAeoContent';
 import { trackWhatsappOrderClick } from '../utils/analyticsEvents';
 import { SwatchCircle } from './SwatchCircle';
 
@@ -314,14 +315,20 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
               <span>Subtotal:</span>
               <span className="tabular-nums text-[#592B40]">{formatCOP(order.subtotal)}</span>
             </div>
-            {(order.couponCode || (typeof order.discount === 'number' && order.discount > 0)) && (
+            {typeof order.discount === 'number' && order.discount > 0 ? (
               <div className="flex justify-between text-[#215B44]">
                 <span>{order.couponCode ? `Cupón (${order.couponCode}):` : 'Descuento:'}</span>
-                <span className="tabular-nums font-semibold">
-                  {order.discount && order.discount > 0 ? `-${formatCOP(order.discount)}` : 'Envío gratis'}
+                <span className="tabular-nums font-semibold">-{formatCOP(order.discount)}</span>
+              </div>
+            ) : order.couponCode ? (
+              <div className="flex items-center justify-between gap-2 text-[#215B44]">
+                <span>Código Club Dulzara:</span>
+                <span className="font-semibold text-right">
+                  <span className="font-mono">{order.couponCode}</span>{' '}
+                  <span className="text-[10.5px] font-normal text-[#7A4E63]">(se valida en WhatsApp)</span>
                 </span>
               </div>
-            )}
+            ) : null}
             <div className="flex justify-between text-[#7A4E63]">
               <span>Costo de envío:</span>
               <span className="tabular-nums text-[#592B40]">
@@ -337,6 +344,31 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
               <span className="text-[#A84B68] tabular-nums">{formatCOP(order.total)}</span>
             </div>
           </div>
+
+          {(() => {
+            const estPoints = Math.floor(Math.max(0, order.subtotal - (order.discount || 0)) / 1000);
+            if (estPoints <= 0) return null;
+            return (
+              <div
+                data-testid="confirmation-dulzipuntos-banner"
+                className="flex items-start gap-2 px-3.5 py-2.5 rounded-2xl bg-[#FFFDFB] border border-[#DEC0CA]/60 text-[11.5px] text-[#592B40]"
+              >
+                <Sparkles className="w-4 h-4 text-[#A84B68] shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  Al confirmar tu pago por WhatsApp, esta compra suma aprox.{' '}
+                  <strong className="tabular-nums text-[#A84B68]">{estPoints} Dulzipuntos</strong> en{' '}
+                  <a
+                    href={CLUB_DULZARA_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-[#A84B68] underline underline-offset-2 hover:text-[#8F3B56]"
+                  >
+                    Club Dulzara ♡
+                  </a>
+                </span>
+              </div>
+            );
+          })()}
 
         </div>
 

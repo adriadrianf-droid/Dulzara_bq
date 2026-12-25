@@ -22,14 +22,13 @@ import {
   SelectedShade,
   ProductInventoryRecord,
   OFFICIAL_CATEGORIES,
-  AppliedCoupon,
 } from './types/store';
 import {
   storeService,
-  validateCouponCode,
   type SubmitOrderBackgroundResult,
 } from './services/storeService';
 import { computeOrderPricing } from '../api/_lib/pricing';
+import { parseClubDulzaraCode } from './utils/clubCode';
 import { authService, AdminUser } from './services/authService';
 import {
   formatCOP,
@@ -238,28 +237,13 @@ export default function App() {
     }
   });
 
-  // Applied temporary coupon state (persisted in sessionStorage across refreshes)
-  const [appliedCoupon, setAppliedCoupon] = useState<AppliedCoupon | null>(() => {
+  // Optional Club Dulzara / reference code (persisted in sessionStorage across refreshes; never burned at checkout)
+  const [clubCode, setClubCode] = useState<string | null>(() => {
     try {
-      const saved = sessionStorage.getItem('dulzara_applied_coupon_v1');
+      sessionStorage.removeItem('dulzara_applied_coupon_v1');
+      const saved = sessionStorage.getItem('dulzara_club_code_v1');
       if (!saved) return null;
-      const parsed = JSON.parse(saved) as Partial<AppliedCoupon>;
-      if (
-        parsed &&
-        typeof parsed.code === 'string' &&
-        (parsed.type === 'percent' || parsed.type === 'fixed' || parsed.type === 'free_shipping') &&
-        typeof parsed.value === 'number'
-      ) {
-        return {
-          kind: 'coupon',
-          code: parsed.code,
-          type: parsed.type,
-          value: parsed.value,
-          minSubtotal: typeof parsed.minSubtotal === 'number' ? parsed.minSubtotal : 0,
-          ...(typeof parsed.expiresAt === 'string' ? { expiresAt: parsed.expiresAt } : {}),
-        };
-      }
-      return null;
+      return parseClubDulzaraCode(saved)?.code ?? null;
     } catch {
       return null;
     }
@@ -1134,72 +1118,67 @@ export default function App() {
         subtotal: cartSubtotal,
         city: 'Barranquilla',
         settings,
-        coupon: appliedCoupon,
+        coupon: null,
       }),
-    [cartSubtotal, settings, appliedCoupon]
+    [cartSubtotal, settings]
   );
 
   useEffect(() => {
     try {
-      if (appliedCoupon) {
-        sessionStorage.setItem('dulzara_applied_coupon_v1', JSON.stringify(appliedCoupon));
+      if (clubCode) {
+        sessionStorage.setItem('dulzara_club_code_v1', clubCode);
       } else {
-        sessionStorage.removeItem('dulzara_applied_coupon_v1');
+        sessionStorage.removeItem('dulzara_club_code_v1');
       }
     } catch {
       // ignore storage quota errors
     }
-  }, [appliedCoupon]);
+  }, [clubCode]);
 
-  const handleApplyCoupon = async (
-    code: string,
-    city = 'Barranquilla',
-    subtotalOverride?: number
-  ): Promise<{ ok: boolean; error?: string }> => {
-    const targetSubtotal = typeof subtotalOverride === 'number' ? subtotalOverride : cartSubtotal;
-    const res = await validateCouponCode(code, targetSubtotal, city);
-    if (res.ok && res.coupon) {
-      setAppliedCoupon(res.coupon);
-      showToast(`Cupón ${res.coupon.code} aplicado ✦`);
-      return { ok: true };
+  const handleSetClubCode = (rawCode: string): { ok: boolean; error?: string } => {
+    const parsed = parseClubDulzaraCode(rawCode);
+    if (!parsed) {
+      return {
+        ok: false,
+        error: 'Usa 3 a 32 caracteres (ej: CANJE-XXXX, BESTIE-XXXX o DUL-XXXX).',
+      };
     }
-    return { ok: false, error: res.error || 'Cupón no válido' };
+    setClubCode(parsed.code);
+    showToast(`Código ${parsed.code} guardado para WhatsApp ✦`);
+    return { ok: true };
   };
 
-  const handleRemoveCoupon = () => {
-    setAppliedCoupon(null);
-    showToast('Cupón retirado');
+  const handleClearClubCode = () => {
+    setClubCode(null);
+    showToast('Código retirado');
   };
 
-  const handleLandingOneTapOrder = async (payload: LandingOneTapPayload) => {
+  const handleLandingOneTapOrder = (payload: LandingOneTapPayload) => {
     recordLandingAttribution(payload.landingSlug);
     for (const entry of payload.items) {
       handleAddToCart(entry.product, entry.quantity, entry.selectedShade);
     }
-    const nextSubtotal = cartItemsRef.current.reduce(
-      (sum, it) => sum + it.product.price * it.quantity,
-      0
-    );
     if (payload.couponCode) {
-      await handleApplyCoupon(payload.couponCode, 'Barranquilla', nextSubtotal);
+      const parsed = parseClubDulzaraCode(payload.couponCode);
+      if (parsed) {
+        setClubCode(parsed.code);
+      }
     }
     setIsCheckoutOpen(true);
   };
 
-  // Capture first-touch attribution (UTM / ttclid / fbclid / landingSlug) & auto-apply ?cupon=CODE
+  // Capture first-touch attribution (UTM / ttclid / fbclid / landingSlug) & optional ?codigo=/?cupon=CODE (0 network calls)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     captureAttributionFromUrl(window.location.search, window.location.pathname);
     const params = new URLSearchParams(window.location.search);
-    const urlCoupon = params.get('cupon') || params.get('coupon');
-    if (!urlCoupon || !urlCoupon.trim()) return;
-    const normalized = urlCoupon.trim().toUpperCase();
-    void validateCouponCode(normalized, Math.max(cartSubtotal, 1), 'Barranquilla').then((res) => {
-      if (res.ok && res.coupon) {
-        setAppliedCoupon(res.coupon);
-        showToast(`Cupón ${res.coupon.code} aplicado ✦`);
-      }
-    });
+    const urlCode = params.get('codigo') || params.get('cupon') || params.get('coupon');
+    if (!urlCode || !urlCode.trim()) return;
+    const parsed = parseClubDulzaraCode(urlCode);
+    if (parsed) {
+      setClubCode(parsed.code);
+      showToast(`Código ${parsed.code} guardado para tu pedido ✦`);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1397,7 +1376,7 @@ export default function App() {
 
   const handleOrderSuccess = (result: CheckoutOrderResult) => {
     handleClearCart();
-    setAppliedCoupon(null);
+    setClubCode(null);
     setIsCheckoutOpen(false);
     setCompletedOrder(result);
     loadData();
@@ -2146,7 +2125,6 @@ export default function App() {
               slug={activeLandingSlug}
               products={customerProducts}
               settings={settings}
-              appliedCoupon={appliedCoupon}
               onOneTapOrder={handleLandingOneTapOrder}
               onNavigateCatalog={() => handleNavigateCatalog('')}
             />
@@ -2413,9 +2391,9 @@ export default function App() {
             onProceedToCheckout={() => setIsCheckoutOpen(true)}
             freeShippingThreshold={settings.freeShippingThreshold}
             settings={settings}
-            appliedCoupon={appliedCoupon}
-            onApplyCoupon={(code) => handleApplyCoupon(code)}
-            onRemoveCoupon={handleRemoveCoupon}
+            clubCode={clubCode}
+            onSetClubCode={handleSetClubCode}
+            onClearClubCode={handleClearClubCode}
           />
         </Suspense>
       )}
@@ -2427,9 +2405,9 @@ export default function App() {
             onClose={() => setIsCheckoutOpen(false)}
             items={cartItems}
             settings={settings}
-            appliedCoupon={appliedCoupon}
-            onApplyCoupon={(code, city) => handleApplyCoupon(code, city)}
-            onRemoveCoupon={handleRemoveCoupon}
+            clubCode={clubCode}
+            onSetClubCode={handleSetClubCode}
+            onClearClubCode={handleClearClubCode}
             attribution={getStoredAttribution()}
             onOrderSuccess={handleOrderSuccess}
             onOrderSyncResult={handleOrderSyncResult}

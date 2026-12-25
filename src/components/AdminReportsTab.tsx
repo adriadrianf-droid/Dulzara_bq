@@ -206,7 +206,7 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({
           </div>
           <p className="text-xl font-bold text-[#A84B68] tabular-nums">{formatCOP(report.totalDiscounts)}</p>
           <p className="text-[11px] text-[#7A4E63]">
-            {report.byCoupon.reduce((s, c) => s + c.orders, 0)} pedidos con cupón
+            {report.byCoupon.reduce((s, c) => s + c.orders, 0)} pedidos con código
           </p>
         </div>
 
@@ -319,7 +319,7 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({
           )}
         </div>
 
-        {/* City, Source & Coupons */}
+        {/* City, Source & Codes */}
         <div className="space-y-4">
           <div className="bg-[#FFFDFB] border border-[#DEC0CA]/55 rounded-2xl p-4 sm:p-5 space-y-2.5">
             <h3 className="text-sm font-serif-brand font-semibold text-[#592B40]">
@@ -343,7 +343,7 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({
 
           <div className="bg-[#FFFDFB] border border-[#DEC0CA]/55 rounded-2xl p-4 sm:p-5 space-y-2.5">
             <h3 className="text-sm font-serif-brand font-semibold text-[#592B40]">
-              Ventas por origen (UTM / TikTok / Landings)
+              Ventas por origen (UTM y Landings)
             </h3>
             {report.bySource.length === 0 ? (
               <p className="text-xs text-[#7A4E63]">Sin datos en este período.</p>
@@ -363,17 +363,17 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({
 
           <div className="bg-[#FFFDFB] border border-[#DEC0CA]/55 rounded-2xl p-4 sm:p-5 space-y-2.5">
             <h3 className="text-sm font-serif-brand font-semibold text-[#592B40]">
-              Desempeño por cupón
+              Pedidos por código (Club Dulzara / promos)
             </h3>
             {report.byCoupon.length === 0 ? (
-              <p className="text-xs text-[#7A4E63]">Sin pedidos con cupón en este período.</p>
+              <p className="text-xs text-[#7A4E63]">Sin pedidos con código en este período.</p>
             ) : (
               <div className="space-y-2 text-xs">
                 {report.byCoupon.map((cp) => (
                   <div key={cp.code} className="flex items-center justify-between gap-2">
                     <span className="font-mono font-semibold text-[#A84B68]">{cp.code}</span>
                     <span className="tabular-nums text-[#7A4E63]">
-                      {cp.orders} usos · Desc {formatCOP(cp.discounts)} ·{' '}
+                      {cp.orders} usos{cp.discounts > 0 ? ` · Desc ${formatCOP(cp.discounts)}` : ''} ·{' '}
                       <strong className="text-[#592B40]">{formatCOP(cp.sales)}</strong>
                     </span>
                   </div>

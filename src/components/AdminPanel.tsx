@@ -41,7 +41,6 @@ import {
   EyeOff,
   ShieldCheck,
   BarChart3,
-  Ticket,
 } from 'lucide-react';
 import {
   Product,
@@ -92,9 +91,6 @@ import {
 
 const AdminReportsTab = lazy(() =>
   import('./AdminReportsTab').then((m) => ({ default: m.AdminReportsTab }))
-);
-const AdminCouponsTab = lazy(() =>
-  import('./AdminCouponsTab').then((m) => ({ default: m.AdminCouponsTab }))
 );
 const AdminLandingsTab = lazy(() =>
   import('./AdminLandingsTab').then((m) => ({ default: m.AdminLandingsTab }))
@@ -184,6 +180,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [activeTab, setActiveTab] = useState<AdminTabKey>('pedidos');
   const [brandCreateTrigger, setBrandCreateTrigger] = useState(0);
   const [categoryCreateTrigger, setCategoryCreateTrigger] = useState(0);
+  const [landingsRefreshNonce, setLandingsRefreshNonce] = useState(0);
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [isLoadingOrdersOnly, setIsLoadingOrdersOnly] = useState(false);
   const [isFullResyncingOrders, setIsFullResyncingOrders] = useState(false);
@@ -1688,6 +1685,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       await handleLoadOrdersOnly();
       return;
     }
+    if (activeTab === 'landings') {
+      setLandingsRefreshNonce((n) => n + 1);
+      showFeedback('Páginas de oferta actualizadas desde Firebase (0 lecturas de facturas).');
+      return;
+    }
     const now = Date.now();
     if (now - lastSyncClickAtRef.current < 2500) {
       showFeedback('Actualización reciente en curso. Espera un instante.');
@@ -1703,12 +1705,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       } else if (onSyncFromCloud) {
         await onSyncFromCloud();
       }
-      const labels: Record<Exclude<AdminTabKey, 'pedidos' | 'reportes'>, string> = {
+      const labels: Record<Exclude<AdminTabKey, 'pedidos' | 'reportes' | 'landings'>, string> = {
         productos: 'Productos e inventario actualizados desde Firebase (0 lecturas de facturas).',
         categorias: 'Categorías actualizadas desde Firebase (0 lecturas de facturas).',
         marcas: 'Marcas actualizadas desde Firebase (0 lecturas de facturas).',
-        cupones: 'Cupones sincronizados.',
-        landings: 'Landings sincronizadas.',
         configuracion: 'Configuración comercial actualizada desde Firebase (0 lecturas de facturas).',
       };
       showFeedback(labels[activeTab]);
@@ -1876,78 +1876,80 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       </header>
 
       {/* Main Container */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 space-y-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 space-y-6">
         
-        {/* Real KPI Strip (No mock stats) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          
-          <div className="p-5 bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/60 shadow-xs">
-            <div className="flex items-center justify-between text-[#7A4E63] text-xs mb-2">
-              <span>Ventas Confirmadas</span>
-              <TrendingUp className="w-4 h-4 text-[#215B44]" />
+        {/* Real KPI Strip — shown only on operational sales tabs (Pedidos / Reportes) */}
+        {(activeTab === 'pedidos' || activeTab === 'reportes') && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            
+            <div className="p-5 bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/60 shadow-xs">
+              <div className="flex items-center justify-between text-[#7A4E63] text-xs mb-2">
+                <span>Ventas Confirmadas</span>
+                <TrendingUp className="w-4 h-4 text-[#215B44]" />
+              </div>
+              <div className="text-2xl font-bold text-[#592B40] tabular-nums">
+                {hasLoadedOrders ? formatCOP(confirmedSalesRevenue) : '—'}
+              </div>
+              <div className="text-[11px] text-[#7A4E63] mt-1">
+                {hasLoadedOrders
+                  ? ordersLoadStatus === 'stale_error'
+                    ? `${confirmedOrders.length} confirmados (última actualización falló)`
+                    : `${confirmedOrders.length} pedidos confirmados/enviados`
+                  : ordersLoadStatus === 'error'
+                  ? 'Error al consultar facturas'
+                  : ordersLoadStatus === 'loading'
+                  ? 'Consultando facturas...'
+                  : 'Pulsa "Actualizar" para cargar facturas'}
+              </div>
             </div>
-            <div className="text-2xl font-bold text-[#592B40] tabular-nums">
-              {hasLoadedOrders ? formatCOP(confirmedSalesRevenue) : '—'}
-            </div>
-            <div className="text-[11px] text-[#7A4E63] mt-1">
-              {hasLoadedOrders
-                ? ordersLoadStatus === 'stale_error'
-                  ? `${confirmedOrders.length} confirmados (última actualización falló)`
-                  : `${confirmedOrders.length} pedidos confirmados/enviados`
-                : ordersLoadStatus === 'error'
-                ? 'Error al consultar facturas'
-                : ordersLoadStatus === 'loading'
-                ? 'Consultando facturas...'
-                : 'Pulsa "Actualizar" para cargar facturas'}
-            </div>
-          </div>
 
-          <div className="p-5 bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/60 shadow-xs">
-            <div className="flex items-center justify-between text-[#7A4E63] text-xs mb-2">
-              <span>Pedidos por Gestionar</span>
-              <Clock className="w-4 h-4 text-amber-600" />
+            <div className="p-5 bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/60 shadow-xs">
+              <div className="flex items-center justify-between text-[#7A4E63] text-xs mb-2">
+                <span>Pedidos por Gestionar</span>
+                <Clock className="w-4 h-4 text-amber-600" />
+              </div>
+              <div className="text-2xl font-bold text-amber-700 tabular-nums">
+                {hasLoadedOrders ? pendingOrdersCount : '—'}
+              </div>
+              <div className="text-[11px] text-[#7A4E63] mt-1">
+                {hasLoadedOrders
+                  ? `${orders.length} pedidos en servidor`
+                  : ordersLoadStatus === 'error'
+                  ? 'Reintenta en la pestaña Pedidos'
+                  : ordersLoadStatus === 'loading'
+                  ? 'Cargando historial...'
+                  : 'Modo ahorro de lecturas activo'}
+              </div>
             </div>
-            <div className="text-2xl font-bold text-amber-700 tabular-nums">
-              {hasLoadedOrders ? pendingOrdersCount : '—'}
-            </div>
-            <div className="text-[11px] text-[#7A4E63] mt-1">
-              {hasLoadedOrders
-                ? `${orders.length} pedidos en servidor`
-                : ordersLoadStatus === 'error'
-                ? 'Reintenta en la pestaña Pedidos'
-                : ordersLoadStatus === 'loading'
-                ? 'Cargando historial...'
-                : 'Modo ahorro de lecturas activo'}
-            </div>
-          </div>
 
-          <div className="p-5 bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/60 shadow-xs">
-            <div className="flex items-center justify-between text-[#7A4E63] text-xs mb-2">
-              <span>Catálogo Activo</span>
-              <Package className="w-4 h-4 text-[#A84B68]" />
+            <div className="p-5 bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/60 shadow-xs">
+              <div className="flex items-center justify-between text-[#7A4E63] text-xs mb-2">
+                <span>Catálogo Activo</span>
+                <Package className="w-4 h-4 text-[#A84B68]" />
+              </div>
+              <div className="text-2xl font-bold text-[#592B40] tabular-nums">
+                {products.length}
+              </div>
+              <div className="text-[11px] text-[#7A4E63] mt-1 tabular-nums">
+                {ownStockProducts.length} nuestro stock · {supplierProducts.length} L.A. Cosmetics
+              </div>
             </div>
-            <div className="text-2xl font-bold text-[#592B40] tabular-nums">
-              {products.length}
-            </div>
-            <div className="text-[11px] text-[#7A4E63] mt-1 tabular-nums">
-              {ownStockProducts.length} nuestro stock · {supplierProducts.length} L.A. Cosmetics
-            </div>
-          </div>
 
-          <div className="p-5 bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/60 shadow-xs">
-            <div className="flex items-center justify-between text-[#7A4E63] text-xs mb-2">
-              <span>Alertas de Nuestro Stock</span>
-              <AlertTriangle className={`w-4 h-4 ${lowStockCount > 0 ? 'text-amber-600' : 'text-[#7A4E63]/55'}`} />
+            <div className="p-5 bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/60 shadow-xs">
+              <div className="flex items-center justify-between text-[#7A4E63] text-xs mb-2">
+                <span>Alertas de Nuestro Stock</span>
+                <AlertTriangle className={`w-4 h-4 ${lowStockCount > 0 ? 'text-amber-600' : 'text-[#7A4E63]/55'}`} />
+              </div>
+              <div className={`text-2xl font-bold tabular-nums ${lowStockCount > 0 ? 'text-amber-700' : 'text-[#592B40]'}`}>
+                {lowStockCount}
+              </div>
+              <div className="text-[11px] text-[#7A4E63] mt-1">
+                Stock físico propio con 3 o menos unid.
+              </div>
             </div>
-            <div className={`text-2xl font-bold tabular-nums ${lowStockCount > 0 ? 'text-amber-700' : 'text-[#592B40]'}`}>
-              {lowStockCount}
-            </div>
-            <div className="text-[11px] text-[#7A4E63] mt-1">
-              Stock físico propio con 3 o menos unid.
-            </div>
-          </div>
 
-        </div>
+          </div>
+        )}
 
         {/* Tab Navigation Controls */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DEC0CA]/50 pb-3">
@@ -2010,17 +2012,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <span>Marcas ({brands.length})</span>
             </button>
             <button
-              onClick={() => setActiveTab('cupones')}
-              className={`px-3.5 sm:px-4 py-2 text-xs font-medium rounded-lg transition-all flex items-center gap-2 cursor-pointer ${
-                activeTab === 'cupones'
-                  ? 'bg-[#FFFDFB] text-[#592B40] shadow-xs font-semibold'
-                  : 'text-[#7A4E63] hover:text-[#592B40]'
-              }`}
-            >
-              <Ticket className="w-4 h-4 text-[#A84B68]" />
-              <span>Cupones</span>
-            </button>
-            <button
               onClick={() => setActiveTab('landings')}
               className={`px-3.5 sm:px-4 py-2 text-xs font-medium rounded-lg transition-all flex items-center gap-2 cursor-pointer ${
                 activeTab === 'landings'
@@ -2029,7 +2020,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               }`}
             >
               <Sparkles className="w-4 h-4 text-[#A84B68]" />
-              <span>Landings</span>
+              <span>Ofertas /promo</span>
             </button>
             <button
               onClick={() => setActiveTab('configuracion')}
@@ -2040,7 +2031,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               }`}
             >
               <Settings className="w-4 h-4 text-[#A84B68]" />
-              <span>Ajustes & Firebase</span>
+              <span>Ajustes</span>
             </button>
           </div>
 
@@ -2405,6 +2396,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                     Sin firma · Revisión manual
                                   </span>
                                 )}
+                                {order.couponCode && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-[#E8F3EC] text-[#215B44] border border-[#215B44]/25">
+                                    Código: {order.couponCode}
+                                  </span>
+                                )}
+                                {(order.attribution?.landingSlug || order.attribution?.utmSource) && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-[#F7ECEF] text-[#592B40] border border-[#DEC0CA]/60">
+                                    Origen:{' '}
+                                    {order.attribution.landingSlug
+                                      ? `/promo/${order.attribution.landingSlug}`
+                                      : order.attribution.utmSource}
+                                  </span>
+                                )}
                               </div>
                             </td>
                             <td className="py-3.5 px-4 text-[#7A4E63] whitespace-nowrap">
@@ -2457,7 +2461,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               </div>
                             </td>
                             <td className="py-3.5 px-4 text-right font-bold tabular-nums text-[#592B40]">
-                              {formatCOP(order.total)}
+                              <span className="block">{formatCOP(order.total)}</span>
+                              {typeof order.discount === 'number' && order.discount > 0 && (
+                                <span className="block text-[10.5px] font-semibold text-[#215B44]">
+                                  Desc -{formatCOP(order.discount)}
+                                </span>
+                              )}
                             </td>
                             <td className="py-3.5 px-4">
                               {/* Direct Status Selector */}
@@ -3063,32 +3072,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </Suspense>
         )}
 
-        {/* TAB: CUPONES TEMPORALES */}
-        {activeTab === 'cupones' && (
-          <Suspense
-            fallback={
-              <div className="py-12 text-center text-xs text-[#7A4E63]">Cargando cupones...</div>
-            }
-          >
-            <AdminCouponsTab onShowFeedback={(msg, variant) => showFeedback(msg, variant)} />
-          </Suspense>
-        )}
-
         {/* TAB: LANDING PAGES /PROMO */}
         {activeTab === 'landings' && (
           <Suspense
             fallback={
-              <div className="py-12 text-center text-xs text-[#7A4E63]">Cargando landings...</div>
+              <div className="py-12 text-center text-xs text-[#7A4E63]">Cargando páginas de oferta...</div>
             }
           >
             <AdminLandingsTab
               products={products}
+              freeShippingThreshold={settings.freeShippingThreshold}
+              refreshNonce={landingsRefreshNonce}
               onShowFeedback={(msg, variant) => showFeedback(msg, variant)}
             />
           </Suspense>
         )}
 
-        {/* TAB 4: CONFIGURACIÓN & FIREBASE INTEGRATION */}
+        {/* TAB 4: AJUSTES DE LA TIENDA */}
         {activeTab === 'configuracion' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
 
@@ -3254,22 +3254,37 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-semibold text-[#592B40] mb-1">
-                        Etiqueta Flotante sobre la Imagen
+                    <div className="space-y-2">
+                      <label className="flex items-center gap-2 font-semibold text-[#592B40] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={settingsForm.heroBadgeText?.trim() !== '.'}
+                          onChange={(e) =>
+                            setSettingsForm({
+                              ...settingsForm,
+                              heroBadgeText: e.target.checked ? 'Hecho con amor para ti 💕' : '.',
+                            })
+                          }
+                          className="accent-[#A84B68]"
+                        />
+                        <span>Mostrar etiqueta flotante sobre la foto</span>
                       </label>
-                      <input
-                        type="text"
-                        value={settingsForm.heroBadgeText ?? ''}
-                        onChange={(e) =>
-                          setSettingsForm({ ...settingsForm, heroBadgeText: e.target.value })
-                        }
-                        placeholder="Dejar vacío para solo corazón, o '.' para quitar"
-                        className="w-full px-3.5 py-2 rounded-xl border border-[#DEC0CA]/55 focus:border-[#A84B68] focus:outline-none"
-                      />
-                      <p className="text-[11px] text-[#7A4E63] mt-1">
-                        Escribe un punto <strong className="text-[#A84B68]">"."</strong> para quitarla por completo, o déjala en blanco para que solo aparezca el corazón.
-                      </p>
+                      {settingsForm.heroBadgeText?.trim() !== '.' && (
+                        <>
+                          <input
+                            type="text"
+                            value={settingsForm.heroBadgeText ?? ''}
+                            onChange={(e) =>
+                              setSettingsForm({ ...settingsForm, heroBadgeText: e.target.value })
+                            }
+                            placeholder="Ej: Hecho con amor para ti 💕"
+                            className="w-full px-3.5 py-2 rounded-xl border border-[#DEC0CA]/55 focus:border-[#A84B68] focus:outline-none"
+                          />
+                          <p className="text-[11px] text-[#7A4E63]">
+                            Déjalo vacío si prefieres mostrar solo el corazón sobre la foto.
+                          </p>
+                        </>
+                      )}
                     </div>
 
                     <div>
@@ -3282,7 +3297,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         onChange={(e) =>
                           setSettingsForm({ ...settingsForm, heroButtonText: e.target.value })
                         }
-                        placeholder="Explorar Catálogo ✦"
+                        placeholder="Ver catálogo de productos"
                         className="w-full px-3.5 py-2 rounded-xl border border-[#DEC0CA]/55 focus:border-[#A84B68] focus:outline-none"
                       />
                     </div>
@@ -3431,26 +3446,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </div>
                 </div>
 
-                <div className="pt-2 flex items-center justify-between">
+                <div className="pt-2">
                   <button
                     type="submit"
                     disabled={isSavingSettings}
-                    className="py-2.5 px-6 btn-dulzara-primary text-xs font-semibold rounded-full transition-all shadow-xs flex items-center gap-1.5 disabled:opacity-50"
+                    className="py-2.5 px-6 btn-dulzara-primary text-xs font-semibold rounded-full transition-all shadow-xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                   >
                     <Save className="w-4 h-4" />
                     <span>{isSavingSettings ? 'Guardando...' : 'Guardar Configuración'}</span>
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowResetCatalogModal(true)}
-                    className="text-xs text-[#A6203F] hover:underline flex items-center gap-1"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Restablecer demo</span>
-                  </button>
                 </div>
               </form>
+
+              <div className="pt-4 border-t border-[#DEC0CA]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[#7A4E63]">
+                <span>Zona avanzada: reemplazar el catálogo por los datos de demostración.</span>
+                <button
+                  type="button"
+                  onClick={() => setShowResetCatalogModal(true)}
+                  className="text-xs text-[#A6203F] hover:underline inline-flex items-center gap-1 self-start sm:self-auto cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Restablecer catálogo demo</span>
+                </button>
+              </div>
             </div>
 
             {/* Firebase & Cloud Architecture Compliance Card */}
@@ -3463,7 +3481,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="p-3.5 bg-[#E8F3EC] border border-[#215B44]/30 rounded-2xl text-xs text-[#215B44] space-y-1">
                 <strong>Cumplimiento de Presupuesto ($0 COP):</strong>
                 <p>
-                  El backend actual utiliza la capa de servicio modular con persistencia validada en cliente y sincronización reactiva, sin activar planes de pago (Blaze) ni Google Cloud Billing.
+                  El backend usa funciones ligeras en Vercel y Firestore (Starter Tier / gratuito) sin activar Google Cloud Billing, cargando facturas únicamente bajo demanda.
                 </p>
               </div>
 
@@ -3474,7 +3492,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <li><code>/product_inventory/{'{id}'}</code>: Colección privada administrativa para procedencia (Nuestro stock / L.A. Cosmetics), disponibilidad de abastecimiento y costo de adquisición.</li>
                   <li><code>/categories/{'{id}'}</code>: Categorías, subcategorías, orden e imágenes con lectura pública y escritura exclusiva de administradores.</li>
                   <li><code>/brands/{'{id}'}</code>: Marcas reconocidas con lectura pública para clientes/SEO y escritura exclusiva de administradores.</li>
-                  <li><code>/orders/{'{id}'}</code>: Creación permitida en checkout; lectura, listado y gestión protegidos únicamente para administradores.</li>
+                  <li><code>/orders/{'{id}'}</code>: Creación validada exclusivamente por servidor (<code>/api/orders</code>); lectura, gestión y borrado restringidos únicamente a administradores.</li>
                   <li><code>/settings/store</code>: Parámetros públicos y tiempos estimados de entrega con escritura exclusiva de administradores.</li>
                 </ul>
               </div>
@@ -3501,7 +3519,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       Optimización de Lecturas & Imágenes en la Nube
                     </h3>
                     <p className="text-xs text-[#7A4E63]">
-                      Reduce hasta 8× el consumo de unidades de lectura de Firestore Enterprise sacando imágenes Base64 de la base de datos
+                      Reduce hasta 8× el consumo de unidades de lectura de Firestore sacando imágenes Base64 de la base de datos
                     </p>
                   </div>
                 </div>
@@ -3514,7 +3532,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 >
                   <span
                     className={`w-2 h-2 rounded-full ${
-                      mediaOptimizationStats.cloudinaryReady ? 'bg-[#E8F3EC]0' : 'bg-amber-500'
+                      mediaOptimizationStats.cloudinaryReady ? 'bg-[#215B44]' : 'bg-amber-500'
                     }`}
                   />
                   {mediaOptimizationStats.cloudinaryReady
@@ -4012,6 +4030,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <span>Subtotal:</span>
                   <span className="tabular-nums">{formatCOP(selectedOrder.subtotal)}</span>
                 </div>
+                {selectedOrder.couponCode && (
+                  <div className="flex justify-between text-[#215B44]">
+                    <span>Código Club Dulzara / Promo:</span>
+                    <span className="font-mono font-semibold">{selectedOrder.couponCode}</span>
+                  </div>
+                )}
+                {typeof selectedOrder.discount === 'number' && selectedOrder.discount > 0 && (
+                  <div className="flex justify-between text-[#215B44]">
+                    <span>Descuento:</span>
+                    <span className="tabular-nums font-semibold">-{formatCOP(selectedOrder.discount)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-[#7A4E63]">
                   <span>Envío:</span>
                   <span className="tabular-nums">
@@ -4023,6 +4053,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <span className="text-[#A84B68] tabular-nums">{formatCOP(selectedOrder.total)}</span>
                 </div>
               </div>
+
+              {/* Attribution / Source */}
+              {selectedOrder.attribution &&
+                Object.values(selectedOrder.attribution).some((v) => Boolean(v)) && (
+                  <div className="p-3 bg-[#FFFDFB] rounded-xl border border-[#DEC0CA]/50 space-y-1.5 text-[11px] text-[#7A4E63]">
+                    <span className="font-semibold text-[#592B40] uppercase tracking-wider text-[10px] block">
+                      Origen / Atribución
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedOrder.attribution.landingSlug && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#F7ECEF] text-[#592B40] font-mono">
+                          /promo/{selectedOrder.attribution.landingSlug}
+                        </span>
+                      )}
+                      {selectedOrder.attribution.utmSource && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#F7ECEF] text-[#592B40]">
+                          Fuente: {selectedOrder.attribution.utmSource}
+                        </span>
+                      )}
+                      {selectedOrder.attribution.utmMedium && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#F7ECEF] text-[#592B40]">
+                          Medio: {selectedOrder.attribution.utmMedium}
+                        </span>
+                      )}
+                      {selectedOrder.attribution.utmCampaign && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#F7ECEF] text-[#592B40]">
+                          Campaña: {selectedOrder.attribution.utmCampaign}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
 
             </div>
 
