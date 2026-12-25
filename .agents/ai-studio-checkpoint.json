@@ -1,0 +1,10 @@
+{
+  "contextNumber": 0,
+  "lastCommit": "687d80280e1e61750b893450a4d3de5f8dec0de6",
+  "branch": "feat/blindaje-y-crecimiento",
+  "updatedAt": "2026-12-25T19:17:00Z",
+  "excludedPaths": [
+    "HANDOFF_LATEST.md",
+    ".agents/ai-studio-checkpoint.json"
+  ]
+}

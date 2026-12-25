@@ -29,6 +29,8 @@ export interface IntegrityOrderCustomerLike {
 export interface IntegrityOrderLike {
   id?: string;
   subtotal?: number;
+  couponCode?: string;
+  discount?: number;
   shippingCost?: number;
   total?: number;
   verificationStatus?: string;
@@ -74,8 +76,8 @@ function normNum(val: unknown): number {
 /**
  * Deterministic canonical JSON payload covering ALL commercial & delivery fields:
  * orderId, items (productId, variantType, shade id/name, quantity, unit price, fulfillmentType),
- * subtotal, shippingCost, total, and customer delivery details (fullName, phone, department, city,
- * address, neighborhood).
+ * subtotal, optional couponCode/discount (omitted when absent to preserve backwards compatibility
+ * with existing v2 signed orders), shippingCost, total, and customer delivery details.
  */
 export function buildCanonicalOrderSigningPayload(order: IntegrityOrderLike): string {
   const items = Array.isArray(order.items) ? order.items : [];
@@ -90,10 +92,15 @@ export function buildCanonicalOrderSigningPayload(order: IntegrityOrderLike): st
   }));
 
   const customer = order.customer || {};
+  const couponCode = normStr(order.couponCode);
+  const discount = normNum(order.discount);
+  const includeCouponFields = Boolean(couponCode) || discount > 0;
+
   const payload = {
     v: 2,
     id: normStr(order.id),
     subtotal: normNum(order.subtotal),
+    ...(includeCouponFields ? { couponCode, discount } : {}),
     shippingCost: normNum(order.shippingCost),
     total: normNum(order.total),
     customer: {

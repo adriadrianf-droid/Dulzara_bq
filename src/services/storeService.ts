@@ -16,7 +16,10 @@ import {
   SupplierAvailabilityStatus,
   ProductInventoryRecord,
   CatalogAvailability,
+  AppliedCoupon,
+  OrderAttribution,
 } from '../types/store';
+import { computeOrderPricing, type OrderPricingResult } from '../../api/_lib/pricing';
 import {
   isCatalogProductAvailable,
   isCatalogShadeAvailable,
@@ -47,9 +50,12 @@ export interface ProductInventoryInput {
 
 export type AdminTabKey =
   | 'pedidos'
+  | 'reportes'
   | 'productos'
   | 'categorias'
   | 'marcas'
+  | 'cupones'
+  | 'landings'
   | 'configuracion';
 
 export type OrdersLoadStatus = 'idle' | 'loading' | 'loaded' | 'stale_error' | 'error';
@@ -75,11 +81,65 @@ export interface SubmitOrderBackgroundResult {
   deduplicated?: boolean;
   remoteBackupSent?: boolean;
   errorKind?: OrderSyncErrorKind;
+  errorMessage?: string;
   priceMismatch?: boolean;
   serverTotal?: number;
   serverSubtotal?: number;
+  serverDiscount?: number;
+  couponCode?: string;
   clientQuotedTotal?: number;
   order?: Order;
+}
+
+export interface CouponValidationClientResult {
+  ok: boolean;
+  coupon?: AppliedCoupon;
+  pricing?: OrderPricingResult;
+  error?: string;
+  errorCode?: string;
+}
+
+export async function validateCouponCode(
+  code: string,
+  subtotal: number,
+  city = 'Barranquilla'
+): Promise<CouponValidationClientResult> {
+  const normalized = String(code || '').trim().toUpperCase();
+  if (!normalized) {
+    return { ok: false, error: 'Ingresa un código de cupón.' };
+  }
+  try {
+    const res = await fetch('/api/coupon-validate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ code: normalized, subtotal: Math.round(subtotal), city }),
+    });
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      coupon?: AppliedCoupon;
+      pricing?: OrderPricingResult;
+      error?: string;
+      errorCode?: string;
+    } | null;
+    if (res.ok && data?.ok && data.coupon) {
+      return {
+        ok: true,
+        coupon: { ...data.coupon, kind: 'coupon' },
+        pricing: data.pricing,
+      };
+    }
+    return {
+      ok: false,
+      error: data?.error || 'Cupón no válido',
+      errorCode: data?.errorCode,
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'No pudimos validar tu cupón en este momento.',
+      errorCode: 'network-error',
+    };
+  }
 }
 
 export type OrderIntegrityTrustStatus =
@@ -168,10 +228,10 @@ export const DEFAULT_HERO_SETTINGS = {
 export const DEFAULT_SETTINGS: StoreSettings = {
   brandName: 'DULZARA',
   whatsappNumber: '573122568522',
-  freeShippingThreshold: 80000,
+  freeShippingThreshold: 90000,
   standardShippingCost: 10000,
   barranquillaShippingCost: 10000,
-  soledadShippingCost: 10000,
+  soledadShippingCost: 15000,
   instagramHandle: '@dulzara_bq',
   contactEmail: 'dulzara.bq@gmail.com',
   cityOrigin: 'Barranquilla Atlántico, Colombia',
@@ -4930,8 +4990,17 @@ export class StoreService {
       0,
       Math.min(10000000, Math.round(Number(rawOrder.shippingCost) || 0))
     );
-    const total = exactSubtotal + shippingCost;
-    if (!Number.isFinite(total) || total <= 0 || total > 1000000000) {
+    const rawDiscount = Math.max(
+      0,
+      Math.min(exactSubtotal, Math.round(Number(rawOrder.discount) || 0))
+    );
+    const rawCouponCode =
+      typeof rawOrder.couponCode === 'string' && /^[A-Z0-9-]{3,32}$/.test(rawOrder.couponCode.trim().toUpperCase())
+        ? rawOrder.couponCode.trim().toUpperCase()
+        : undefined;
+    const hasCouponOrDiscount = Boolean(rawCouponCode) || rawDiscount > 0;
+    const total = exactSubtotal - rawDiscount + shippingCost;
+    if (!Number.isFinite(total) || total < 0 || total > 1000000000) {
       return null;
     }
 
@@ -4954,6 +5023,7 @@ export class StoreService {
       customer: sanitizedCustomer,
       items: cleanItems,
       subtotal: exactSubtotal,
+      ...(hasCouponOrDiscount ? { ...(rawCouponCode ? { couponCode: rawCouponCode } : {}), discount: rawDiscount } : {}),
       shippingCost,
       total,
       status: 'pendiente',
@@ -4962,6 +5032,7 @@ export class StoreService {
       whatsappSent: false,
       createdAt,
       updatedAt,
+      ...(rawOrder.attribution ? { attribution: rawOrder.attribution } : {}),
     };
   }
 
@@ -4972,7 +5043,8 @@ export class StoreService {
    */
   prepareOrderInstant(
     customer: CustomerInfo,
-    rawCartItems: RawCheckoutItem[]
+    rawCartItems: RawCheckoutItem[],
+    options?: { coupon?: AppliedCoupon | null; attribution?: OrderAttribution | null }
   ): Order {
     if (!Array.isArray(rawCartItems) || rawCartItems.length === 0) {
       throw new Error('El carrito no puede estar vacío.');
@@ -5085,17 +5157,15 @@ export class StoreService {
       throw new Error('No se pudo calcular un subtotal válido para el pedido.');
     }
 
-    const cityShippingRate = Math.max(
-      0,
-      Math.round(Number(getCityShippingCost(liveSettings, sanitizedCustomer.city)) || 0)
-    );
-    const safeFreeShippingThreshold = Math.max(
-      0,
-      Math.round(Number(liveSettings.freeShippingThreshold) || 0)
-    );
-    const shippingCost =
-      calculatedSubtotal >= safeFreeShippingThreshold ? 0 : cityShippingRate;
-    const finalTotal = calculatedSubtotal + shippingCost;
+    const activeCoupon = options?.coupon || null;
+    const pricing = computeOrderPricing({
+      subtotal: calculatedSubtotal,
+      city: sanitizedCustomer.city,
+      settings: liveSettings,
+      coupon: activeCoupon,
+    });
+    const shippingCost = pricing.shippingCost;
+    const finalTotal = pricing.total;
 
     // Generate high-entropy unpredictable order reference preserved across any retries
     const idAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -5127,6 +5197,9 @@ export class StoreService {
       customer: sanitizedCustomer,
       items: verifiedItems,
       subtotal: calculatedSubtotal,
+      ...(pricing.couponApplied && activeCoupon
+        ? { couponCode: activeCoupon.code, discount: pricing.discount }
+        : {}),
       shippingCost,
       total: finalTotal,
       status: 'pendiente',
@@ -5135,6 +5208,7 @@ export class StoreService {
       whatsappSent: false,
       createdAt: now,
       updatedAt: now,
+      ...(options?.attribution ? { attribution: options.attribution } : {}),
     });
 
     const normalized = this.normalizeOrderForPersistence(newOrder) || newOrder;
@@ -5228,6 +5302,8 @@ export class StoreService {
           createdAt: normalized.createdAt,
           clientQuotedSubtotal: normalized.subtotal,
           clientQuotedTotal: normalized.total,
+          ...(normalized.couponCode ? { couponCode: normalized.couponCode } : {}),
+          ...(normalized.attribution ? { attribution: normalized.attribution } : {}),
           _hp: honeypot,
         });
         // Fetch `keepalive` enforces a strict 64 KiB UTF-8 byte limit (NOT UTF-16 `.length`)
@@ -5241,11 +5317,19 @@ export class StoreService {
 
         const contentType = res.headers.get('content-type') || '';
         const isJson = contentType.includes('application/json');
-        let parsedPayload: (ServerOrderApiResponseLike & { remoteBackupConfigured?: boolean }) | null = null;
+        let parsedPayload:
+          | (ServerOrderApiResponseLike & {
+              remoteBackupConfigured?: boolean;
+              serverDiscount?: number;
+              couponCode?: string;
+            })
+          | null = null;
         if (isJson) {
           try {
             parsedPayload = (await res.json()) as ServerOrderApiResponseLike & {
               remoteBackupConfigured?: boolean;
+              serverDiscount?: number;
+              couponCode?: string;
             };
           } catch {
             parsedPayload = null;
@@ -5274,6 +5358,8 @@ export class StoreService {
               priceMismatch: Boolean(parsedPayload.priceMismatch),
               serverTotal: parsedPayload.serverTotal ?? parsedPayload.order?.total,
               serverSubtotal: parsedPayload.serverSubtotal ?? parsedPayload.order?.subtotal,
+              serverDiscount: parsedPayload.serverDiscount ?? parsedPayload.order?.discount,
+              couponCode: parsedPayload.couponCode ?? parsedPayload.order?.couponCode,
               clientQuotedTotal: parsedPayload.clientQuotedTotal,
               order: parsedPayload.order || normalized,
             };
@@ -5294,9 +5380,12 @@ export class StoreService {
             synced: false,
             remoteBackupSent: Boolean(parsedPayload.remoteBackupSent),
             errorKind: classified.kind,
+            errorMessage: parsedPayload.error,
             priceMismatch: Boolean(parsedPayload.priceMismatch),
             serverTotal: parsedPayload.serverTotal ?? parsedPayload.order?.total,
             serverSubtotal: parsedPayload.serverSubtotal ?? parsedPayload.order?.subtotal,
+            serverDiscount: parsedPayload.serverDiscount ?? parsedPayload.order?.discount,
+            couponCode: parsedPayload.couponCode ?? parsedPayload.order?.couponCode,
             clientQuotedTotal: parsedPayload.clientQuotedTotal,
             order: parsedPayload.order || normalized,
           };
@@ -5318,9 +5407,12 @@ export class StoreService {
             synced: false,
             remoteBackupSent: Boolean(parsedPayload?.remoteBackupSent),
             errorKind: classified.kind,
+            errorMessage: parsedPayload?.error || classified.message,
             priceMismatch: Boolean(parsedPayload?.priceMismatch),
             serverTotal: parsedPayload?.serverTotal,
             serverSubtotal: parsedPayload?.serverSubtotal ?? parsedPayload?.order?.subtotal,
+            serverDiscount: parsedPayload?.serverDiscount ?? parsedPayload?.order?.discount,
+            couponCode: parsedPayload?.couponCode ?? parsedPayload?.order?.couponCode,
             clientQuotedTotal: parsedPayload?.clientQuotedTotal,
             order: parsedPayload?.order || normalized,
           };

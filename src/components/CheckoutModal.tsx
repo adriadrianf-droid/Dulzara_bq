@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { X, MessageCircle, AlertCircle, ShieldCheck, Loader2, MapPin } from 'lucide-react';
-import { CartItem, CustomerInfo, Order, StoreSettings } from '../types/store';
+import { X, MessageCircle, AlertCircle, ShieldCheck, Loader2, MapPin, Tag, Truck } from 'lucide-react';
+import { AppliedCoupon, CartItem, CustomerInfo, Order, OrderAttribution, StoreSettings } from '../types/store';
 import {
   formatCOP,
   createSafeWhatsAppOrderLink,
@@ -9,9 +9,9 @@ import {
 } from '../utils/formatters';
 import {
   storeService,
-  getCityShippingCost,
   type SubmitOrderBackgroundResult,
 } from '../services/storeService';
+import { computeOrderPricing } from '../../api/_lib/pricing';
 import { trackWhatsappOrderClick } from '../utils/analyticsEvents';
 import { SwatchCircle } from './SwatchCircle';
 
@@ -90,6 +90,10 @@ interface CheckoutModalProps {
   onClose: () => void;
   items: CartItem[];
   settings: StoreSettings;
+  appliedCoupon?: AppliedCoupon | null;
+  onApplyCoupon?: (code: string, city?: string) => Promise<{ ok: boolean; error?: string }>;
+  onRemoveCoupon?: () => void;
+  attribution?: OrderAttribution | null;
   onOrderSuccess: (result: CheckoutOrderResult) => void;
   onOrderSyncResult?: (orderId: string, result: SubmitOrderBackgroundResult) => void;
 }
@@ -99,6 +103,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onClose,
   items,
   settings,
+  appliedCoupon,
+  onApplyCoupon,
+  onRemoveCoupon,
+  attribution,
   onOrderSuccess,
   onOrderSyncResult,
 }) => {
@@ -112,6 +120,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     notes: '',
   });
   const [honeypot, setHoneypot] = useState('');
+  const [couponInput, setCouponInput] = useState('');
+  const [couponLoading, setCouponLoading] = useState(false);
+  const [couponError, setCouponError] = useState<string | null>(null);
 
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [validationAlert, setValidationAlert] = useState<string | null>(null);
@@ -147,15 +158,37 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
   };
 
-  // Preliminary calculation for display
+  // Shared integer-COP pricing calculation (matches server /api/orders)
   const subtotal = items.reduce(
     (sum, item) => sum + item.product.price * item.quantity,
     0
   );
-  const cityShippingRate = getCityShippingCost(settings, formData.city);
-  const shippingCost =
-    subtotal >= settings.freeShippingThreshold ? 0 : cityShippingRate;
-  const estimatedTotal = subtotal + shippingCost;
+  const pricing = computeOrderPricing({
+    subtotal,
+    city: formData.city,
+    settings,
+    coupon: appliedCoupon || null,
+  });
+  const shippingCost = pricing.shippingCost;
+  const estimatedTotal = pricing.total;
+
+  const handleApplyCouponClick = async () => {
+    if (!onApplyCoupon || couponLoading) return;
+    const code = couponInput.trim().toUpperCase();
+    if (!code) {
+      setCouponError('Ingresa un código de cupón.');
+      return;
+    }
+    setCouponLoading(true);
+    setCouponError(null);
+    const result = await onApplyCoupon(code, formData.city);
+    setCouponLoading(false);
+    if (result.ok) {
+      setCouponInput('');
+    } else {
+      setCouponError(result.error || 'Cupón no válido');
+    }
+  };
 
   const validate = (): boolean => {
     const errors: Record<string, string> = {};
@@ -217,7 +250,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         selectedShade: i.selectedShade,
       }));
 
-      const order = storeService.prepareOrderInstant(formData, rawOrderPayload);
+      const order = storeService.prepareOrderInstant(formData, rawOrderPayload, {
+        coupon: pricing.couponApplied ? appliedCoupon : null,
+        attribution: attribution || null,
+      });
 
       // Construct safe WhatsApp URL (automatically compacts huge orders to avoid URL truncation
       // while preserving the full list for copy/share in OrderConfirmationModal)
@@ -528,6 +564,82 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
             </div>
 
+            {/* Coupon Input Section */}
+            {onApplyCoupon && (
+              <div className="p-3.5 rounded-2xl bg-[#FFFDFB] border border-[#DEC0CA]/55 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#592B40] flex items-center gap-1.5">
+                    <Tag className="w-3.5 h-3.5 text-[#A84B68]" />
+                    Cupón de descuento
+                  </span>
+                  {appliedCoupon && onRemoveCoupon && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRemoveCoupon();
+                        setCouponError(null);
+                      }}
+                      className="text-[11px] font-semibold text-[#A6203F] hover:underline cursor-pointer"
+                    >
+                      Quitar cupón
+                    </button>
+                  )}
+                </div>
+
+                {appliedCoupon ? (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#E8F3EC] border border-[#215B44]/25 text-xs">
+                    <span className="font-semibold text-[#215B44] truncate">
+                      {appliedCoupon.code} aplicado
+                      {pricing.couponApplied
+                        ? pricing.discount > 0
+                          ? ` (-${formatCOP(pricing.discount)})`
+                          : ' (Envío gratis)'
+                        : ''}
+                    </span>
+                    {pricing.couponMinSubtotalRemaining > 0 && (
+                      <span className="text-[11px] text-[#7A4E63] shrink-0">
+                        Faltan {formatCOP(pricing.couponMinSubtotalRemaining)}
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={couponInput}
+                      onChange={(e) => {
+                        setCouponInput(e.target.value.toUpperCase());
+                        if (couponError) setCouponError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleApplyCouponClick();
+                        }
+                      }}
+                      placeholder="Ej: DULZA10"
+                      aria-label="Código de cupón en checkout"
+                      className="min-w-0 flex-1 px-3 py-2 text-xs sm:text-sm rounded-xl border border-[#DEC0CA]/60 bg-[#FFFDFB] text-[#592B40] placeholder:text-[#7A4E63]/70 focus:border-[#A84B68] focus:outline-none uppercase"
+                    />
+                    <button
+                      type="button"
+                      disabled={couponLoading}
+                      onClick={() => void handleApplyCouponClick()}
+                      className="px-4 py-2 rounded-xl bg-[#A84B68] text-white text-xs font-semibold hover:bg-[#8F3B56] disabled:opacity-60 shrink-0 cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      {couponLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Aplicar'}
+                    </button>
+                  </div>
+                )}
+
+                {couponError && (
+                  <p className="text-[11px] text-[#A6203F] font-medium" role="alert">
+                    {couponError}
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* Order Summary Inset */}
             <div className="p-4 rounded-2xl bg-[#FBF5F7] border border-[#DEC0CA]/50 space-y-2.5 text-xs">
               <div className="space-y-1.5 pb-2 border-b border-[#DEC0CA]/40 max-h-36 overflow-y-auto pr-1">
@@ -567,9 +679,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <span>{items.reduce((s, it) => s + it.quantity, 0)} productos en tu orden</span>
                 <span className="font-semibold text-[#592B40] tabular-nums">{formatCOP(subtotal)}</span>
               </div>
+              {pricing.couponApplied && pricing.discount > 0 && (
+                <div className="flex justify-between text-[#215B44]" data-testid="checkout-discount-row">
+                  <span>Descuento ({appliedCoupon?.code})</span>
+                  <span className="font-semibold tabular-nums">-{formatCOP(pricing.discount)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-[#7A4E63]">
                 <span>Domicilio en {formData.city}, Atlántico</span>
-                <span className="tabular-nums">
+                <span className="tabular-nums" data-testid="checkout-shipping-value">
                   {shippingCost === 0 ? (
                     <strong className="text-[#215B44] bg-[#E8F3EC] px-2 py-0.5 rounded-full">¡GRATIS!</strong>
                   ) : (
@@ -577,9 +695,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   )}
                 </span>
               </div>
+              {!pricing.qualifiesFreeShipping && pricing.freeShippingRemaining > 0 && (
+                <div className="flex items-center gap-1.5 text-[11px] text-[#7A4E63] pt-0.5">
+                  <Truck className="w-3.5 h-3.5 text-[#A84B68] shrink-0" />
+                  <span>
+                    Te faltan <strong className="text-[#A84B68] tabular-nums">{formatCOP(pricing.freeShippingRemaining)}</strong> netos para envío gratis
+                  </span>
+                </div>
+              )}
               <div className="pt-2 border-t border-[#DEC0CA]/45 flex justify-between text-base font-bold text-[#592B40]">
                 <span>Total Estimado</span>
-                <span className="text-[#A84B68] tabular-nums">{formatCOP(estimatedTotal)}</span>
+                <span className="text-[#A84B68] tabular-nums" data-testid="checkout-total-value">{formatCOP(estimatedTotal)}</span>
               </div>
             </div>
 

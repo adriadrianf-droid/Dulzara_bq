@@ -43,6 +43,12 @@ service cloud.firestore {
       );
     }
 
+    // Bot dedicado de mínimo privilegio (Firebase Auth) para /api/orders y /api/coupon-validate en Vercel.
+    // Solo puede crear pedidos válidos y leer/incrementar usedCount (+1) en cupones activos.
+    function isOrderServerBot() {
+      return isSignedIn() && request.auth.uid == 'dvux7O9CqgYhMWCeC277Ztowvfu1';
+    }
+
     function isValidBrand(data) {
       return data.keys().hasAll(['id', 'name', 'slug', 'logoUrl', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['id', 'name', 'slug', 'logoUrl', 'description', 'createdAt', 'updatedAt']) &&
@@ -158,6 +164,21 @@ service cloud.firestore {
         );
     }
 
+    function isValidOrderAttribution(attr) {
+      return attr is map &&
+        attr.keys().hasOnly([
+          'utmSource', 'utmMedium', 'utmCampaign', 'utmContent',
+          'hasTtclid', 'hasFbclid', 'landingSlug'
+        ]) &&
+        (!('utmSource' in attr) || (attr.utmSource is string && attr.utmSource.size() <= 100)) &&
+        (!('utmMedium' in attr) || (attr.utmMedium is string && attr.utmMedium.size() <= 100)) &&
+        (!('utmCampaign' in attr) || (attr.utmCampaign is string && attr.utmCampaign.size() <= 100)) &&
+        (!('utmContent' in attr) || (attr.utmContent is string && attr.utmContent.size() <= 100)) &&
+        (!('hasTtclid' in attr) || attr.hasTtclid is bool) &&
+        (!('hasFbclid' in attr) || attr.hasFbclid is bool) &&
+        (!('landingSlug' in attr) || (attr.landingSlug is string && attr.landingSlug.size() <= 100));
+    }
+
     function isValidNewOrder(data, orderId) {
       return data.keys().hasAll([
           'id', 'customer', 'items', 'subtotal', 'shippingCost',
@@ -166,13 +187,22 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'customer', 'items', 'subtotal', 'shippingCost',
           'total', 'status', 'stockDeducted', 'statusNotes', 'whatsappSent', 'createdAt', 'updatedAt', 'serverUpdatedAt',
-          'verificationStatus', 'priceMismatch', 'clientQuotedTotal', 'integrityTag'
+          'verificationStatus', 'priceMismatch', 'clientQuotedTotal', 'integrityTag',
+          'couponCode', 'discount', 'attribution'
         ]) &&
         data.id == orderId &&
         isValidOrderCustomer(data.customer) &&
         data.subtotal is number && data.subtotal > 0 && data.subtotal <= 1000000000 &&
         data.shippingCost is number && data.shippingCost >= 0 && data.shippingCost <= 10000000 &&
-        data.total is number && data.total == data.subtotal + data.shippingCost && data.total > 0 && data.total <= 1000000000 &&
+        (!('discount' in data) || (data.discount is number && data.discount >= 0 && data.discount <= data.subtotal)) &&
+        (!('couponCode' in data) || (data.couponCode is string && data.couponCode.matches('^[A-Z0-9-]{3,32}$'))) &&
+        (!('attribution' in data) || isValidOrderAttribution(data.attribution)) &&
+        data.total is number &&
+        (
+          (!('discount' in data) && data.total == data.subtotal + data.shippingCost) ||
+          (('discount' in data) && data.total == data.subtotal - data.discount + data.shippingCost)
+        ) &&
+        data.total >= 0 && data.total <= 1000000000 &&
         data.status == 'pendiente' &&
         data.stockDeducted == false &&
         data.whatsappSent == false &&
@@ -297,11 +327,11 @@ service cloud.firestore {
     }
 
     // 3. Pedidos de Clientes
-    // Creación validada por /api/orders (catálogo del servidor) y blindada por esquema en reglas;
-    // lectura, actualización y eliminación EXCLUSIVAMENTE administradores (se eliminó update público de whatsappSent).
+    // Creación EXCLUSIVA por servidor (/api/orders con cuenta de servicio IAM o bot backend de mínimo privilegio)
+    // o administradores autenticados; lectura, actualización y eliminación EXCLUSIVAMENTE administradores.
     match /orders/{orderId} {
       allow get, list: if isAdmin();
-      allow create: if isValidId(orderId) && isValidNewOrder(incoming(), orderId);
+      allow create: if (isAdmin() || isOrderServerBot()) && isValidId(orderId) && isValidNewOrder(incoming(), orderId);
       allow update: if isAdmin() && isValidId(orderId) && isValidAdminOrderUpdate(incoming(), orderId);
       allow delete: if isAdmin() && isValidId(orderId);
     }
@@ -329,11 +359,115 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function isValidCouponCode(code) {
+      return code is string && code.matches('^[A-Z0-9-]{3,32}$');
+    }
+
+    function isValidCoupon(data, couponCode) {
+      return data.keys().hasAll([
+          'code', 'type', 'value', 'minSubtotal', 'usedCount', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'type', 'value', 'minSubtotal', 'maxUses', 'usedCount',
+          'startsAt', 'expiresAt', 'active', 'description', 'createdAt', 'updatedAt'
+        ]) &&
+        data.code is string && data.code == couponCode && isValidCouponCode(data.code) &&
+        data.type in ['percent', 'fixed', 'free_shipping'] &&
+        data.value is number &&
+        (
+          (data.type == 'percent' && data.value >= 1 && data.value <= 90) ||
+          (data.type == 'fixed' && data.value >= 1 && data.value <= 10000000) ||
+          (data.type == 'free_shipping' && data.value == 0)
+        ) &&
+        data.minSubtotal is number && data.minSubtotal >= 0 && data.minSubtotal <= 100000000 &&
+        (!('maxUses' in data) || (data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 1000000)) &&
+        data.usedCount is int && data.usedCount >= 0 && data.usedCount <= 1000000 &&
+        (!('startsAt' in data) || (data.startsAt is string && data.startsAt.size() <= 64)) &&
+        (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 64)) &&
+        data.active is bool &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 200)) &&
+        data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
+    }
+
+    // El bot backend solo puede incrementar usedCount exactamente en +1 sobre cupones activos dentro de maxUses
+    function isValidBotCouponIncrement(prev, next) {
+      return prev.active == true &&
+        next.diff(prev).affectedKeys().hasOnly(['usedCount']) &&
+        prev.usedCount is int &&
+        next.usedCount is int &&
+        next.usedCount == prev.usedCount + 1 &&
+        (!('maxUses' in prev) || next.usedCount <= prev.maxUses);
+    }
+
     // 5. Parámetros de la Tienda (WhatsApp, tarifas, tiempos estimados de entrega, Instagram, Ciudad, versión de catálogo)
     match /settings/{settingId} {
       allow get, list: if true;
       allow create, update: if isAdmin() && isValidId(settingId) && isValidStoreSettings(incoming());
       allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    // 6. Cupones Temporales (PRIVADO — gestión exclusiva de administradores; validación/incremento atómico por servidor)
+    match /coupons/{couponCode} {
+      allow get: if isAdmin() || isOrderServerBot();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidCouponCode(couponCode) && isValidCoupon(incoming(), couponCode);
+      allow update: if isValidCouponCode(couponCode) && (
+        (isAdmin() &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+          isValidCoupon(incoming(), couponCode)) ||
+        (isOrderServerBot() && isValidBotCouponIncrement(existing(), incoming()))
+      );
+      allow delete: if isAdmin() && isValidCouponCode(couponCode);
+    }
+
+    function isValidLandingSlug(slug) {
+      return slug is string &&
+        slug.size() >= 1 &&
+        slug.size() <= 80 &&
+        slug.matches('^[a-z0-9]+(-[a-z0-9]+)*$');
+    }
+
+    function isValidLanding(data, slug) {
+      return data.keys().hasAll([
+          'slug', 'title', 'heroImageUrl', 'productIds', 'ctaText', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'slug', 'title', 'subtitle', 'heroImageUrl', 'productIds', 'couponCode',
+          'ctaText', 'badgeText', 'active', 'startsAt', 'expiresAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.slug is string && data.slug == slug && isValidLandingSlug(data.slug) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 300)) &&
+        data.heroImageUrl is string &&
+        data.heroImageUrl.size() >= 1 &&
+        data.heroImageUrl.size() <= 1000 &&
+        data.heroImageUrl.matches('^https://.*') &&
+        !data.heroImageUrl.matches('^data:.*') &&
+        data.productIds is list &&
+        data.productIds.size() >= 1 &&
+        data.productIds.size() <= 12 &&
+        data.productIds[0] is string &&
+        (!('couponCode' in data) || isValidCouponCode(data.couponCode)) &&
+        data.ctaText is string && data.ctaText.size() >= 1 && data.ctaText.size() <= 40 &&
+        (!('badgeText' in data) || (data.badgeText is string && data.badgeText.size() <= 40)) &&
+        data.active is bool &&
+        (!('startsAt' in data) || (data.startsAt is string && data.startsAt.size() <= 64)) &&
+        (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 64)) &&
+        data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
+    }
+
+    // 7. Landing Pages de Alta Conversión (/promo/:slug)
+    // Lectura individual pública (REST GET sin SDK); listado y edición exclusivos de administradores
+    match /landings/{slug} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidLandingSlug(slug) && isValidLanding(incoming(), slug);
+      allow update: if isAdmin() && isValidLandingSlug(slug) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        isValidLanding(incoming(), slug);
+      allow delete: if isAdmin() && isValidLandingSlug(slug);
     }
   }
 }

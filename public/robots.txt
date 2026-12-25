@@ -120,12 +120,24 @@ Disallow: /api/orders
 Disallow: /api/verify-orders
 Disallow: /api/catalog-revalidate
 
+User-agent: GPTBot
+Allow: /
+Allow: /sitemap.xml
+Allow: /llms.txt
+Allow: /llms-full.txt
+Disallow: /admin
+Disallow: /promo/
+Disallow: /api/orders
+Disallow: /api/verify-orders
+Disallow: /api/catalog-revalidate
+
 User-agent: *
 Allow: /
 Allow: /sitemap.xml
 Allow: /llms.txt
 Allow: /llms-full.txt
 Disallow: /admin
+Disallow: /promo/
 Disallow: /api/orders
 Disallow: /api/verify-orders
 Disallow: /api/catalog-revalidate

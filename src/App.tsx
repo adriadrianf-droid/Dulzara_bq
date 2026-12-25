@@ -22,8 +22,14 @@ import {
   SelectedShade,
   ProductInventoryRecord,
   OFFICIAL_CATEGORIES,
+  AppliedCoupon,
 } from './types/store';
-import { storeService, type SubmitOrderBackgroundResult } from './services/storeService';
+import {
+  storeService,
+  validateCouponCode,
+  type SubmitOrderBackgroundResult,
+} from './services/storeService';
+import { computeOrderPricing } from '../api/_lib/pricing';
 import { authService, AdminUser } from './services/authService';
 import {
   formatCOP,
@@ -72,7 +78,13 @@ import {
   type SemanticHubSlug,
 } from './utils/seoAeoContent';
 import { trackWhatsappAdviceClick } from './utils/analyticsEvents';
+import {
+  captureAttributionFromUrl,
+  getStoredAttribution,
+  recordLandingAttribution,
+} from './utils/attribution';
 import type { CheckoutOrderResult } from './components/CheckoutModal';
+import type { LandingOneTapPayload } from './components/LandingPageView';
 
 // Lazy load modals, standalone route views & admin modules to keep initial mobile JS bundle lean
 const ProductDetailModal = lazy(() =>
@@ -103,6 +115,9 @@ const ProductPageView = lazy(() =>
 );
 const SemanticHubView = lazy(() =>
   import('./components/SemanticHubView').then((m) => ({ default: m.SemanticHubView }))
+);
+const LandingPageView = lazy(() =>
+  import('./components/LandingPageView').then((m) => ({ default: m.LandingPageView }))
 );
 const AdminLoginModal = lazy(() =>
   import('./components/AdminLoginModal').then((m) => ({ default: m.AdminLoginModal }))
@@ -223,6 +238,33 @@ export default function App() {
     }
   });
 
+  // Applied temporary coupon state (persisted in sessionStorage across refreshes)
+  const [appliedCoupon, setAppliedCoupon] = useState<AppliedCoupon | null>(() => {
+    try {
+      const saved = sessionStorage.getItem('dulzara_applied_coupon_v1');
+      if (!saved) return null;
+      const parsed = JSON.parse(saved) as Partial<AppliedCoupon>;
+      if (
+        parsed &&
+        typeof parsed.code === 'string' &&
+        (parsed.type === 'percent' || parsed.type === 'fixed' || parsed.type === 'free_shipping') &&
+        typeof parsed.value === 'number'
+      ) {
+        return {
+          kind: 'coupon',
+          code: parsed.code,
+          type: parsed.type,
+          value: parsed.value,
+          minSubtotal: typeof parsed.minSubtotal === 'number' ? parsed.minSubtotal : 0,
+          ...(typeof parsed.expiresAt === 'string' ? { expiresAt: parsed.expiresAt } : {}),
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
+
   // Navigation & Combinable Filtering
   const [activeView, setActiveView] = useState<StoreView>(() => initialRouteMatch.view);
   const [activeBrandSlug, setActiveBrandSlug] = useState<string | null>(
@@ -245,6 +287,9 @@ export default function App() {
   );
   const [activeHubSlug, setActiveHubSlug] = useState<SemanticHubSlug | null>(
     () => initialRouteMatch.hubSlug
+  );
+  const [activeLandingSlug, setActiveLandingSlug] = useState<string | null>(
+    () => initialRouteMatch.landingSlug
   );
   const [selectedBrandFilter, setSelectedBrandFilter] = useState<string | null>(null);
   const [minPrice, setMinPrice] = useState<string>('');
@@ -826,6 +871,7 @@ export default function App() {
       setActiveCategory(route.category);
       setActiveSubcategory(route.subcategory);
       setActiveHubSlug(route.hubSlug);
+      setActiveLandingSlug(route.landingSlug);
       clearDiscountsFilter();
       setQuickViewProduct(null);
       setSearchQuery(route.searchParam || '');
@@ -1082,6 +1128,81 @@ export default function App() {
     return { cartCount: count, cartSubtotal: subtotal, inCartProductIds: ids };
   }, [cartItems]);
 
+  const cartPricing = useMemo(
+    () =>
+      computeOrderPricing({
+        subtotal: cartSubtotal,
+        city: 'Barranquilla',
+        settings,
+        coupon: appliedCoupon,
+      }),
+    [cartSubtotal, settings, appliedCoupon]
+  );
+
+  useEffect(() => {
+    try {
+      if (appliedCoupon) {
+        sessionStorage.setItem('dulzara_applied_coupon_v1', JSON.stringify(appliedCoupon));
+      } else {
+        sessionStorage.removeItem('dulzara_applied_coupon_v1');
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [appliedCoupon]);
+
+  const handleApplyCoupon = async (
+    code: string,
+    city = 'Barranquilla',
+    subtotalOverride?: number
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const targetSubtotal = typeof subtotalOverride === 'number' ? subtotalOverride : cartSubtotal;
+    const res = await validateCouponCode(code, targetSubtotal, city);
+    if (res.ok && res.coupon) {
+      setAppliedCoupon(res.coupon);
+      showToast(`Cupón ${res.coupon.code} aplicado ✦`);
+      return { ok: true };
+    }
+    return { ok: false, error: res.error || 'Cupón no válido' };
+  };
+
+  const handleRemoveCoupon = () => {
+    setAppliedCoupon(null);
+    showToast('Cupón retirado');
+  };
+
+  const handleLandingOneTapOrder = async (payload: LandingOneTapPayload) => {
+    recordLandingAttribution(payload.landingSlug);
+    for (const entry of payload.items) {
+      handleAddToCart(entry.product, entry.quantity, entry.selectedShade);
+    }
+    const nextSubtotal = cartItemsRef.current.reduce(
+      (sum, it) => sum + it.product.price * it.quantity,
+      0
+    );
+    if (payload.couponCode) {
+      await handleApplyCoupon(payload.couponCode, 'Barranquilla', nextSubtotal);
+    }
+    setIsCheckoutOpen(true);
+  };
+
+  // Capture first-touch attribution (UTM / ttclid / fbclid / landingSlug) & auto-apply ?cupon=CODE
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    captureAttributionFromUrl(window.location.search, window.location.pathname);
+    const params = new URLSearchParams(window.location.search);
+    const urlCoupon = params.get('cupon') || params.get('coupon');
+    if (!urlCoupon || !urlCoupon.trim()) return;
+    const normalized = urlCoupon.trim().toUpperCase();
+    void validateCouponCode(normalized, Math.max(cartSubtotal, 1), 'Barranquilla').then((res) => {
+      if (res.ok && res.coupon) {
+        setAppliedCoupon(res.coupon);
+        showToast(`Cupón ${res.coupon.code} aplicado ✦`);
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const isProductDiscounted = (p: Product): boolean =>
     Boolean(p.originalPrice) && p.originalPrice! > p.price;
 
@@ -1276,34 +1397,48 @@ export default function App() {
 
   const handleOrderSuccess = (result: CheckoutOrderResult) => {
     handleClearCart();
+    setAppliedCoupon(null);
     setIsCheckoutOpen(false);
     setCompletedOrder(result);
     loadData();
   };
 
   const handleOrderSyncResult = (orderId: string, syncResult: SubmitOrderBackgroundResult) => {
-    if (!syncResult.priceMismatch || typeof syncResult.serverTotal !== 'number') {
+    const serverOrder = syncResult.order;
+    const serverTotal = syncResult.serverTotal ?? serverOrder?.total;
+    if (typeof serverTotal !== 'number') {
       return;
     }
     setCompletedOrder((current) => {
       if (!current || current.order.id !== orderId) return current;
+      const totalChanged = serverTotal !== current.order.total;
+      const discountChanged =
+        (serverOrder?.discount ?? 0) !== (current.order.discount ?? 0) ||
+        (serverOrder?.couponCode ?? '') !== (current.order.couponCode ?? '');
+      if (!syncResult.priceMismatch && !totalChanged && !discountChanged) {
+        return current;
+      }
       const clientQuotedTotal = syncResult.clientQuotedTotal ?? current.order.total;
-      const updatedOrder: Order = syncResult.order
+      const updatedOrder: Order = serverOrder
         ? {
             ...current.order,
-            ...syncResult.order,
-            priceMismatch: true,
+            ...serverOrder,
+            priceMismatch: Boolean(syncResult.priceMismatch || totalChanged),
             clientQuotedTotal,
           }
         : {
             ...current.order,
             subtotal: syncResult.serverSubtotal ?? current.order.subtotal,
-            total: syncResult.serverTotal!,
+            discount: syncResult.serverDiscount ?? current.order.discount,
+            couponCode: syncResult.couponCode ?? current.order.couponCode,
+            total: serverTotal,
             shippingCost: Math.max(
               0,
-              syncResult.serverTotal! - (syncResult.serverSubtotal ?? current.order.subtotal)
+              serverTotal -
+                ((syncResult.serverSubtotal ?? current.order.subtotal) -
+                  (syncResult.serverDiscount ?? current.order.discount ?? 0))
             ),
-            priceMismatch: true,
+            priceMismatch: Boolean(syncResult.priceMismatch || totalChanged),
             clientQuotedTotal,
           };
       const rebuilt = createSafeWhatsAppOrderLink(settings.whatsappNumber, updatedOrder);
@@ -1313,10 +1448,14 @@ export default function App() {
         whatsappUrl: rebuilt.whatsappUrl,
         fullMessage: rebuilt.fullMessage,
         isCompact: rebuilt.isCompact,
-        priceAdjusted: {
-          clientQuotedTotal,
-          serverTotal: updatedOrder.total,
-        },
+        ...(totalChanged || syncResult.priceMismatch
+          ? {
+              priceAdjusted: {
+                clientQuotedTotal,
+                serverTotal: updatedOrder.total,
+              },
+            }
+          : {}),
       };
     });
   };
@@ -1570,7 +1709,7 @@ export default function App() {
                     ✦
                   </span>
                 </span>
-                {isStandaloneCatalogOrCategory ? (
+                {isStandaloneCatalogOrCategory || Boolean(searchQuery) || isDiscountsActive ? (
                   <h1 className="text-2xl sm:text-3xl lg:text-4xl font-serif-brand font-semibold text-[#592B40] leading-tight mt-0.5">
                     {isDiscountsActive
                       ? 'Descuentos Especiales'
@@ -1702,7 +1841,31 @@ export default function App() {
           </div>
 
           {/* Catalog Grid with Progressive Pagination */}
-          {sortedProducts.length === 0 ? (
+          {products.length === 0 && !hasLoadedBrands ? (
+            <div
+              aria-busy="true"
+              aria-label="Cargando catálogo de Dulzara"
+              className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-3.5 md:gap-4 pb-2"
+            >
+              {Array.from({ length: 10 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="bg-[#FFFDFB] rounded-2xl border border-[#DEC0CA]/45 overflow-hidden animate-pulse"
+                >
+                  <div className="aspect-square bg-[#F7ECEF]" />
+                  <div className="p-3 space-y-2">
+                    <div className="h-2.5 w-16 rounded-full bg-[#F7ECEF]" />
+                    <div className="h-3.5 w-5/6 rounded-full bg-[#F7ECEF]" />
+                    <div className="h-3 w-2/3 rounded-full bg-[#FBF5F7]" />
+                    <div className="pt-2 flex items-center justify-between">
+                      <div className="h-4 w-16 rounded-full bg-[#F7ECEF]" />
+                      <div className="w-9 h-9 rounded-full bg-[#F7ECEF]" />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : sortedProducts.length === 0 ? (
             <div className="py-12 sm:py-14 text-center space-y-4 bg-[#FFFDFB] rounded-3xl border border-[#DEC0CA]/50 p-6 sm:p-8 shadow-xs">
               {isDiscountsActive && totalActiveDiscountsCount === 0 ? (
                 <div className="space-y-3.5 max-w-md mx-auto">
@@ -1977,6 +2140,17 @@ export default function App() {
               onNavigateHome={handleNavigateHome}
             />
           </Suspense>
+        ) : activeView === 'landing' && activeLandingSlug ? (
+          <Suspense fallback={<PageLoaderFallback />}>
+            <LandingPageView
+              slug={activeLandingSlug}
+              products={customerProducts}
+              settings={settings}
+              appliedCoupon={appliedCoupon}
+              onOneTapOrder={handleLandingOneTapOrder}
+              onNavigateCatalog={() => handleNavigateCatalog('')}
+            />
+          </Suspense>
         ) : activeView === 'semantic-hub' && activeHubSlug ? (
           <Suspense fallback={<PageLoaderFallback />}>
             <SemanticHubView
@@ -2154,6 +2328,7 @@ export default function App() {
 
       {/* Mobile Floating Quick-Bag Bar */}
       {cartCount > 0 &&
+        activeView !== 'landing' &&
         !isCartOpen &&
         !isCheckoutOpen &&
         !quickViewProduct &&
@@ -2173,13 +2348,13 @@ export default function App() {
                 </div>
                 <div className="text-left min-w-0">
                   <span className="text-xs font-bold block leading-tight tabular-nums truncate">
-                    {formatCOP(cartSubtotal)}
+                    {formatCOP(cartPricing.merchandiseNet)}
                   </span>
                   <span className="text-[10px] text-[#E6C1CC] block leading-tight truncate">
-                    {cartSubtotal >= settings.freeShippingThreshold
+                    {cartPricing.qualifiesFreeShipping
                       ? '¡Envío gratis desbloqueado! ✦'
                       : `Faltan ${formatCOP(
-                          settings.freeShippingThreshold - cartSubtotal
+                          cartPricing.freeShippingRemaining
                         )} para envío gratis`}
                   </span>
                 </div>
@@ -2237,6 +2412,10 @@ export default function App() {
             onRemoveItem={handleRemoveFromCart}
             onProceedToCheckout={() => setIsCheckoutOpen(true)}
             freeShippingThreshold={settings.freeShippingThreshold}
+            settings={settings}
+            appliedCoupon={appliedCoupon}
+            onApplyCoupon={(code) => handleApplyCoupon(code)}
+            onRemoveCoupon={handleRemoveCoupon}
           />
         </Suspense>
       )}
@@ -2248,6 +2427,10 @@ export default function App() {
             onClose={() => setIsCheckoutOpen(false)}
             items={cartItems}
             settings={settings}
+            appliedCoupon={appliedCoupon}
+            onApplyCoupon={(code, city) => handleApplyCoupon(code, city)}
+            onRemoveCoupon={handleRemoveCoupon}
+            attribution={getStoredAttribution()}
             onOrderSuccess={handleOrderSuccess}
             onOrderSyncResult={handleOrderSyncResult}
           />

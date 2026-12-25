@@ -1,10 +1,11 @@
-import React, { useEffect } from 'react';
-import { X, Trash2, ArrowRight, ShoppingBag, Truck, Sparkles } from 'lucide-react';
-import { CartItem } from '../types/store';
+import React, { useEffect, useState } from 'react';
+import { X, Trash2, ArrowRight, ShoppingBag, Truck, Sparkles, Tag, Loader2 } from 'lucide-react';
+import { AppliedCoupon, CartItem, StoreSettings } from '../types/store';
 import { formatCOP, getCartItemKey, getVariantLabel } from '../utils/formatters';
 import { getMaxOrderQuantity } from '../utils/availability';
 import { CLUB_DULZARA_URL } from '../utils/seoAeoContent';
 import { trackClubDulzaraClick } from '../utils/analyticsEvents';
+import { computeOrderPricing } from '../../api/_lib/pricing';
 import { BeautyImage } from './BeautyImage';
 import { SwatchCircle } from './SwatchCircle';
 
@@ -16,6 +17,10 @@ interface CartDrawerProps {
   onRemoveItem: (cartItemKey: string) => void;
   onProceedToCheckout: () => void;
   freeShippingThreshold: number;
+  settings?: StoreSettings;
+  appliedCoupon?: AppliedCoupon | null;
+  onApplyCoupon?: (code: string) => Promise<{ ok: boolean; error?: string }>;
+  onRemoveCoupon?: () => void;
 }
 
 export const CartDrawer: React.FC<CartDrawerProps> = ({
@@ -26,7 +31,16 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   onRemoveItem,
   onProceedToCheckout,
   freeShippingThreshold,
+  settings,
+  appliedCoupon,
+  onApplyCoupon,
+  onRemoveCoupon,
 }) => {
+  const [showCouponForm, setShowCouponForm] = useState(false);
+  const [couponInput, setCouponInput] = useState('');
+  const [couponLoading, setCouponLoading] = useState(false);
+  const [couponError, setCouponError] = useState<string | null>(null);
+
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -46,16 +60,41 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   );
   const totalUnits = items.reduce((acc, it) => acc + it.quantity, 0);
 
-  const safeFreeShippingThreshold =
-    Number.isFinite(Number(freeShippingThreshold)) && Number(freeShippingThreshold) >= 0
-      ? Math.round(Number(freeShippingThreshold))
-      : 0;
-  const amountNeededForFreeShipping = Math.max(0, safeFreeShippingThreshold - subtotal);
-  const estimatedDulzipuntos = Math.floor(subtotal / 1000);
-  const progressPercent =
-    safeFreeShippingThreshold > 0
-      ? Math.min(100, Math.round((subtotal / safeFreeShippingThreshold) * 100))
-      : 100;
+  const pricing = computeOrderPricing({
+    subtotal,
+    city: 'Barranquilla',
+    settings: settings ?? { freeShippingThreshold },
+    coupon: appliedCoupon || null,
+  });
+
+  const safeFreeShippingThreshold = pricing.freeShippingThreshold;
+  const amountNeededForFreeShipping = pricing.freeShippingRemaining;
+  const estimatedDulzipuntos = Math.floor(pricing.merchandiseNet / 1000);
+  const progressPercent = pricing.qualifiesFreeShipping
+    ? 100
+    : safeFreeShippingThreshold > 0
+    ? Math.min(100, Math.round((pricing.merchandiseNet / safeFreeShippingThreshold) * 100))
+    : 100;
+
+  const handleApplyCouponSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onApplyCoupon || couponLoading) return;
+    const trimmed = couponInput.trim().toUpperCase();
+    if (!trimmed) {
+      setCouponError('Ingresa un código de cupón.');
+      return;
+    }
+    setCouponLoading(true);
+    setCouponError(null);
+    const result = await onApplyCoupon(trimmed);
+    setCouponLoading(false);
+    if (result.ok) {
+      setCouponInput('');
+      setShowCouponForm(false);
+    } else {
+      setCouponError(result.error || 'Cupón no válido');
+    }
+  };
 
   return (
     <div
@@ -71,7 +110,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         aria-hidden="true"
       />
 
-      <div className="fixed inset-y-0 right-0 max-w-full flex pl-6 sm:pl-10">
+      <div className="fixed inset-y-0 right-0 max-w-full flex pl-4 sm:pl-10">
         <div className="w-screen max-w-md h-full bg-[#FFFDFB] shadow-2xl flex flex-col border-l border-[#DEC0CA]/55 animate-in slide-in-from-right duration-300">
           
           {/* Header */}
@@ -101,13 +140,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           </div>
 
           {/* Free Shipping Dynamic Progress */}
-          <div className="px-5 py-3 bg-[#FBF5F7] border-b border-[#DEC0CA]/40 shrink-0">
-            <div className="flex items-center justify-between text-xs text-[#592B40] mb-1.5 font-medium">
-              <span className="flex items-center gap-1.5">
-                <Truck className="w-3.5 h-3.5 text-[#A84B68]" />
-                {amountNeededForFreeShipping === 0 ? (
+          <div className="px-4 sm:px-5 py-3 bg-[#FBF5F7] border-b border-[#DEC0CA]/40 shrink-0" data-testid="cart-free-shipping-bar">
+            <div className="flex items-center justify-between gap-2 text-xs text-[#592B40] mb-1.5 font-medium">
+              <span className="flex items-center gap-1.5 min-w-0">
+                <Truck className="w-3.5 h-3.5 text-[#A84B68] shrink-0" />
+                {pricing.qualifiesFreeShipping ? (
                   <span className="text-[#215B44] font-semibold">
-                    ¡Listo! Tienes envío gratis en Barranquilla y Soledad ✨
+                    {pricing.freeShippingByCoupon
+                      ? '¡Envío gratis desbloqueado con tu cupón! ✨'
+                      : '¡Listo! Tienes envío gratis en Barranquilla y Soledad ✨'}
                   </span>
                 ) : (
                   <span>
@@ -115,7 +156,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   </span>
                 )}
               </span>
-              <span className="tabular-nums font-semibold text-[#7A4E63]">
+              <span className="tabular-nums font-semibold text-[#7A4E63] shrink-0">
                 {progressPercent}%
               </span>
             </div>
@@ -216,29 +257,36 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         )}
                       </div>
 
-                      <div className="flex items-center justify-between pt-2">
+                      <div className="flex items-center justify-between pt-2 gap-2">
                         {/* Quantity Stepper */}
-                        <div className="flex items-center border border-[#DEC0CA]/60 rounded-lg bg-[#FFFDFB] overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => onUpdateQuantity(itemKey, item.quantity - 1)}
-                            className="px-2 py-1 min-h-[26px] inline-flex items-center justify-center text-xs leading-none text-[#592B40] hover:bg-[#F7ECEF] transition-colors cursor-pointer"
-                            aria-label="Disminuir cantidad"
-                          >
-                            -
-                          </button>
-                          <span className="px-2.5 py-1 min-h-[26px] inline-flex items-center justify-center text-xs font-semibold leading-none text-[#592B40] tabular-nums min-w-6 text-center">
-                            {item.quantity}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => onUpdateQuantity(itemKey, item.quantity + 1)}
-                            disabled={item.quantity >= maxStock}
-                            className="px-2 py-1 min-h-[26px] inline-flex items-center justify-center text-xs leading-none text-[#592B40] hover:bg-[#F7ECEF] disabled:opacity-30 transition-colors cursor-pointer"
-                            aria-label="Aumentar cantidad"
-                          >
-                            +
-                          </button>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex items-center border border-[#DEC0CA]/60 rounded-lg bg-[#FFFDFB] overflow-hidden shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onUpdateQuantity(itemKey, item.quantity - 1)}
+                              className="px-2 py-1 min-h-[26px] inline-flex items-center justify-center text-xs leading-none text-[#592B40] hover:bg-[#F7ECEF] transition-colors cursor-pointer"
+                              aria-label="Disminuir cantidad"
+                            >
+                              -
+                            </button>
+                            <span className="px-2.5 py-1 min-h-[26px] inline-flex items-center justify-center text-xs font-semibold leading-none text-[#592B40] tabular-nums min-w-6 text-center">
+                              {item.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onUpdateQuantity(itemKey, item.quantity + 1)}
+                              disabled={item.quantity >= maxStock}
+                              className="px-2 py-1 min-h-[26px] inline-flex items-center justify-center text-xs leading-none text-[#592B40] hover:bg-[#F7ECEF] disabled:opacity-30 transition-colors cursor-pointer"
+                              aria-label="Aumentar cantidad"
+                            >
+                              +
+                            </button>
+                          </div>
+                          {maxStock > 0 && maxStock < 999 && item.quantity >= maxStock && (
+                            <span className="text-[10px] font-medium text-[#A84B68] leading-tight">
+                              {maxStock === 1 ? 'Última unidad' : 'Máx. disp.'}
+                            </span>
+                          )}
                         </div>
 
                         <div className="text-right">
@@ -261,16 +309,102 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
           {/* Footer Checkout action */}
           {items.length > 0 && (
-            <div className="p-5 border-t border-[#DEC0CA]/45 bg-[#FBF5F7] space-y-3 shrink-0">
+            <div className="p-4 sm:p-5 border-t border-[#DEC0CA]/45 bg-[#FBF5F7] space-y-3 shrink-0">
+              {/* Compact coupon control */}
+              {onApplyCoupon && (
+                <div className="space-y-1.5">
+                  {appliedCoupon ? (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#E8F3EC] border border-[#215B44]/25 text-xs">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Tag className="w-3.5 h-3.5 text-[#215B44] shrink-0" />
+                        <span className="font-semibold text-[#215B44] truncate">
+                          Cupón {appliedCoupon.code}
+                        </span>
+                        {pricing.couponMinSubtotalRemaining > 0 && (
+                          <span className="text-[10.5px] text-[#7A4E63] truncate">
+                            (faltan {formatCOP(pricing.couponMinSubtotalRemaining)})
+                          </span>
+                        )}
+                      </div>
+                      {onRemoveCoupon && (
+                        <button
+                          type="button"
+                          onClick={onRemoveCoupon}
+                          aria-label="Quitar cupón"
+                          className="text-[11px] font-semibold text-[#7A4E63] hover:text-[#A6203F] shrink-0 cursor-pointer"
+                        >
+                          Quitar
+                        </button>
+                      )}
+                    </div>
+                  ) : !showCouponForm ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCouponForm(true);
+                        setCouponError(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#A84B68] hover:text-[#8F3B56] transition-colors cursor-pointer"
+                    >
+                      <Tag className="w-3.5 h-3.5" />
+                      <span>¿Tienes cupón?</span>
+                    </button>
+                  ) : (
+                    <form onSubmit={handleApplyCouponSubmit} className="space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={couponInput}
+                          onChange={(e) => {
+                            setCouponInput(e.target.value.toUpperCase());
+                            if (couponError) setCouponError(null);
+                          }}
+                          placeholder="Ej: DULZA10"
+                          aria-label="Código de cupón"
+                          className="min-w-0 flex-1 px-3 py-1.5 text-xs rounded-xl border border-[#DEC0CA]/70 bg-[#FFFDFB] text-[#592B40] placeholder:text-[#7A4E63]/70 focus:border-[#A84B68] focus:outline-none uppercase"
+                        />
+                        <button
+                          type="submit"
+                          disabled={couponLoading}
+                          className="px-3 py-1.5 rounded-xl bg-[#A84B68] text-white text-xs font-semibold hover:bg-[#8F3B56] disabled:opacity-60 shrink-0 cursor-pointer inline-flex items-center gap-1"
+                        >
+                          {couponLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Aplicar'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowCouponForm(false);
+                            setCouponError(null);
+                          }}
+                          aria-label="Cancelar cupón"
+                          className="p-1.5 text-[#7A4E63] hover:text-[#592B40] cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      {couponError && (
+                        <p className="text-[11px] text-[#A6203F] font-medium">{couponError}</p>
+                      )}
+                    </form>
+                  )}
+                </div>
+              )}
+
               <div className="space-y-1.5 text-xs">
                 <div className="flex justify-between text-[#7A4E63]">
                   <span>Subtotal estimado</span>
                   <span className="font-semibold text-[#592B40] tabular-nums">{formatCOP(subtotal)}</span>
                 </div>
+                {pricing.couponApplied && pricing.discount > 0 && (
+                  <div className="flex justify-between text-[#215B44]" data-testid="cart-discount-row">
+                    <span>Descuento ({appliedCoupon?.code})</span>
+                    <span className="font-semibold tabular-nums">-{formatCOP(pricing.discount)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-[#7A4E63]">
                   <span>Domicilio (Barranquilla / Soledad)</span>
                   <span className="tabular-nums">
-                    {amountNeededForFreeShipping === 0 ? (
+                    {pricing.qualifiesFreeShipping ? (
                       <span className="text-[#215B44] bg-[#E8F3EC] px-2 py-0.5 rounded-full font-semibold">¡GRATIS!</span>
                     ) : (
                       'Calculado al checkout'
@@ -279,7 +413,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 </div>
                 <div className="pt-2 border-t border-[#DEC0CA]/40 flex justify-between text-sm font-bold text-[#592B40]">
                   <span>Total productos</span>
-                  <span className="tabular-nums">{formatCOP(subtotal)}</span>
+                  <span className="tabular-nums" data-testid="cart-net-total">{formatCOP(pricing.merchandiseNet)}</span>
                 </div>
               </div>
 
@@ -296,7 +430,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               </button>
 
               {estimatedDulzipuntos > 0 && (
-                <div className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#FFFDFB] border border-[#DEC0CA]/55 text-[11px] text-[#592B40]">
+                <div className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#FFFDFB] border border-[#DEC0CA]/55 text-[11px] text-[#592B40]" data-testid="cart-dulzipuntos-banner">
                   <Sparkles className="w-3.5 h-3.5 text-[#A84B68] shrink-0" aria-hidden="true" />
                   <span>
                     Con esta compra sumarías aprox.{' '}
@@ -310,7 +444,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       rel="noopener noreferrer"
                       onClick={() =>
                         trackClubDulzaraClick({
-                          cart_value_cop: subtotal,
+                          cart_value_cop: pricing.merchandiseNet,
                           source_location: 'cart_drawer',
                         })
                       }

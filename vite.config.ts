@@ -3,7 +3,7 @@ import path from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
-import sitemapHandler from './api/sitemap';
+import sitemapHandler from './api/sitemap.ts';
 
 function dynamicSitemapDevPlugin(): Plugin {
   return {
@@ -70,10 +70,55 @@ function spaEntryRenameBuildPlugin(): Plugin {
   };
 }
 
+/**
+ * Mirrors Vercel's `/app.html` SPA rewrite when running `vite preview` locally or in Playwright E2E.
+ */
+function spaPreviewFallbackPlugin(): Plugin {
+  let outDir = 'dist';
+  return {
+    name: 'dulzara-spa-preview-fallback',
+    configResolved(config) {
+      outDir = config.build.outDir || 'dist';
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          next();
+          return;
+        }
+        const rawUrl = req.url || '/';
+        const pathname = rawUrl.split('?')[0];
+        if (
+          pathname.startsWith('/api/') ||
+          pathname.startsWith('/assets/') ||
+          /\.[a-z0-9]+$/i.test(pathname)
+        ) {
+          next();
+          return;
+        }
+        const appHtmlPath = path.resolve(process.cwd(), outDir, 'app.html');
+        if (!fs.existsSync(appHtmlPath)) {
+          next();
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.end(req.method === 'HEAD' ? '' : fs.readFileSync(appHtmlPath, 'utf8'));
+      });
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
     base: '/',
-    plugins: [react(), tailwindcss(), dynamicSitemapDevPlugin(), spaEntryRenameBuildPlugin()],
+    plugins: [
+      react(),
+      tailwindcss(),
+      dynamicSitemapDevPlugin(),
+      spaEntryRenameBuildPlugin(),
+      spaPreviewFallbackPlugin(),
+    ],
     build: {
       chunkSizeWarningLimit: 600,
       rollupOptions: {
@@ -86,7 +131,10 @@ export default defineConfig(() => {
             ) {
               return 'vendor-react';
             }
-            if (id.includes('firebase')) {
+            if (
+              id.includes('node_modules/firebase/') ||
+              id.includes('node_modules/@firebase/')
+            ) {
               return 'vendor-firebase';
             }
             if (id.includes('lucide-react')) {

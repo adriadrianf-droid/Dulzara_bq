@@ -172,11 +172,65 @@ export interface OrderStockDeductionEntry {
   quantity: number;
 }
 
+export type CouponType = 'percent' | 'fixed' | 'free_shipping';
+
+export interface Coupon {
+  code: string;
+  type: CouponType;
+  value: number;
+  minSubtotal: number;
+  maxUses?: number;
+  usedCount: number;
+  startsAt?: string;
+  expiresAt?: string;
+  active: boolean;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AppliedCoupon {
+  kind?: 'coupon' | 'loyalty_redemption';
+  code: string;
+  type: CouponType;
+  value: number;
+  minSubtotal: number;
+  expiresAt?: string;
+}
+
+export interface OrderAttribution {
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  utmContent?: string;
+  hasTtclid?: boolean;
+  hasFbclid?: boolean;
+  landingSlug?: string;
+}
+
+export interface PromoLanding {
+  slug: string;
+  title: string;
+  subtitle?: string;
+  heroImageUrl: string;
+  productIds: string[];
+  couponCode?: string;
+  ctaText: string;
+  badgeText?: string;
+  active: boolean;
+  startsAt?: string;
+  expiresAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Order {
   id: string;
   customer: CustomerInfo;
   items: OrderItem[];
   subtotal: number;
+  couponCode?: string;
+  discount?: number;
   shippingCost: number;
   total: number;
   status: OrderStatus;
@@ -191,6 +245,7 @@ export interface Order {
   priceMismatch?: boolean;
   clientQuotedTotal?: number;
   integrityTag?: string;
+  attribution?: OrderAttribution;
 }
 
 export interface StoreSettings {
